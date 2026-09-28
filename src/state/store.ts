@@ -39,6 +39,7 @@
 import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian";
 import { BASE_FOLDER } from "../constants";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
+import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
 import {
   importFile as importVaultFile,
   type ImportResult,
@@ -194,6 +195,21 @@ export interface SessionChangeDetail {
 }
 
 export class StellaStore extends Events {
+  private readonly sessionNavigation = new SessionNavigation();
+
+  clearSessionHistory(session: StellaSession | null): void {
+    if (session) this.sessionNavigation.clear(session);
+  }
+
+  getSessionRedoStack(session: StellaSession): readonly string[] {
+    return this.sessionNavigation.redoCandidates(session);
+  }
+
+  navigateSession(session: StellaSession, command: SessionNavigationCommand): SessionNavigationResult {
+    const result = this.sessionNavigation.apply(session, command);
+    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    return result;
+  }
   private readonly sessionFiles = new WeakMap<StellaSession, string>();
   private readonly translationFiles = new WeakMap<SessionTranslations, string>();
 
@@ -923,7 +939,10 @@ export class StellaStore extends Events {
   /** Synchronous acceptance lets editors update their baseline before save events fire. */
   applySessionEdit(session: StellaSession, command: SessionEditCommand): SessionEditResult {
     const result = applySessionEdit(session, command);
-    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    if (result.ok) {
+      this.clearSessionHistory(session);
+      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    }
     return result;
   }
 

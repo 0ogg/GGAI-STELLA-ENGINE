@@ -127,6 +127,23 @@ for (const [filename, start, end] of [
     "Migrated editors must not regain ownership of session mutation");
 }
 
+for (const [filename, methods] of [
+  ["session-view.ts", ["handleUndo", "handleRedo", "handleJumpEnd", "handleSiblingNav", "jumpToIllustrationNode", "confirmRewind"]],
+  ["chat-session-view.ts", ["handleUndo", "handleRedo", "handleJumpEnd", "swipeTo", "jumpToIllustrationNode", "confirmRewind"]],
+  ["detail/branch-section.ts", ["handleJumpTo"]],
+]) {
+  const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
+  for (const method of methods) {
+    const start = source.indexOf(`  private async ${method}(`);
+    assert.ok(start >= 0, `Missing migrated navigation method: ${filename}:${method}`);
+    const end = source.indexOf("\n  }", start);
+    assert.ok(end > start);
+    const body = source.slice(start, end);
+    assert.match(body, /\.store\.navigateSession\(/, `Navigation must pass through store: ${method}`);
+    assert.doesNotMatch(body, /\.meta\.activeLeafId\s*=(?!=)/, `View must not mutate active leaf: ${method}`);
+  }
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {

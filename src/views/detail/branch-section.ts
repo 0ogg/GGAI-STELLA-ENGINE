@@ -939,7 +939,13 @@ export class BranchSection {
     if (session.meta.activeLeafId === nodeId) return;
     if (!session.nodes[nodeId]) return;
     try {
-      session.meta.activeLeafId = nodeId;
+      const result = this.plugin.store.navigateSession(session, {
+        expectedLeafId: session.meta.activeLeafId, action: "select", nodeId,
+      });
+      if (!result.ok) {
+        new Notice("분기 경로가 바뀌어 이동할 수 없습니다.");
+        return;
+      }
       await this.plugin.store.saveSession(file, session);
     } catch (err) {
       new Notice("\uC774\uB3D9 \uC2E4\uD328: " + (err instanceof Error ? err.message : String(err)));
@@ -1014,6 +1020,7 @@ export class BranchSection {
     try {
       for (const id of deleteIds) delete session.nodes[id];
       session.meta.activeLeafId = nodeId;
+      this.plugin.store.clearSessionHistory(session);
       this.expandedNodeId = nodeId;
       await this.plugin.store.saveSession(file, session);
       new Notice("\uD558\uC704 \uB178\uB4DC " + deleteIds.length + "\uAC1C\uB97C \uC0AD\uC81C\uD588\uC2B5\uB2C8\uB2E4.");
@@ -1048,6 +1055,7 @@ export class BranchSection {
     try {
       for (const id of deleteIds) delete session.nodes[id];
       session.meta.activeLeafId = nodeId;
+      this.plugin.store.clearSessionHistory(session);
       this.expandedNodeId = nodeId;
       await this.plugin.store.saveSession(file, session);
       new Notice("\uC774 \uB77C\uC778\uB9CC \uB0A8\uAE30\uACE0 " + deleteIds.length + "\uAC1C \uB178\uB4DC\uB97C \uC0AD\uC81C\uD588\uC2B5\uB2C8\uB2E4.");

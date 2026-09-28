@@ -232,7 +232,9 @@ export class ChatSessionView extends ItemView {
   private inputBarEl: HTMLElement | null = null;
   private viewToggleBtn: HTMLElement | null = null;
   /** undo 로 되돌린 리프 스택 — 새 커밋(전송/편집/생성)이 생기면 비운다. */
-  private redoStack: string[] = [];
+  private get redoStack(): readonly string[] {
+    return this.session ? this.store.getSessionRedoStack(this.session) : [];
+  }
   /** 말풍선 우클릭(모바일: 꾹) 메뉴 부착기. */
   private readonly pressMenu = new PressMenuController();
   // 리모컨 버튼 refs (소설 툴바와 같은 구성, 가운데 이어쓰기만 없음)
@@ -1354,9 +1356,10 @@ export class ChatSessionView extends ItemView {
     if (!this.session || !this.sessionFile || this.isGenerating()) return;
     if (!this.session.nodes[nodeId]) return;
     await this.flushPendingEdits();
-    const leaf =
-      getDeepestLatestDescendant(this.session, nodeId) ?? this.session.nodes[nodeId];
-    this.session.meta.activeLeafId = leaf.id;
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "select", nodeId, latestDescendant: true,
+    });
+    if (!result.ok) return;
     await this.persistSession("분기 이동 저장 실패");
     this.renderMessages();
     window.requestAnimationFrame(() => this.scrollToNode(nodeId));
@@ -2001,10 +2004,10 @@ export class ChatSessionView extends ItemView {
     if (!this.session || this.isGenerating()) return;
     this.cancelAutoChain();
     await this.flushPendingEdits();
-    const cur = this.session.nodes[this.session.meta.activeLeafId];
-    if (!cur?.parent) return;
-    this.redoStack.push(cur.id);
-    this.session.meta.activeLeafId = cur.parent;
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "undo",
+    });
+    if (!result.ok) return;
     await this.persistSession("Undo 저장 실패");
     this.followTail = true; // 결과(접힌 꼬리)가 보이게
     this.renderMessages();
@@ -2015,23 +2018,10 @@ export class ChatSessionView extends ItemView {
     if (!this.session || this.isGenerating()) return;
     this.cancelAutoChain();
     await this.flushPendingEdits();
-    let targetId: string | null = null;
-    while (this.redoStack.length > 0) {
-      const candidate = this.redoStack.pop()!;
-      if (this.session.nodes[candidate]) {
-        targetId = candidate;
-        break;
-      }
-    }
-    if (!targetId) {
-      const children = getChildren(
-        this.session,
-        this.session.meta.activeLeafId
-      ).sort((a, b) => b.createdAt - a.createdAt);
-      targetId = children[0]?.id ?? null;
-    }
-    if (!targetId) return;
-    this.session.meta.activeLeafId = targetId;
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "redo",
+    });
+    if (!result.ok) return;
     await this.persistSession("Redo 저장 실패");
     this.followTail = true;
     this.renderMessages();
@@ -2042,13 +2032,10 @@ export class ChatSessionView extends ItemView {
     if (!this.session || this.isGenerating()) return;
     this.cancelAutoChain();
     await this.flushPendingEdits();
-    const deepest = getDeepestLatestDescendant(
-      this.session,
-      this.session.meta.activeLeafId
-    );
-    if (!deepest || deepest.id === this.session.meta.activeLeafId) return;
-    this.session.meta.activeLeafId = deepest.id;
-    this.redoStack = [];
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "end",
+    });
+    if (!result.ok) return;
     await this.persistSession("이동 저장 실패");
     this.followTail = true;
     this.renderMessages();
@@ -2245,12 +2232,15 @@ export class ChatSessionView extends ItemView {
   /** 확정 — 메시지를 지우지 않고 activeLeaf 만 그 턴으로 옮긴다(뒤는 가지로 생존). */
   private async confirmRewind(): Promise<void> {
     const targetId = this.rewindTargetId;
-    if (!this.session || !this.sessionFile || !targetId) return;
+    if (!this.session || !this.sessionFile || !targetId || this.isGenerating()) return;
     if (!this.session.nodes[targetId]) return;
     this.cancelAutoChain();
+    await this.flushPendingEdits({ convert: false });
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "select", nodeId: targetId,
+    });
+    if (!result.ok) return;
     this.exitParaSelectMode();
-    this.session.meta.activeLeafId = targetId;
-    this.redoStack = [];
     await this.persistSession("되돌리기 저장 실패");
     this.followTail = true; // 새 끝(고른 메시지)이 보이게
     this.renderMessages();
@@ -2471,7 +2461,7 @@ export class ChatSessionView extends ItemView {
     };
     this.session.nodes[node.id] = node;
     this.session.meta.activeLeafId = node.id;
-    this.redoStack = [];
+    this.store.clearSessionHistory(this.session);
     await this.persistSession("문단 재생성 적용 실패");
     this.renderMessages();
     return true;
@@ -2804,8 +2794,10 @@ export class ChatSessionView extends ItemView {
     if (!this.session || !this.sessionFile || this.isGenerating()) return;
     this.cancelAutoChain();
     await this.flushPendingEdits();
-    const target = getDeepestLatestDescendant(this.session, sibling.id);
-    this.session.meta.activeLeafId = target?.id ?? sibling.id;
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "select", nodeId: sibling.id, latestDescendant: true,
+    });
+    if (!result.ok) return;
     await this.persistSession("스와이프 저장 실패");
     this.followTail = true; // 스와이프 결과(바뀐 마지막 메시지)가 보이게
     this.renderMessages();
@@ -2921,16 +2913,14 @@ export class ChatSessionView extends ItemView {
       return;
     }
 
-    const node: SessionNode = {
-      id: uuidv4(),
-      parent: this.session.meta.activeLeafId,
-      kind: "user-edit",
-      patches: [{ op: "delete", from, to }],
-      createdAt: Date.now(),
-    };
-    this.session.nodes[node.id] = node;
-    this.session.meta.activeLeafId = node.id;
-    this.redoStack = [];
+    const result = this.store.applySessionEdit(this.session, {
+      id: uuidv4(), expectedLeafId: this.session.meta.activeLeafId, expectedText: flat,
+      kind: "user-edit", patches: [{ op: "delete", from, to }], createdAt: Date.now(),
+    });
+    if (!result.ok) {
+      new Notice("본문이 바뀌어 삭제할 수 없습니다. 다시 시도해주세요.");
+      return;
+    }
     await this.persistSession("메시지 삭제 저장 실패");
     // 잘라내기는 새 끝을 보여준다. 한 개 삭제는 읽던 위치를 그대로 둔다.
     if (toEnd) this.followTail = true;
@@ -3378,7 +3368,6 @@ export class ChatSessionView extends ItemView {
     });
     if (!result.ok) throw new Error(`Session edit rejected: ${result.reason}`);
     this.sourceEditBaselines.set(bubble, { nodeId: msg.nodeId, text: newText });
-    this.redoStack = [];
     this.messages = buildChatMessages(this.session);
     await this.guard.runSave(() => this.persistSession("메시지 편집 저장 실패"));
     // 말풍선 내용은 이미 사용자가 친 그대로 — 재렌더 없이 캐시만 갱신됐다.
@@ -3635,7 +3624,7 @@ export class ChatSessionView extends ItemView {
       };
       this.session.nodes[node.id] = node;
       this.session.meta.activeLeafId = node.id;
-      this.redoStack = [];
+      this.store.clearSessionHistory(this.session);
       if (this.inputEl) {
         this.inputEl.value = "";
         this.inputDraft = "";
@@ -3773,7 +3762,7 @@ export class ChatSessionView extends ItemView {
     }
     this.session.nodes[nodeId] = node;
     this.session.meta.activeLeafId = nodeId;
-    this.redoStack = [];
+    this.store.clearSessionHistory(this.session);
 
     const abort = new AbortController();
     this.generation = { nodeId, abort, accumulatedText: "" };

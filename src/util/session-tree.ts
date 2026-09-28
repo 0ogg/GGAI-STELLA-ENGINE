@@ -52,13 +52,21 @@ export function getDeepestLatestDescendant(
 ): SessionNode | null {
   let cur = session.nodes[nodeId];
   if (!cur) return null;
+  // Build once: scanning every node at every depth makes a long linear story quadratic.
+  // >= preserves getChildren's stable-sort tie rule (last encountered child wins).
+  const latestChild = new Map<string, SessionNode>();
+  for (const node of Object.values(session.nodes)) {
+    if (node.parent == null) continue;
+    const previous = latestChild.get(node.parent);
+    if (!previous || node.createdAt >= previous.createdAt) latestChild.set(node.parent, node);
+  }
   const seen = new Set<string>();
   while (true) {
     if (seen.has(cur.id)) return cur; // 순환 방지
     seen.add(cur.id);
-    const children = getChildren(session, cur.id);
-    if (children.length === 0) return cur;
-    cur = children[children.length - 1]; // createdAt 오름차순의 마지막 = 가장 최근
+    const child = latestChild.get(cur.id);
+    if (!child) return cur;
+    cur = child;
   }
 }
 

@@ -265,7 +265,9 @@ export class SessionView extends ItemView {
   private bodyDirty = false;
   private idleTimer: number | null = null;
   /** 되돌린 노드 id 스택(redo 후보). 새 편집이나 분기 이동이 일어나면 비운다. */
-  private redoStack: string[] = [];
+  private get redoStack(): readonly string[] {
+    return this.session ? this.store.getSessionRedoStack(this.session) : [];
+  }
 
   private bodyWrapEl: HTMLElement | null = null;
   private bodyEl: HTMLElement | null = null;
@@ -934,7 +936,6 @@ export class SessionView extends ItemView {
 
   private async loadSession(): Promise<void> {
     this.pendingDiff = null;
-    this.redoStack = [];
     this.renderedRuns = [];
     this.clearIdleTimer();
     this.pendingAnchorRestore = null;
@@ -1257,7 +1258,7 @@ export class SessionView extends ItemView {
 
   private handleDeletedSession(): void {
     this.pendingDiff = null;
-    this.redoStack = [];
+    this.store.clearSessionHistory(this.session);
     this.clearIdleTimer();
     this.lastAnchor = null;
     this.restoreTarget = null;
@@ -2799,7 +2800,6 @@ export class SessionView extends ItemView {
     }
     this.pendingDiff = null;
     const node = result.node;
-    this.redoStack = [];
 
     // 사용자가 새로 쓴 텍스트를 모아 둔다 — 확장 훅(폰 키워드/방송 감지)은
     // 타이핑 커밋마다가 아니라 이어쓰기 직전에 한 번만 받는다(호출 낭비 방지).
@@ -2874,7 +2874,7 @@ export class SessionView extends ItemView {
     };
     this.session.nodes[node.id] = node;
     this.session.meta.activeLeafId = node.id;
-    this.redoStack = [];
+    this.store.clearSessionHistory(this.session);
 
     this.baselineSpans = buildSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
@@ -2909,8 +2909,8 @@ export class SessionView extends ItemView {
     this.clearUndoRemovalPreview();
     this.leafNavigationBusy = true;
     try {
-      this.redoStack.push(curId);
-      this.session.meta.activeLeafId = cur.parent;
+      const result = this.store.navigateSession(this.session, { expectedLeafId: curId, action: "undo" });
+      if (!result.ok) return;
       await this.afterLeafChange();
     } finally {
       this.leafNavigationBusy = false;
@@ -2921,21 +2921,15 @@ export class SessionView extends ItemView {
     if (!this.session || !this.sessionFile || this.isGenerating()) return;
     if (this.leafNavigationBusy) return;
     await this.commitPending({ force: true });
-    // commitPending 이 redoStack 을 비울 수 있으므로 그 이후에 pop 한다.
-    let next = this.redoStack.pop();
-    if (!next || !this.session.nodes[next]) {
-      // redoStack 이 비었으면(방금 되돌린 적 없음) 활성 노드의 최신 child 로: 가장 최근 child 를 고른다.
-      const curId = this.session.meta.activeLeafId;
-      const children = getChildren(this.session, curId);
-      next = children.length > 0 ? children[children.length - 1].id : undefined;
-    }
-    if (!next || !this.session.nodes[next]) {
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "redo",
+    });
+    if (!result.ok) {
       new Notice("다시 실행할 내용이 없습니다.");
       return;
     }
     this.leafNavigationBusy = true;
     try {
-      this.session.meta.activeLeafId = next;
       await this.afterLeafChange();
     } finally {
       this.leafNavigationBusy = false;
@@ -3098,7 +3092,7 @@ export class SessionView extends ItemView {
       // 타이핑을 멈출 때마다 잘게 쌓인 유저 작성 노드를 생성 직전 하나로 합친다
       // (본문은 동일, 분기 트리만 정리). 합쳤으면 저장.
       if (mergeTrailingUserWrites(this.session)) {
-        this.redoStack = [];
+        this.store.clearSessionHistory(this.session);
         await this.persistSession("유저 입력 노드 병합");
       }
       // 사용자가 이번 턴에 쓴 내용을 확장 훅으로 (폰 키워드/방송 자동 감지).
@@ -3223,7 +3217,7 @@ export class SessionView extends ItemView {
     };
     this.session.nodes[nodeId] = node;
     this.session.meta.activeLeafId = nodeId;
-    this.redoStack = [];
+    this.store.clearSessionHistory(this.session);
     this.rebuildBaselineAndRender();
     // 재생성은 이전 활성 경로의 노드가 트리에서 빠진다 — 번역 보기에서도 그 문단이
     // 즉시 사라지도록 블록을 한 번만 재구성한다. 번역 보기 모드는 그대로 유지한다
@@ -3600,17 +3594,15 @@ export class SessionView extends ItemView {
 
   /** 최신 지점으로 이동 — activeLeaf 를 이 분기의 가장 최근 leaf 로 옮긴다. */
   private async handleJumpEnd(): Promise<void> {
-    if (!this.session || this.generation) return;
-    await this.commitPending();
-    const cur = this.session.nodes[this.session.meta.activeLeafId];
-    if (!cur) return;
-    const leaf = getDeepestLatestDescendant(this.session, cur.id);
-    if (!leaf || leaf.id === cur.id) {
-      new Notice("Already at the latest branch end.");
+    if (!this.session || this.isGenerating()) return;
+    await this.flushPendingEdits({ convert: false });
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "end",
+    });
+    if (!result.ok) {
+      new Notice("이동할 수 있는 최신 지점이 없습니다.");
       return;
     }
-    this.session.meta.activeLeafId = leaf.id;
-    this.redoStack = [];
     await this.afterLeafChange();
   }
 
@@ -3664,8 +3656,10 @@ export class SessionView extends ItemView {
     const newIdx = idx + direction;
     if (newIdx < 0 || newIdx >= siblings.length) return;
 
-    this.session.meta.activeLeafId = siblings[newIdx].id;
-    this.redoStack = [];
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: cur.id, action: "select", nodeId: siblings[newIdx].id,
+    });
+    if (!result.ok) return;
     await this.afterLeafChange();
   }
 
@@ -5300,7 +5294,7 @@ export class SessionView extends ItemView {
       };
       this.session.nodes[node.id] = node;
       this.session.meta.activeLeafId = node.id;
-      this.redoStack = [];
+      this.store.clearSessionHistory(this.session);
       await this.persistSession("문단 삭제 저장 실패");
     }
     if (translationsChanged) await this.saveTranslationsSuppressed();
@@ -6233,14 +6227,13 @@ export class SessionView extends ItemView {
 
   /** 갤러리에서 선택한 삽화의 원문 노드로 이동 + 그 위치로 스크롤. */
   private async jumpToIllustrationNode(nodeId: string): Promise<void> {
-    if (!this.session || !this.sessionFile || this.generation) return;
+    if (!this.session || !this.sessionFile || this.isGenerating()) return;
     if (!this.session.nodes[nodeId]) return;
-    await this.commitPending();
-    const leaf =
-      getDeepestLatestDescendant(this.session, nodeId) ??
-      this.session.nodes[nodeId];
-    this.session.meta.activeLeafId = leaf.id;
-    this.redoStack = [];
+    await this.flushPendingEdits({ convert: false });
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "select", nodeId, latestDescendant: true,
+    });
+    if (!result.ok) return;
     await this.afterLeafChange();
     this.focusIllustrationNode(nodeId);
   }
@@ -6613,11 +6606,14 @@ export class SessionView extends ItemView {
   /** 확정 — 글을 지우지 않고 activeLeaf 만 그 턴으로 옮긴다(뒤는 가지로 생존). */
   private async confirmRewind(): Promise<void> {
     const target = this.rewindTarget;
-    if (!this.session || !this.sessionFile || !target) return;
+    if (!this.session || !this.sessionFile || !target || this.isGenerating()) return;
     if (!this.session.nodes[target.nodeId]) return;
+    await this.flushPendingEdits({ convert: false });
+    const result = this.store.navigateSession(this.session, {
+      expectedLeafId: this.session.meta.activeLeafId, action: "select", nodeId: target.nodeId,
+    });
+    if (!result.ok) return;
     this.exitParaSelectMode();
-    this.session.meta.activeLeafId = target.nodeId;
-    this.redoStack = [];
     await this.afterLeafChange();
   }
 
@@ -6821,7 +6817,7 @@ export class SessionView extends ItemView {
     };
     this.session.nodes[node.id] = node;
     this.session.meta.activeLeafId = node.id;
-    this.redoStack = [];
+    this.store.clearSessionHistory(this.session);
     this.baselineSpans = applyPatch(this.baselineSpans, patch);
     this.baselineText = spansToText(this.baselineSpans);
     await this.persistSession("문단 재생성 적용 실패");
