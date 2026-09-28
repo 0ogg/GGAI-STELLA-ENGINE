@@ -4645,12 +4645,12 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
   assert.equal(reExec.name, "re-exec");
   assert.equal(reExec.named.first, "");
   assert.equal(reExec.body, "{{lastMessage}}");
-  // 캡처 그룹이 있으면 그 값, 없으면 매치 전체. 못 찾으면 "".
-  assert.equal(runQrRegex(reExec.named.find, "결과: Caste: Alpha 입니다", true), "Alpha");
-  assert.equal(runQrRegex("/\\d+/", "a1 b2 c3", true), "1");
-  assert.equal(runQrRegex("/\\d+/", "a1 b2 c3", false), "1\n2\n3");
+  // LALib은 캡처를 JSON 객체로 반환하고, /g가 없으면 첫 매치만 반환한다.
+  assert.equal(JSON.parse(runQrRegex(reExec.named.find, "결과: Caste: Alpha 입니다", true))[1], "Alpha");
+  assert.equal(JSON.parse(runQrRegex("/\\d+/", "a1 b2 c3", true))[0], "1");
+  assert.deepEqual(JSON.parse(runQrRegex("/\\d+/g", "a1 b2 c3", false)).map((m: any) => m[0]), ["1", "2", "3"]);
   assert.equal(runQrRegex("/없음/", "아무것도", true), "");
-  assert.equal(runQrRegex("/(/", "깨진 패턴", true), "");
+  assert.throws(() => runQrRegex("/(/", "깨진 패턴", true));
 
   // `/inject` — 이름붙은 인자 5개 뒤 본문(매크로 원문 보존).
   const inject = parseQrCommand(

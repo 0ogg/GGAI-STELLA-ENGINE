@@ -1081,11 +1081,16 @@ export default class StellaEnginePlugin extends Plugin {
       name: "캐릭터 에셋",
       desc: "실리태번 캐릭터 에셋 ZIP을 시나리오에 가져오고 {{img::파일명}} 태그를 채팅에 표시합니다. 켜면 대시보드 시나리오 상세에 에셋 임포트가 나타납니다.",
     },
+    {
+      id: "stella:helper-runtime",
+      name: "Helper 실행 화면",
+      desc: "채팅의 HTML 코드블록을 격리된 화면에서 실행하고 triggerSlash로 QR 명령을 연결합니다. JavaScript가 실행되며 전체 Tavern Helper API 호환은 아직 아닙니다.",
+    },
   ];
 
   /** 확장이 켜져 있는지. 캐릭터 에셋은 명시적으로 사용 체크한 경우에만 켜진다. */
   isExtensionEnabled(id: string): boolean {
-    if (id === "stella:character-assets") {
+    if (id === "stella:character-assets" || id === "stella:helper-runtime") {
       return this.data.extensionsEnabled?.[id] === true;
     }
     return this.data.extensionsEnabled?.[id] !== false;
@@ -1097,7 +1102,7 @@ export default class StellaEnginePlugin extends Plugin {
    */
   async setExtensionEnabled(id: string, enabled: boolean): Promise<void> {
     const map = { ...(this.data.extensionsEnabled ?? {}) };
-    const defaultEnabled = id !== "stella:character-assets";
+    const defaultEnabled = id !== "stella:character-assets" && id !== "stella:helper-runtime";
     if (enabled === defaultEnabled) delete map[id];
     else map[id] = enabled;
     await this.savePluginData({ extensionsEnabled: map });

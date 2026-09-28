@@ -32,6 +32,15 @@
       + 2d(암묵적 파이프 + `/sendas` 익명 발화자 이름표 + `/trigger` + 노드 단위 "AI에게 숨김"
       (`node-meta.json`) + `/comment` 를 본문 노드로 + `/hide` `/unhide`
       + `/setglobalvar` `/getglobalvar` `/rand` `/addvar`) 완료.
+      시뮬레이션 호환: `/re-exec` 반환 교정, `/re-test`·`/getat`, `/setentryfield` content·disable,
+      ST 로어북 UID 보존, `/run`·인라인 클로저·`/foreach`·`/listvar return=object` 완료.
+      `/let`·`/var` 부모 범위·저장형 클로저 전달·`/map`·`/reduce` 기반 추가.
+      LALib 계산·목록/문자열 연산·filter/find/groupby/sorte·whilee·조건/예외 처리,
+      이름 붙은 클로저·정규식 콜백, 메시지/캐릭터/그룹/로어북 조회 부분 구현.
+      전체 확장 범위는 docs/extension-porting-plan.md와 공개 API 목록으로 추적한다.
+      Helper 실행 화면(opt-in), triggerSlash·동기 메시지 조회·메시지 ID·iframe reload 연결 추가.
+      변경 없는 iframe 보존·종료 시 대기 요청 차단은 실제 Chromium 테스트로 확인.
+      남은 STScript 문법·LALib 기능·Helper 전체 API/이벤트/상주 스크립트·환경 서비스·외부 EJS/변수 연동은 잔여.
       **착수 전 QR 스펙.md 필독(실물 QR 실측 수치 기준).**
   [ ] 익스포트(자료 공유 / 실리태번 왕복): 시나리오 캐릭터카드(PNG·JSON, 로어북 동봉) +
       로어북(ST 월드인포) + 정규식 스크립트 파일(임포트도 함께) 완료.

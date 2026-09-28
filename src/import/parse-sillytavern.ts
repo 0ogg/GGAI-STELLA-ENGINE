@@ -32,11 +32,12 @@ export function parseSillyTavernWorldInfo(
   fallbackName: string
 ): StellaLorebook {
   const entriesDict = (data?.entries ?? {}) as Record<string, any>;
-  const entries: StellaLorebookEntry[] = Object.values(entriesDict).map((e) => {
+  const entries: StellaLorebookEntry[] = Object.entries(entriesDict).map(([uid, e]) => {
     const base = defaultLorebookEntry("sillytavern");
     return {
       ...base,
-      uid: uuidv4(),
+      // ST /setentryfield 는 entries[uid]를 조회한다. 배열 순번으로 다시 매기지 않는다.
+      uid,
       name: typeof e.comment === "string" ? e.comment : "",
       keys: Array.isArray(e.key) ? e.key.map(String) : [],
       secondaryKeys: Array.isArray(e.keysecondary) ? e.keysecondary.map(String) : [],

@@ -13,6 +13,7 @@
  */
 
 import type { StellaLorebook, StellaLorebookEntry } from "../types/lorebook";
+import { allocateLorebookEntryIds } from "./to-sillytavern-worldinfo";
 import type {
   CCv3Lorebook,
   CCv3LorebookEntry,
@@ -50,15 +51,18 @@ export function lorebooksToCharacterBook(
   const seen = new Set<string>();
   for (const book of books) {
     for (const entry of book.entries) {
-      if (entry.uid && seen.has(entry.uid)) continue;
-      if (entry.uid) seen.add(entry.uid);
+      const key = JSON.stringify([book.meta.id, entry.uid]);
+      if (entry.uid && seen.has(key)) continue;
+      if (entry.uid) seen.add(key);
       merged.push(entry);
     }
   }
   if (merged.length === 0) return undefined;
 
   const first = books.find((b) => b.entries.length > 0) ?? books[0];
+  const ids = allocateLorebookEntryIds(merged);
   const entries: CCv3LorebookEntry[] = merged.map((entry, i) => ({
+    id: ids[i],
     keys: [...entry.keys],
     content: entry.content,
     extensions: {

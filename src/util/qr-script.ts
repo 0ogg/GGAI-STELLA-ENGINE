@@ -117,7 +117,7 @@ function splitPipeline(text: string): PipelineSegment[] {
   return out;
 }
 
-const NAME_RE = /^\/([A-Za-z_][A-Za-z0-9_-]*)/;
+const NAME_RE = /^\/([A-Za-z_][A-Za-z0-9_-]*\??|=|\$\$?)/;
 const NAMED_ARG_RE = /^([A-Za-z_][A-Za-z0-9_-]*)=/;
 
 /** 커맨드 조각 하나 파싱. */
@@ -182,6 +182,7 @@ function readArgValue(text: string, from: number): { value: string; end: number 
   // `labels=["학생 정보","자유게시판"]` 처럼 값이 배열이면 그 안의 공백은
   // 구분자가 아니다 — 대괄호/따옴표 안에서는 토큰을 끊지 않는다.
   let bracket = 0;
+  let object = 0;
   let quote = false;
   let value = "";
   while (i < text.length) {
@@ -212,12 +213,21 @@ function readArgValue(text: string, from: number): { value: string; end: number 
       }
       if (c === "[") bracket++;
       else if (c === "]" && bracket > 0) bracket--;
+      if (c === "{") object++;
+      else if (c === "}" && object > 0) object--;
     }
-    if (macro === 0 && bracket === 0 && !quote && /\s/.test(c)) break;
+    if (macro === 0 && bracket === 0 && object === 0 && !quote && /\s/.test(c)) break;
     value += c;
     i++;
   }
   return { value: unescapeQr(value), end: i };
+}
+
+/** 첫 인자와 나머지 원문. 따옴표·JSON·매크로 안의 공백을 보존한다. */
+export function splitQrFirstArgument(text: string): { first: string; rest: string } {
+  const source = text.trimStart();
+  const { value, end } = readArgValue(source, 0);
+  return { first: value, rest: source.slice(end).trimStart() };
 }
 
 /** 본문에서 최상위 `{: :}` 블록을 떼어낸다 — 중첩은 안쪽 원문에 그대로 남긴다. */
@@ -225,24 +235,31 @@ function extractClosures(text: string): { body: string; closures: string[] } {
   const closures: string[] = [];
   let body = "";
   let i = 0;
+  let quote = false;
   while (i < text.length) {
     if (text[i] === "\\" && i + 1 < text.length) {
       body += text[i] + text[i + 1];
       i += 2;
       continue;
     }
-    if (text[i] === "{" && text[i + 1] === ":") {
+    if (text[i] === '"') quote = !quote;
+    if (!quote && text[i] === "{" && text[i + 1] === ":") {
       let depth = 1;
       let j = i + 2;
       let inner = "";
+      let innerQuote = false;
       while (j < text.length && depth > 0) {
-        if (text[j] === "{" && text[j + 1] === ":") {
+        if (text[j] === "\\" && j + 1 < text.length) {
+          inner += text[j] + text[j + 1]; j += 2; continue;
+        }
+        if (text[j] === '"') innerQuote = !innerQuote;
+        if (!innerQuote && text[j] === "{" && text[j + 1] === ":") {
           depth++;
           inner += "{:";
           j += 2;
           continue;
         }
-        if (text[j] === ":" && text[j + 1] === "}") {
+        if (!innerQuote && text[j] === ":" && text[j + 1] === "}") {
           depth--;
           if (depth === 0) {
             j += 2;
@@ -255,6 +272,7 @@ function extractClosures(text: string): { body: string; closures: string[] } {
         inner += text[j];
         j++;
       }
+      if (depth !== 0) throw new Error("QR 클로저의 닫는 :}가 없습니다.");
       closures.push(inner.trim());
       i = j;
       continue;
@@ -263,6 +281,20 @@ function extractClosures(text: string): { body: string; closures: string[] } {
     i++;
   }
   return { body, closures };
+}
+
+/** 클로저 선두의 인자 선언만 분리한다. 내부 클로저는 원문으로 남긴다. */
+export function parseQrClosure(text: string): { defaults: Record<string, string>; script: string } {
+  let rest = text.trimStart();
+  const defaults: Record<string, string> = Object.create(null);
+  for (;;) {
+    const match = NAMED_ARG_RE.exec(rest);
+    if (!match) break;
+    const { value, end } = readArgValue(rest, match[0].length);
+    defaults[match[1]] = value;
+    rest = rest.slice(end).trimStart();
+  }
+  return { defaults, script: rest };
 }
 
 /**
@@ -356,39 +388,54 @@ export function parseQrLabels(raw: string): string[] {
     .filter((v) => v.length > 0);
 }
 
-/**
- * `/re-exec find="/pattern/flags"` 의 정규식 실행 (ST 정규식 확장 호환).
- * 실물 QR 은 AI 응답에서 값을 뽑는 데 쓴다 — `find` 에 캡처 그룹이 있으면 그 값을,
- * 없으면 매치 전체를 돌려준다. 매치가 없거나 패턴이 깨졌으면 "" (스크립트의
- * `/if` 가 "못 찾음"으로 분기할 수 있게 예외를 던지지 않는다).
- *
- * @param first true = 첫 매치만. false = 매치들을 줄바꿈으로 이어 붙인다.
- */
+/** LALib makeRegex: 플래그를 추가하지 않는다. 잘못된 패턴은 실행 오류다. */
+export function makeQrRegex(value: string): RegExp {
+  return new RegExp(
+    value.replace(/^\/(.+)\/([a-z]*)$/, "$1"),
+    value.replace(/^\/(.+)\/([a-z]*)$/, "$2")
+  );
+}
+
+/** LALib /re-exec: 캡처 번호·이름·위치·입력을 가진 JSON 객체(또는 배열). */
 export function runQrRegex(
   find: string,
   input: string,
   first: boolean
 ): string {
-  const raw = (find ?? "").trim();
-  if (!raw) return "";
-  const m = /^\/([\s\S]*)\/([a-z]*)$/i.exec(raw);
-  const source = m ? m[1] : raw;
-  let flags = m ? m[2] : "";
-  if (!flags.includes("g")) flags += "g";
-  let re: RegExp;
-  try {
-    re = new RegExp(source, flags);
-  } catch {
-    return "";
+  const re = makeQrRegex(find);
+  const out: Record<string, string | number | undefined>[] = [];
+  let previousIndex = -1;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(input)) !== null && match.index !== previousIndex) {
+    previousIndex = match.index;
+    const item: Record<string, string | number | undefined> = {};
+    match.forEach((value, index) => { item[index] = value; });
+    for (const [key, value] of Object.entries(match.groups ?? {})) item[`:${key}`] = value;
+    item.index = match.index;
+    item.input = match.input;
+    out.push(item);
   }
-  const out: string[] = [];
-  for (const match of (input ?? "").matchAll(re)) {
-    // 캡처 그룹이 있으면 첫 번째 비어 있지 않은 그룹 — 없으면 매치 전체.
-    const captured = match.slice(1).find((g) => g !== undefined && g !== "");
-    out.push((captured ?? match[0] ?? "").trim());
-    if (first) break;
+  return first ? (out.length ? JSON.stringify(out[0]) : "") : JSON.stringify(out);
+}
+
+export function runQrRegexTest(find: string, input: string): string {
+  return JSON.stringify(makeQrRegex(find).test(input));
+}
+
+/** LALib /getat: JSON 객체·배열, 음수 인덱스와 중첩 경로를 처리한다. */
+export function runQrGetAt(input: string, index: string): string {
+  const parse = (value: any): any => {
+    try { return JSON.parse(value); } catch { return value; }
+  };
+  let result = parse(input);
+  if (result === null || typeof result !== "object") return "";
+  const parsedIndex = parse(index);
+  const path = Array.isArray(parsedIndex) ? parsedIndex : [parsedIndex];
+  for (const key of path) {
+    if (result === undefined) break;
+    result = parse(Array.isArray(result) ? result.slice(key)[0] : result[key]);
   }
-  return out.filter((v) => v).join("\n");
+  return typeof result === "string" ? result : JSON.stringify(result) ?? "";
 }
 
 /**
@@ -408,7 +455,7 @@ export function isQrFlagOn(
 
 /**
  * `/re-replace find="/pattern/flags" replace="..."` 의 치환 (ST 정규식 확장 호환).
- * `find` 해석은 `runQrRegex` 와 같다(슬래시 감싼 형태 + 플래그, 없으면 문자열 그대로).
+ * 기존 Stella 동작: 슬래시 감싼 패턴·플래그 또는 일반 패턴을 받고 g를 추가한다.
  * 패턴이 깨졌으면 입력을 그대로 돌려준다 — 스크립트가 죽는 것보다 원문 통과가 낫다.
  *
  * `replace` 안의 `\{` `\}` 는 escape 를 푼다: 실물 QR 이 `\{\{user\}\}` 로 적어

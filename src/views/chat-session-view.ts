@@ -62,6 +62,10 @@ import {
   toggleIllustrationFavorite,
 } from "../util/illustrations";
 import { formatMessageHtml } from "../util/message-format";
+import { HelperRuntime } from "../services/helper-runtime";
+import { reconcileHelperRows } from "../util/helper-rows";
+import { splitHelperHtml, type HelperMessage } from "../util/helper-frame";
+import { runQuickReplyScript } from "../services/qr-runner";
 import { attachCodeCopyButtons } from "../util/code-copy";
 import {
   hasCardImageTag,
@@ -268,6 +272,7 @@ export class ChatSessionView extends ItemView {
 
   private messagesEl: HTMLElement | null = null;
   private inputEl: HTMLTextAreaElement | null = null;
+  private fileInputEl: HTMLInputElement | null = null;
   /** 작성 중인 글은 DOM 재생성보다 오래 살아야 한다(첨부 미리보기/외부 갱신 보존). */
   private inputDraft = "";
   private pendingImages: PendingChatImage[] = [];
@@ -430,6 +435,9 @@ export class ChatSessionView extends ItemView {
   // ── 라이프사이클 ─────────────────────────────────────────────────
 
   private closed = false;
+  private helperRuntime = new HelperRuntime();
+  private helperRowSignatures = new WeakMap<Element, string>();
+  private helperBubbleSources = new WeakMap<Element, string>();
 
   async onOpen(): Promise<void> {
     this.closed = false;
@@ -466,7 +474,10 @@ export class ChatSessionView extends ItemView {
     this.registerEvent(
       this.store.on("extensions-changed", (id: string) => {
         this.updateToolbar();
-        if (id === "stella:character-assets" || id === "stella:card-display") {
+        if (id === "stella:helper-runtime") {
+          this.helperRuntime.dispose(); this.helperRuntime = new HelperRuntime();
+        }
+        if (id === "stella:character-assets" || id === "stella:card-display" || id === "stella:helper-runtime") {
           void this.refreshMacroContext().then(() => this.renderMessages());
         }
       })
@@ -557,6 +568,7 @@ export class ChatSessionView extends ItemView {
 
   async onClose(): Promise<void> {
     this.closed = true;
+    this.helperRuntime.dispose();
     this.characterAssetObserver?.disconnect();
     this.characterAssetObserver = null;
     this.cancelStreamPaint();
@@ -1142,7 +1154,7 @@ export class ChatSessionView extends ItemView {
     void this.qrBar.refresh();
 
     // 콕핏 입력바 — 입력창을 가운데 두고 리모컨을 좌/우 날개로 접어 넣는다.
-    // 좌측 날개(되감기·미디어 2줄) + 가운데(입력+전송) + 우측 날개(세이브·보기·패널).
+    // 좌측 날개(되감기·미디어 2줄) + 가운데(입력+전송) + 우측 날개(세션 조작·첨부).
     // 재생성·형제이동은 마지막 말풍선 아래(renderTailControls)가 담당한다.
     const bar = root.createDiv({ cls: "ggai-chat-inputbar ggai-chat-cockpit" });
     this.inputBarEl = bar;
@@ -1215,14 +1227,9 @@ export class ChatSessionView extends ItemView {
       cls: "ggai-chat-file-input",
       type: "file",
     });
+    this.fileInputEl = fileInput;
     fileInput.accept = "image/png,image/jpeg,image/webp,image/gif,image/avif";
     fileInput.multiple = true;
-    const attachBtn = center.createEl("button", {
-      cls: "clickable-icon ggai-chat-attach-btn",
-      attr: { "aria-label": "사진 첨부" },
-    });
-    setIcon(attachBtn, "paperclip");
-    attachBtn.addEventListener("click", () => fileInput.click());
     fileInput.addEventListener("change", () => {
       const files = Array.from(fileInput.files ?? []);
       fileInput.value = "";
@@ -1379,15 +1386,19 @@ export class ChatSessionView extends ItemView {
     const savedScrollTop = this.followTail ? null : host.scrollTop;
 
     this.cancelStreamPaint();
-    host.empty();
+    const helperEnabled = this.plugin.isExtensionEnabled("stella:helper-runtime");
+    const target = helperEnabled ? host.ownerDocument.createElement("div") : host;
+    if (!helperEnabled) host.empty();
     this.streamBubbleEl = null;
     this.messages = buildChatMessages(this.session);
 
     if (this.messages.length === 0 && !this.generation) {
-      host.createDiv({
+      target.createDiv({
         cls: "ggai-chat-empty",
         text: "메시지를 입력해 대화를 시작하세요.",
       });
+      if (helperEnabled) reconcileHelperRows(host, target, this.helperRowSignatures, this.helperBubbleSources);
+      this.helperRuntime.sweep();
       return;
     }
 
@@ -1400,7 +1411,7 @@ export class ChatSessionView extends ItemView {
       if (ts) {
         const key = dayKeyOf(ts);
         if (key !== prevDayKey) {
-          const divider = host.createDiv({ cls: "ggai-chat-date-divider" });
+          const divider = target.createDiv({ cls: "ggai-chat-date-divider" });
           divider.createSpan({
             cls: "ggai-chat-date-label",
             text: formatDateDivider(ts),
@@ -1409,7 +1420,7 @@ export class ChatSessionView extends ItemView {
         }
       }
 
-      const row = host.createDiv({
+      const row = target.createDiv({
         cls: `ggai-chat-msg ${msg.role === "user" ? "is-user" : "is-assistant"}`,
       });
       row.dataset.nodeId = msg.nodeId;
@@ -1527,7 +1538,7 @@ export class ChatSessionView extends ItemView {
     // 생성 중인데 노드 텍스트가 아직 비어 메시지로 안 잡히면 자리 말풍선을 만든다
     // (첫 델타부터 바로 보이게).
     if (this.generation && !this.streamBubbleEl) {
-      const row = host.createDiv({ cls: "ggai-chat-msg is-assistant is-generating" });
+      const row = target.createDiv({ cls: "ggai-chat-msg is-assistant is-generating" });
       row.dataset.nodeId = this.generation.nodeId;
       // 그룹 챗 — 누가 말하는 중인지 아바타+이름 라벨을 먼저 보여준다.
       if (this.isGroupChat()) {
@@ -1549,7 +1560,18 @@ export class ChatSessionView extends ItemView {
     }
 
     // 마지막 메시지 컨트롤 — 스와이프(형제 이동) + 재생성.
-    if (!this.generation) this.renderTailControls(host);
+    if (!this.generation) this.renderTailControls(target);
+    if (helperEnabled) {
+      reconcileHelperRows(host, target, this.helperRowSignatures, this.helperBubbleSources);
+      const snapshot = this.helperMessages();
+      host.querySelectorAll<HTMLElement>(".ggai-chat-bubble[data-index]").forEach(bubble => {
+        const index = Number(bubble.dataset.index);
+        const message = this.messages[index];
+        if (message && this.generation?.nodeId !== message.nodeId) this.mountHelperBubble(bubble, this.bubbleDisplayText(message, index), snapshot);
+      });
+    }
+    this.helperRuntime.sweep();
+    if (helperEnabled && this.plugin.isExtensionEnabled("stella:character-assets")) this.observeCharacterAssetSlots(host);
     // 되돌리기 지점을 고른 상태로 재렌더가 돌면(외부 변경 등) 흐림 표시를 다시 입힌다.
     if (this.rewindTargetId) this.applyRewindDim();
     this.updateToolbar();
@@ -1835,7 +1857,8 @@ export class ChatSessionView extends ItemView {
     pBtn.addEventListener("click", () => this.toggleParaSelectMode());
     this.wandBtn = pBtn;
 
-    // 우측 날개: 세이브 / 보기 (위) + 우측 패널 (아래). 재생성·형제이동은
+    // 우측 날개: 그룹챗(있을 때)·선채팅·보기·세션 (위) +
+    // 첨부·저장·스텔라 세부·확장 (아래). 재생성·형제이동은
     // 마지막 말풍선 아래(renderTailControls)가 담당하므로 여기 두지 않는다.
     const rightTop = right.createEl("div", {
       cls: "ggai-toolbar-row ggai-toolbar-row-top",
@@ -1855,9 +1878,21 @@ export class ChatSessionView extends ItemView {
       this.openSpeakerMenu({ x: e.clientX, y: e.clientY });
     });
     this.updateSpeakerBtn();
-    this.nodeFavBtn = mkIconBtn(rightTop, "save", "세이브 (노드 즐겨찾기)", () =>
-      void this.toggleNodeFavorite()
+    // 선채팅 — 탭: 이 세션 온오프 / 꾹: 실시간 채팅(시간 인지) 온오프.
+    const bBtn = rightTop.createEl("button", {
+      cls: "ggai-btn ggai-icon-btn ggai-media-trigger-btn",
+    });
+    setIcon(bBtn, "bell");
+    bBtn.setAttr(
+      "aria-label",
+      "선채팅 on/off — 캐릭터가 먼저 말 걸기 (꾹: 실시간 채팅 on/off)"
     );
+    bBtn.setAttr("data-tooltip-position", "top");
+    attachLongPress(bBtn, {
+      onTap: () => void this.toggleProactive(),
+      onLongPress: () => void this.toggleProactiveRealtime(),
+    });
+    this.proactiveBtn = bBtn;
     const styleBtn: HTMLButtonElement = mkIconBtn(
       rightTop,
       "sliders-horizontal",
@@ -1884,21 +1919,10 @@ export class ChatSessionView extends ItemView {
     const rightBottom = right.createEl("div", {
       cls: "ggai-toolbar-row ggai-toolbar-row-bottom",
     });
-    // 선채팅 — 탭: 이 세션 온오프 / 꾹: 실시간 채팅(시간 인지) 온오프.
-    const bBtn = rightBottom.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn ggai-media-trigger-btn",
-    });
-    setIcon(bBtn, "bell");
-    bBtn.setAttr(
-      "aria-label",
-      "선채팅 on/off — 캐릭터가 먼저 말 걸기 (꾹: 실시간 채팅 on/off)"
+    mkIconBtn(rightBottom, "paperclip", "사진 첨부", () => this.fileInputEl?.click());
+    this.nodeFavBtn = mkIconBtn(rightBottom, "save", "세이브 (노드 즐겨찾기)", () =>
+      void this.toggleNodeFavorite()
     );
-    bBtn.setAttr("data-tooltip-position", "top");
-    attachLongPress(bBtn, {
-      onTap: () => void this.toggleProactive(),
-      onLongPress: () => void this.toggleProactiveRealtime(),
-    });
-    this.proactiveBtn = bBtn;
     mkIconBtn(rightBottom, "panel-right", "우측 패널 열기", () =>
       void this.plugin.revealDetail()
     );
@@ -2493,6 +2517,46 @@ export class ChatSessionView extends ItemView {
    * 마크업으로 오인하지 않게).
    */
   private setBubbleDisplay(bubble: HTMLElement, text: string): void {
+    this.helperRuntime.release(bubble);
+    this.helperBubbleSources.set(bubble, `${this.sessionFile}\n${text}`);
+    this.renderStaticBubble(bubble, text);
+    if (bubble.isConnected) this.mountHelperBubble(bubble, text);
+  }
+
+  private helperMessages(): HelperMessage[] {
+    return this.messages.map((message, message_id) => ({ message_id, role: message.role,
+      name: nodeSpeakerName(this.nodeMeta, message.nodeId) ?? (message.role === "user" ? this.displayMacroCtx.user ?? "User" : this.speakerDisplayOf(message.nodeId).name),
+      is_hidden: isNodeHidden(this.nodeMeta, message.nodeId), message: message.text.trim(), data: {}, extra: {},
+    }));
+  }
+
+  private mountHelperBubble(bubble: HTMLElement, text: string, snapshot?: HelperMessage[]): void {
+    if (!this.plugin.isExtensionEnabled("stella:helper-runtime") || !this.sessionFile || this.editing || this.translationViewActive) return;
+    if (!splitHelperHtml(text).some(part => part.kind === "html")) return;
+    const file = this.sessionFile;
+    const index = Number(bubble.dataset.index);
+    if (!Number.isInteger(index) || !this.messages[index]) return;
+    this.helperRuntime.render(bubble, text, {
+      messageId: index, iframeName: "",
+      messages: snapshot ?? this.helperMessages(),
+    }, {
+      canRun: () => !this.closed && this.sessionFile === file && bubble.isConnected && !this.isBubbleEditing()
+        && !this.preparing && !this.sending && !this.plugin.isSessionChanging?.(file) && !isSessionGenerating(this.app.workspace, file),
+      triggerSlash: async (command, signal) => {
+        const result = await runQuickReplyScript(this.plugin, {
+          sessionFile: () => file, signal, strictCommands: true,
+          runText: (value, send) => this.applyQuickReplyText(value, send),
+          triggerGeneration: speaker => this.triggerGeneration(speaker),
+        }, command);
+        if (result.aborted) return undefined;
+        if (typeof result.pipe !== "string") throw new Error("Helper 호출 결과가 문자열이 아닌 클로저입니다.");
+        return result.pipe;
+      },
+      renderText: (section, value) => this.renderStaticBubble(section, value),
+    });
+  }
+
+  private renderStaticBubble(bubble: HTMLElement, text: string): void {
     const hasAssetTag =
       this.plugin.isExtensionEnabled("stella:character-assets") &&
       hasCardImageTag(text);
@@ -2943,6 +3007,7 @@ export class ChatSessionView extends ItemView {
   ): void {
     const msg = this.messages[index];
     if (!msg) return;
+    this.helperRuntime.release(bubble);
     bubble.setAttr("contenteditable", "plaintext-only");
     bubble.addClass("is-editing");
     if (target === "translation") {

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "test:harness": "node scripts/run-harness.mjs",
+    "test:helper-browser": "node scripts/run-helper-browser.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
     "release": "npm run build && node scripts/release.mjs",
     "deploy": "npm run release && node scripts/deploy.mjs"

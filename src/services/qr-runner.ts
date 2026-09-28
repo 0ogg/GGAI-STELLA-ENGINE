@@ -29,9 +29,14 @@ import {
   parseMessageIndices,
   parseQrLabels,
   parseQrScript,
+  parseQrClosure,
+  splitQrFirstArgument,
   isQrFlagOn,
   runQrRegex,
+  runQrRegexTest,
+  runQrGetAt,
   runQrRegexReplace,
+  makeQrRegex,
   unescapeQrBraces,
   unquoteQrBody,
   type QrCommand,
@@ -51,9 +56,19 @@ import { detectFormat, type ImportFormat } from "../import/detect";
 import { flushQrInjections, setQrInjection } from "./qr-injections";
 import { applyRawRegexToGeneration } from "../util/session-regex";
 import type { GenerationProfileLite } from "./ai-service";
+import { runQrIllustration } from "./qr-illustration";
+import { setQrEntryField } from "./qr-world-info";
+import { findQrCall } from "../util/qr-call";
+import { QrScope, qrText, type QrValue } from "../util/qr-scope";
+import { LALIB_VALUE_COMMANDS, runLalibValueCommand } from "../util/qr-lalib";
+import { compileQrExpression } from "../util/qr-expression";
+import { QR_DATA_COMMANDS, runQrDataCommand } from "./qr-data";
 
 /** 실행 호스트 — 커맨드가 아닌 텍스트를 세션에 넣는 방법(뷰마다 다르다). */
 export interface QrRunHost {
+  /** 외부 실행 화면 종료 시 다음 명령부터 중단한다. 이미 완료한 변경은 보존한다. */
+  signal?: AbortSignal;
+  strictCommands?: boolean;
   /** 세션 파일 경로. 없으면 세션이 필요한 커맨드는 건너뛴다. */
   sessionFile(): string | null;
   /** 입력/전송 — 커맨드가 아닌 평문 버튼과 같은 경로. */
@@ -67,6 +82,8 @@ export interface QrRunHost {
 }
 
 export interface QrRunResult {
+  /** 마지막 명령 반환값. */
+  pipe: QrValue;
   /** `/abort` 로 중단됐는가. */
   aborted: boolean;
   /** 건너뛴(모르는) 커맨드 이름들. */
@@ -81,7 +98,7 @@ interface QrRunState {
   /** 전역 변수 (접두 없는 이름 → 값). 끝에 한 번만 저장한다. */
   globals: Record<string, string>;
   macro: MacroContext;
-  pipe: string;
+  pipe: QrValue;
   /**
    * 직전 커맨드가 `||` 로 끝났는가 = **맨 인자 자동 주입만** 막는다.
    * `state.pipe` 자체는 건드리지 않는다 — 손으로 적은 `{{pipe}}` 는 계속 읽혀야 한다.
@@ -92,6 +109,10 @@ interface QrRunState {
   /** 변수를 실제로 건드렸는가 — 안 건드렸으면 세션을 저장하지 않는다. */
   varsDirty: boolean;
   globalsDirty: boolean;
+  scope: { locals: QrScope; macros: Record<string, string> };
+  callDepth: number;
+  breakRequested: boolean;
+  breakDepth: number;
 }
 
 /** 스크립트 하나 실행. 예외는 삼키지 않고 호출자(바)가 안내한다. */
@@ -131,26 +152,35 @@ export async function runQuickReplyScript(
     skipped: new Set(),
     varsDirty: false,
     globalsDirty: false,
+    scope: { locals: new QrScope(), macros: Object.create(null) },
+    callDepth: 0,
+    breakRequested: false,
+    breakDepth: 0,
   };
 
-  await runPipeline(state, parseQrScript(script));
+  try {
+    await runPipeline(state, parseQrScript(script));
+  } finally {
+    // ST 명령의 앞선 부작용은 뒤 명령의 실패로 되돌아가지 않는다.
+    // 하위 QR 이름 오류가 이미 바꾼 변수만 유실시키지 않게 저장한다.
 
-  if (state.globalsDirty) {
-    await plugin.variables.setGlobals(state.globals);
-  }
+    if (state.globalsDirty) {
+      await plugin.variables.setGlobals(state.globals);
+    }
 
-  if (state.varsDirty && sessionFile) {
-    if (useVariableLog) {
-      await plugin.variables.setSessionVars(
-        sessionFile,
-        diffVariables(initialVars, state.vars)
-      );
-    } else {
-      // 저장 직전에 다시 읽는다 — 실행 중(모달 대기 / AI 생성) 세션이 바뀌었을 수 있다.
-      const fresh = await plugin.store.getSession(sessionFile).catch(() => null);
-      if (fresh) {
-        fresh.meta.variables = state.vars;
-        await plugin.store.saveSession(sessionFile, fresh, { kinds: ["settings"] });
+    if (state.varsDirty && sessionFile) {
+      if (useVariableLog) {
+        await plugin.variables.setSessionVars(
+          sessionFile,
+          diffVariables(initialVars, state.vars)
+        );
+      } else {
+        // 저장 직전에 다시 읽는다 — 실행 중(모달 대기 / AI 생성) 세션이 바뀌었을 수 있다.
+        const fresh = await plugin.store.getSession(sessionFile).catch(() => null);
+        if (fresh) {
+          fresh.meta.variables = state.vars;
+          await plugin.store.saveSession(sessionFile, fresh, { kinds: ["settings"] });
+        }
       }
     }
   }
@@ -162,17 +192,18 @@ export async function runQuickReplyScript(
         .join(" ")}`
     );
   }
-  return { aborted: state.aborted, skipped: [...state.skipped] };
+  return { aborted: state.aborted, skipped: [...state.skipped], pipe: state.pipe };
 }
 
 /** 파이프라인 하나 — 마지막 커맨드 결과를 반환한다(클로저의 반환값). */
 async function runPipeline(
   state: QrRunState,
   commands: QrCommand[]
-): Promise<string> {
-  let last = "";
+): Promise<QrValue> {
+  let last: QrValue = "";
   for (const cmd of commands) {
-    if (state.aborted) break;
+    if (state.host.signal?.aborted) state.aborted = true;
+    if (state.aborted || state.breakRequested) break;
     last = await runCommand(state, cmd);
     // `||` 는 파이프 **값**을 지우지 않는다 — 자동 주입만 끈다(ST 원본).
     // 값까지 비우면 `/input … || /setvar key=x {{pipe}}` 같은 흔한 관용구에서
@@ -184,7 +215,7 @@ async function runPipeline(
 }
 
 /** 커맨드 하나. 반환값이 곧 다음 커맨드의 `{{pipe}}`. */
-async function runCommand(state: QrRunState, cmd: QrCommand): Promise<string> {
+async function runCommand(state: QrRunState, cmd: QrCommand): Promise<QrValue> {
   if (!cmd.name) return "";
   const arg = (key: string): string =>
     cmd.named[key] === undefined ? "" : expand(state, cmd.named[key]);
@@ -199,7 +230,7 @@ async function runCommand(state: QrRunState, cmd: QrCommand): Promise<string> {
   const body = () =>
     cmd.body.trim() === ""
       ? state.implicitPipe
-        ? state.pipe
+        ? qrText(state.pipe)
         : ""
       : expand(state, cmd.body);
   /**
@@ -211,7 +242,119 @@ async function runCommand(state: QrRunState, cmd: QrCommand): Promise<string> {
    */
   const rawBody = () => expand(state, cmd.body);
 
+  if (QR_DATA_COMMANDS.has(cmd.name)) {
+    return runQrDataCommand(state.plugin, state.host.sessionFile(), cmd.name, unquoteQrBody(body()),
+      Object.fromEntries(Object.keys(cmd.named).map(key => [key, arg(key)])));
+  }
+
+  if (LALIB_VALUE_COMMANDS.has(cmd.name)) {
+    const args = Object.fromEntries(Object.keys(cmd.named).map(key => [key, arg(key)]));
+    const setLocal = (name: string, value: string) => { state.vars[name] = value; state.varsDirty = true; };
+    const setGlobal = (name: string, value: string) => { state.globals[name] = value; state.globalsDirty = true; };
+    return runLalibValueCommand(cmd.name, args, body(), {
+      read: name => state.scope.locals.has(name) ? qrText(state.scope.locals.get(name)) : state.vars[name] ?? state.globals[name],
+      write: (name, value) => {
+        if (state.scope.locals.has(name)) state.scope.locals.set(name, value);
+        else if (state.vars[name] !== undefined) setLocal(name, value);
+        else setGlobal(name, value);
+      },
+      local: name => state.vars[name], global: name => state.globals[name], setLocal, setGlobal,
+    });
+  }
+
   switch (cmd.name) {
+    case "=": {
+      const value = expressionFor(state, cmd, cmd.body.trim() ? cmd.body : qrText(state.pipe))();
+      return value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
+    }
+    case "test": {
+      const verdict = compareQrRule(arg("left"), arg("right"), arg("rule") || "eq");
+      if (verdict === null) throw new Error("/test: 비교 규칙을 확인해 주세요.");
+      return JSON.stringify(verdict);
+    }
+    case "substitute":
+      return expandValue(state, body());
+    case "run":
+      return await runQrCall(state, cmd, arg);
+
+    case "let":
+    case "var":
+      return runScopedVariable(state, cmd, arg);
+
+    case "foreach":
+    case "map":
+    case "reduce":
+      return await runCollection(state, cmd, arg);
+
+    case "filter": case "find": case "groupby": case "sorte":
+      return await runSelection(state, cmd, arg);
+
+    case "try": {
+      try { return JSON.stringify({ isException: false, result: await executeCallback(state, cmd) }); }
+      catch (error) { return JSON.stringify({ isException: true, exception: error instanceof Error ? error.message : String(error) }); }
+    }
+    case "catch": {
+      let result: any;
+      try { result = JSON.parse(qrText(state.pipe)); } catch { return ""; }
+      return result?.isException
+        ? await executeCallback(state, cmd, { exception: String(result.exception), error: String(result.exception) })
+        : result?.result ?? "";
+    }
+    case "whilee": {
+      const source = cmd.closures.at(-1);
+      if (source === undefined) throw new Error("/whilee: 반복할 클로저가 필요합니다.");
+      const condition = cmd.closures.length > 1 ? cmd.closures[0] : undefined;
+      const expression = condition === undefined ? expressionFor(state, cmd, cmd.body) : undefined;
+      let result: QrValue = "";
+      state.breakDepth++;
+      try {
+        for (let count = 0; ; count++) {
+          if (count >= 10000) throw new Error("/whilee: 반복 10,000회 제한을 초과했습니다.");
+          const test = expression ? expression() : isTrueResult(await runClosure(state, condition!));
+          if (!test || state.aborted) break;
+          result = await runClosure(state, source);
+          if (state.aborted || state.breakRequested) break;
+          if (count % 100 === 99) await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        return result;
+      } finally { state.breakDepth--; state.breakRequested = false; }
+    }
+    case "switch":
+      return JSON.stringify({ switch: (arg("var") ? state.vars[arg("var")] : undefined)
+        ?? (arg("globalvar") ? state.globals[arg("globalvar")] : undefined) ?? body(), break: false });
+    case "case": {
+      let data: any;
+      try { data = JSON.parse(qrText(state.pipe)); } catch { return state.pipe; }
+      if (data?.break || data?.switch === undefined) return state.pipe;
+      const value = cmd.named.value !== undefined ? arg("value") : cmd.body.trim() ? expand(state, cmd.body) : undefined;
+      if (value !== undefined && data.switch != unquoteQrBody(value)) return state.pipe;
+      state.pipe = JSON.stringify({ ...data, break: true });
+      return await executeCallback(state, { ...cmd, body: "" }, { value: String(data.switch) });
+    }
+    case "ife": case "elseif": case "else": case "then":
+      return await runConditional(state, cmd);
+
+    case "break":
+      if (!state.breakDepth) throw new Error("/break: 중단할 클로저가 없습니다.");
+      state.breakRequested = true;
+      return body();
+
+    case "listvar": {
+      if (arg("return") !== "object") {
+        state.skipped.add("listvar(return=object만 지원)");
+        return "";
+      }
+      const scope = (arg("scope") || "all").trim().toLowerCase();
+      const rows = [];
+      if (scope === "all" || scope === "local") {
+        rows.push(...Object.entries(state.vars).map(([key, value]) => ({ key, value, scope: "local" })));
+      }
+      if (scope === "all" || scope === "global") {
+        rows.push(...Object.entries(state.globals).map(([key, value]) => ({ key, value, scope: "global" })));
+      }
+      return JSON.stringify(rows);
+    }
+
     case "abort":
       state.aborted = true;
       return "";
@@ -290,6 +433,17 @@ async function runCommand(state: QrRunState, cmd: QrCommand): Promise<string> {
     case "if":
       return await runIf(state, cmd, arg);
 
+    case "imagine": {
+      const unknown = Object.keys(cmd.named).filter((key) => key !== "instruction");
+      if (unknown.length) throw new Error("/imagine: 지원하지 않는 인자: " + unknown.join(", "));
+      // 미디어 매크로는 IllustrationService가 본문·로어북으로 결합한다.
+      return runQrIllustration(state.plugin, state.host.sessionFile(), {
+        instruction: cmd.named.instruction,
+        prompt: cmd.named.instruction === undefined ? unquoteQrBody(body()) : unquoteQrBody(cmd.body),
+        signal: state.host.signal,
+      });
+    }
+
     case "gen":
       return await runGen(state, body());
 
@@ -300,18 +454,64 @@ async function runCommand(state: QrRunState, cmd: QrCommand): Promise<string> {
       // 정규식 실행 — AI 응답에서 값을 뽑는 용도.
       // `first=` 는 LALib 원본이 `first=true|false` 로 쓴다 — 있기만 하면 참으로 보면
       // `first=false`(원본 기본값을 명시한 것)가 참이 되어 매치를 하나만 돌려준다.
-      const find = cmd.named.find === undefined ? "" : expand(state, cmd.named.find);
-      return runQrRegex(find, body(), isQrFlagOn(cmd.named.first, arg("first")));
+      if (cmd.named.find === undefined) throw new Error("/re-exec: find 인자가 필요합니다.");
+      const find = expand(state, cmd.named.find);
+      const first = cmd.named.first !== undefined && ["on", "true", "1"].includes((arg("first") || "true").trim().toLowerCase());
+      return runQrRegex(find, body(), first);
+    }
+
+    case "re-test": {
+      const value = (arg("var") ? state.vars[arg("var")] : undefined)
+        ?? (arg("globalvar") ? state.globals[arg("globalvar")] : undefined) ?? body();
+      try { return runQrRegexTest(arg("find"), String(value)); }
+      catch { new Notice("/re-test: 정규식 형식을 확인해 주세요."); return ""; }
+    }
+
+    case "getat": {
+      if (cmd.named.index === undefined) throw new Error("/getat: index 인자가 필요합니다.");
+      const candidates = [arg("var") ? state.vars[arg("var")] : undefined,
+        arg("globalvar") ? state.globals[arg("globalvar")] : undefined];
+      const value = candidates.find(candidate => {
+        try { return !!JSON.parse(candidate ?? ""); } catch { return false; }
+      }) ?? body();
+      return runQrGetAt(String(value), arg("index"));
+    }
+
+    case "setentryfield": {
+      const error = await setQrEntryField(state.plugin.store, arg("file"), arg("uid"),
+        arg("field") || "content", unquoteQrBody(body()));
+      if (error) new Notice(error);
+      return "";
     }
 
     case "re-replace": {
-      // 정규식 치환 — 내보낼 텍스트를 다듬는 용도(토큰 → 매크로 등).
-      const find = cmd.named.find === undefined ? "" : expand(state, cmd.named.find);
-      const replace =
-        cmd.named.replace === undefined
-          ? ""
-          : unquoteQrBody(expand(state, cmd.named.replace));
-      return runQrRegexReplace(find, replace, body());
+      if (cmd.named.find === undefined) throw new Error("/re-replace: find 인자가 필요합니다.");
+      const find = arg("find");
+      const text = (arg("var") ? state.vars[arg("var")] : undefined)
+        ?? (arg("globalvar") ? state.globals[arg("globalvar")] : undefined) ?? body();
+      if (cmd.named.cmd !== undefined) {
+        const callback = expandValue(state, cmd.named.cmd);
+        const regex = makeQrRegex(find);
+        const jobs: { source: string; macros: Record<string, string> }[] = [];
+        text.replace(regex, (...args: any[]) => {
+          const named = typeof args.at(-1) === "object" ? args.pop() : {};
+          const input = args.pop(), index = args.pop();
+          const macros: Record<string, string> = { $index: String(index), $input: input, "$*": "" };
+          args.forEach((value, index) => { macros[`$${index}`] = value ?? ""; });
+          Object.entries(named).forEach(([key, value]) => { macros[`$:${key}`] = String(value ?? ""); });
+          jobs.push({ source: typeof callback === "string"
+            ? callback.replace(/\$(\d+)/g, (_, index) => String(args[index])) : callback.source, macros });
+          return "";
+        });
+        const replacements: string[] = [];
+        for (const job of jobs) {
+          replacements.push(qrText(await runClosure(state, job.source, {}, job.macros)));
+          if (state.aborted || state.breakRequested) return "";
+        }
+        return text.replace(regex, () => replacements.shift()!);
+      }
+      if (cmd.named.replace === undefined) throw new Error("/re-replace: replace 또는 cmd 인자가 필요합니다.");
+      return runQrRegexReplace(find, arg("replace"), text);
     }
 
     case "send":
@@ -346,6 +546,7 @@ async function runCommand(state: QrRunState, cmd: QrCommand): Promise<string> {
       return await runHide(state, unquoteQrBody(rawBody()), false);
 
     default:
+      if (state.host.strictCommands) throw new Error(`지원하지 않는 커맨드입니다: /${cmd.name}`);
       state.skipped.add(cmd.name);
       return "";
   }
@@ -356,7 +557,7 @@ async function runIf(
   state: QrRunState,
   cmd: QrCommand,
   arg: (key: string) => string
-): Promise<string> {
+): Promise<QrValue> {
   const rule = (cmd.named.rule ?? "eq").toLowerCase();
   const verdict = compareQrRule(arg("left"), arg("right"), rule);
   if (verdict === null) {
@@ -366,7 +567,268 @@ async function runIf(
   }
   const branch = verdict ? cmd.closures[0] : cmd.closures[1];
   if (!branch) return "";
-  return await runPipeline(state, parseQrScript(branch));
+  return await runClosure(state, branch);
+}
+
+/** 호출 프레임만 교체한다. 세션/전역 변수와 중단 상태는 같은 실행을 공유한다. */
+async function runClosure(
+  state: QrRunState,
+  source: string,
+  provided: Record<string, QrValue> = {},
+  macros: Record<string, string> = {},
+  independent = false,
+  breakBoundary = false
+): Promise<QrValue> {
+  if (state.callDepth >= 64) throw new Error("QR 호출이 64단계를 초과했습니다. 순환 호출을 확인해 주세요.");
+  const declaration = parseQrClosure(source);
+  const previous = { scope: state.scope, pipe: state.pipe, implicitPipe: state.implicitPipe,
+    breakDepth: state.breakDepth, breakRequested: state.breakRequested };
+  const locals = new QrScope(independent ? undefined : state.scope.locals);
+  state.scope = { locals, macros: { ...(independent ? {} : state.scope.macros), ...macros } };
+  state.pipe = independent ? "" : previous.pipe;
+  state.implicitPipe = true;
+  if (independent) { state.breakDepth = 0; state.breakRequested = false; }
+  state.callDepth++;
+  if (breakBoundary) state.breakDepth++;
+  try {
+    for (const [name, value] of Object.entries(declaration.defaults)) locals.declare(name, expandValue(state, value));
+    for (const [name, value] of Object.entries(provided)) {
+      if (Object.prototype.hasOwnProperty.call(declaration.defaults, name)) locals.set(name, value);
+      else locals.declare(name, value);
+    }
+    return await runPipeline(state, parseQrScript(declaration.script));
+  } finally {
+    state.callDepth--;
+    if (breakBoundary) { state.breakDepth--; state.breakRequested = false; }
+    state.scope = previous.scope;
+    state.pipe = previous.pipe;
+    state.implicitPipe = previous.implicitPipe;
+    if (independent) { state.breakDepth = previous.breakDepth; state.breakRequested = previous.breakRequested; }
+  }
+}
+
+async function runQrCall(state: QrRunState, cmd: QrCommand, arg: (key: string) => string): Promise<QrValue> {
+  const call = async (source: string) => {
+    const provided: Record<string, QrValue> = Object.create(null);
+    for (const key of Object.keys(parseQrClosure(source).defaults)) {
+      if (cmd.named[key] !== undefined) provided[key] = expandValue(state, cmd.named[key]);
+    }
+    return runClosure(state, source, provided, {}, false, true);
+  };
+  if (cmd.closures.length) {
+    if (cmd.closures.length !== 1 || cmd.body.trim()) throw new Error("/run: 클로저 하나를 지정해 주세요.");
+    return await call(cmd.closures[0]);
+  }
+  const targetValue = cmd.body.trim() ? expandValue(state, cmd.body) : state.implicitPipe ? state.pipe : "";
+  if (typeof targetValue !== "string") return await call(targetValue.source);
+  const name = unquoteQrBody(targetValue);
+  if (!name) throw new Error("/run: 호출할 QR 이름이 필요합니다.");
+  if (state.scope.locals.has(name)) {
+    const closure = state.scope.locals.get(name);
+    if (typeof closure === "string") throw new Error(`/run: 호출할 수 없는 변수입니다: ${name}`);
+    return await call(closure.source);
+  }
+  const all = await state.plugin.store.getQuickReplySets();
+  const file = state.host.sessionFile();
+  const session = file ? await state.plugin.store.getSession(file) : null;
+  const ids = session?.meta.quickReply?.setIds ?? state.plugin.data.current?.quickReply?.setIds ?? [];
+  const target = findQrCall(name.trim(), all.map(item => item.set), ids);
+  if (!target) throw new Error(`/run: QR을 찾을 수 없습니다: ${name}`);
+  const message = target.qr.message;
+  if (!message) return "";
+  if (!target.set.disableSend && message.startsWith("/")) {
+    const macros: Record<string, string> = Object.create(null);
+    for (const key of Object.keys(cmd.named)) {
+      if (!key.startsWith("_") && key !== "isAutoExecute") macros[`arg::${key}`] = arg(key);
+    }
+    return await runClosure(state, message, {}, macros, true);
+  }
+  await state.host.runText(expand(state, `${message} `), !target.set.disableSend);
+  return "";
+}
+
+async function runCollection(state: QrRunState, cmd: QrCommand, arg: (key: string) => string): Promise<QrValue> {
+  const legacyList = cmd.named.var !== undefined || cmd.named.globalvar !== undefined || cmd.named.list !== undefined;
+  const parts = splitQrFirstArgument(cmd.body);
+  let closureSource = cmd.closures[0];
+  if (!cmd.closures.length) {
+    const value = expandValue(state, legacyList ? cmd.body : parts.rest);
+    if (typeof value !== "string") closureSource = value.source;
+  }
+  if (cmd.closures.length > 1 || closureSource === undefined) throw new Error(`/${cmd.name}: 실행할 클로저 하나가 필요합니다.`);
+  const body = legacyList ? "" : expand(state, cmd.closures.length ? cmd.body : parts.first);
+  const source = arg("var") ? state.vars[arg("var")]
+    : arg("globalvar") ? state.globals[arg("globalvar")] : cmd.named.list !== undefined ? arg("list") : body;
+  let list: unknown;
+  try { list = JSON.parse(source); } catch { throw new Error(`/${cmd.name}: JSON 배열 또는 객체가 필요합니다.`); }
+  if (!list || typeof list !== "object") throw new Error(`/${cmd.name}: JSON 배열 또는 객체가 필요합니다.`);
+  const names = Object.keys(parseQrClosure(closureSource).defaults);
+  const toValue = (value: unknown): string => typeof value === "string" ? value : JSON.stringify(value);
+  if (cmd.name === "reduce") {
+    if (!Array.isArray(list)) throw new Error("/reduce: JSON 배열이 필요합니다.");
+    const initial = cmd.named.initial !== undefined;
+    if (!initial && !list.length) throw new Error("/reduce: 빈 배열에는 initial 인자가 필요합니다.");
+    let result: QrValue = initial ? arg("initial") : toValue(list[0]);
+    for (let index = initial ? 0 : 1; index < list.length; index++) {
+      const values = [result, toValue(list[index]), String(index)];
+      const provided: Record<string, QrValue> = Object.create(null);
+      names.slice(0, 3).forEach((name, position) => { provided[name] = values[position]; });
+      result = await runClosure(state, closureSource, provided);
+      if (state.aborted || state.breakRequested) break;
+    }
+    return result;
+  }
+  if (!names.length) names.push("item");
+  if (names.length === 1) names.push("index");
+  let result: QrValue = "";
+  const mapped: any[] | Record<string, unknown> = Array.isArray(list) ? [] : Object.create(null);
+  // 매 반복은 같은 바깥 파이프에서 시작한다(ST 클로저는 실행할 때 복제됨).
+  state.breakDepth++;
+  try {
+    for (const [index, item] of Object.entries(list)) {
+      const value = typeof item === "string" ? item : JSON.stringify(item);
+      const next = await runClosure(state, closureSource, { [names[0]]: value, [names[1]]: index }, { item: value, index });
+      if (state.aborted || state.breakRequested) break;
+      result = next;
+      if (cmd.name === "map") {
+        const text = qrText(next);
+        let value: unknown = text;
+        try { value = JSON.parse(text); } catch { /* JSON 이외 결과는 문자열 */ }
+        Object.defineProperty(mapped, index, { value, writable: true, enumerable: true, configurable: true });
+      }
+    }
+    if (cmd.name === "map") {
+      const key = cmd.named.aslist === undefined ? "asList" : "aslist";
+      const asList = cmd.named[key] !== undefined && ["true", "1", "on"].includes((arg(key) || "true").trim().toLowerCase());
+      return JSON.stringify(asList && !Array.isArray(list) ? Object.values(mapped) : mapped);
+    }
+    return result;
+  } finally { state.breakDepth--; state.breakRequested = false; }
+}
+
+const isTrueResult = (value: QrValue) => typeof value === "string" && ["true", "on", "1"].includes(value.trim().toLowerCase());
+
+async function executeCallback(state: QrRunState, cmd: QrCommand, macros: Record<string, string> = {}): Promise<QrValue> {
+  if (cmd.closures.length === 1) return runClosure(state, cmd.closures[0], {}, macros);
+  if (cmd.closures.length > 1) throw new Error(`/${cmd.name}: 실행할 클로저는 하나여야 합니다.`);
+  const value = expandValue(state, cmd.body);
+  return runClosure(state, typeof value === "string" ? unquoteQrBody(value) : value.source, {}, macros);
+}
+
+async function runConditional(state: QrRunState, cmd: QrCommand): Promise<QrValue> {
+  let data: any;
+  try { data = JSON.parse(qrText(state.pipe)); } catch { /* 첫 조건 */ }
+  const key = "_LALIB_ife_scope";
+  if (cmd.name === "ife") {
+    const id = uuidv4();
+    if (state.scope.locals.hasOwn(key)) state.scope.locals.set(key, id); else state.scope.locals.declare(key, id);
+    data = { if: false, isHandled: false, scope: id };
+  } else {
+    if (data?.if === undefined) return state.pipe;
+    if (cmd.name !== "then" && data.scope !== state.scope.locals.get(key)) return "";
+    if (data.isHandled) return state.pipe;
+  }
+  if (cmd.name === "else" || cmd.name === "then") {
+    return Boolean(data.if) === (cmd.name === "then") ? executeCallback(state, cmd) : state.pipe;
+  }
+  if (cmd.name === "elseif" && data.if) return state.pipe;
+  let condition: unknown;
+  let then: string | undefined;
+  if (cmd.body.trim()) {
+    condition = expressionFor(state, cmd, cmd.body)();
+    then = cmd.closures[0];
+  } else {
+    if (!cmd.closures.length) throw new Error(`/${cmd.name}: 조건이 필요합니다.`);
+    condition = isTrueResult(await runClosure(state, cmd.closures[0]));
+    then = cmd.closures[1];
+  }
+  data.if = condition;
+  data.isHandled = false;
+  if (condition && then !== undefined) return runClosure(state, then);
+  return JSON.stringify(data);
+}
+
+async function runSelection(state: QrRunState, cmd: QrCommand, arg: (key: string) => string): Promise<QrValue> {
+  const parts = splitQrFirstArgument(cmd.body);
+  const legacy = cmd.named.var !== undefined || cmd.named.globalvar !== undefined || cmd.named.list !== undefined;
+  const targetName = expand(state, parts.first);
+  const stored = cmd.name === "sorte" ? state.scope.locals.has(targetName) ? qrText(state.scope.locals.get(targetName)) : state.vars[targetName] ?? state.globals[targetName] : undefined;
+  const input = legacy ? (arg("var") ? state.vars[arg("var")] : undefined) ?? (arg("globalvar") ? state.globals[arg("globalvar")] : undefined) ?? arg("list") : stored ?? targetName;
+  const list = JSON.parse(input);
+  if (!list || typeof list !== "object" || (["sorte", "groupby"].includes(cmd.name) && !Array.isArray(list))) throw new Error(`/${cmd.name}: 올바른 JSON 컬렉션이 필요합니다.`);
+  let closure = cmd.closures[0];
+  const tail = legacy ? cmd.body : parts.rest;
+  if (closure === undefined && /^\{\{(?:var::|pipe)/.test(tail.trim())) {
+    const value = expandValue(state, tail);
+    if (typeof value !== "string") closure = value.source;
+  }
+  const names = closure === undefined ? [] : Object.keys(parseQrClosure(closure).defaults);
+  if (cmd.name === "sorte") {
+    const values = list.map((value: any) => typeof value === "string" && value.length && !Number.isNaN(Number(value)) ? Number(value) : value);
+    const items = values.map((value: any, index: number) => ({ value, key: value, index }));
+    if (cmd.named.key !== undefined) {
+      const key = expandValue(state, cmd.named.key);
+      if (typeof key !== "string") {
+        for (const item of items) {
+          item.key = await runClosure(state, key.source, {}, {
+            item: typeof item.value === "string" ? item.value : JSON.stringify(item.value), index: String(item.index),
+          });
+          if (state.aborted || state.breakRequested) return "";
+        }
+      }
+    }
+    const extras: Record<string, unknown> = {};
+    const expression = closure === undefined ? expressionFor(state, cmd, tail || "a <=> b", extras) : undefined;
+    const lookup: number[][] = [];
+    if (closure !== undefined) {
+      if (names.length < 2) throw new Error("/sorte: 비교 클로저에 두 인자를 선언해 주세요.");
+      for (let a = 0; a < values.length; a++) {
+        lookup[a] = [];
+        for (let b = 0; b < values.length; b++) {
+          if (a === b) continue;
+          const encode = (value: any) => typeof value === "string" ? value : JSON.stringify(value);
+          lookup[a][b] = Number(await runClosure(state, closure, { [names[0]]: encode(items[a].key), [names[1]]: encode(items[b].key) }));
+          if (state.aborted) return "";
+        }
+      }
+    }
+    items.sort((a: any, b: any) => {
+      if (closure !== undefined) return lookup[a.index][b.index] ?? 0;
+      extras.a = a.key; extras.b = b.key; return Number(expression!());
+    });
+    const result = JSON.stringify(items.map((item: any) => item.value));
+    if (stored !== undefined) {
+      if (state.scope.locals.has(targetName)) state.scope.locals.set(targetName, result);
+      else if (state.vars[targetName] !== undefined) { state.vars[targetName] = result; state.varsDirty = true; }
+      else { state.globals[targetName] = result; state.globalsDirty = true; }
+    }
+    return result;
+  }
+  if (!names.length) names.push("item");
+  if (names.length === 1) names.push("index");
+  const extras: Record<string, unknown> = {};
+  const expression = closure === undefined ? expressionFor(state, cmd, tail, extras) : undefined;
+  const entries = Object.entries(list);
+  if (cmd.name === "find" && isTrueResult((arg("last") || (cmd.named.last !== undefined ? "true" : "false")))) entries.reverse();
+  const output: any = cmd.name === "groupby" || !Array.isArray(list) ? Object.create(null) : [];
+  state.breakDepth++;
+  try {
+    for (const [index, item] of entries) {
+      const value = typeof item === "string" ? item : JSON.stringify(item);
+      extras.item = value; extras.index = index;
+      const outcome = closure !== undefined ? await runClosure(state, closure, { [names[0]]: value, [names[1]]: index }, { item: value, index }) : String(expression!());
+      if (state.aborted || state.breakRequested) break;
+      if (cmd.name === "groupby") {
+        const key = qrText(outcome);
+        if (!Object.prototype.hasOwnProperty.call(output, key)) output[key] = [];
+        output[key].push(item);
+      } else if (isTrueResult(outcome)) {
+        if (cmd.name === "find") return isTrueResult(arg("index") || (cmd.named.index !== undefined ? "true" : "false")) ? index : value;
+        if (Array.isArray(output)) output.push(item); else output[index] = item;
+      }
+    }
+    return cmd.name === "find" ? "" : JSON.stringify(output);
+  } finally { state.breakDepth--; state.breakRequested = false; }
 }
 
 /**
@@ -984,18 +1446,119 @@ async function runGen(state: QrRunState, prompt: string): Promise<string> {
  */
 const RUNTIME_MACRO_KEYS = new Set(["pipe", "groupnotmuted"]);
 
+function expressionFor(state: QrRunState, cmd: QrCommand, source: string, extra: Record<string, unknown> = {}): () => unknown {
+  const args = Object.fromEntries(Object.keys(cmd.named).filter(key => !key.startsWith("_")).map(key => [key, expandValue(state, cmd.named[key])]));
+  const read = (name: string): unknown => {
+    if (Object.prototype.hasOwnProperty.call(extra, name)) return extra[name];
+    if (Object.prototype.hasOwnProperty.call(args, name)) return args[name];
+    if (name === "pipe") return state.pipe;
+    if (state.scope.locals.has(name)) return state.scope.locals.get(name);
+    return state.vars[name] ?? state.globals[name] ?? "";
+  };
+  return compileQrExpression(source, {
+    read,
+    macro: text => expand(state, text),
+    write: (name, value, increment) => {
+      if (increment && Object.prototype.hasOwnProperty.call(extra, name)) { extra[name] = value; return; }
+      if (increment && Object.prototype.hasOwnProperty.call(args, name)) { args[name] = value; return; }
+      if (increment && name === "pipe") { args.pipe = value; return; }
+      const [base, ...parts] = name.split(".");
+      let result = value;
+      if (parts.length) {
+        let root: any;
+        try { root = JSON.parse(String(read(base))); } catch { root = /^\d+$/.test(parts[0]) ? [] : {}; }
+        let target = root;
+        parts.forEach((part, index) => {
+          if (index === parts.length - 1) Object.defineProperty(target, part, { value, writable: true, configurable: true, enumerable: true });
+          else {
+            if (!Object.prototype.hasOwnProperty.call(target, part)) Object.defineProperty(target, part, { value: {}, writable: true, configurable: true, enumerable: true });
+            target = target[part];
+          }
+        });
+        result = JSON.stringify(root);
+      }
+      if (state.scope.locals.has(base)) state.scope.locals.set(base, result);
+      else if (state.vars[base] !== undefined) { state.vars[base] = result; state.varsDirty = true; }
+      else if (state.globals[base] !== undefined) { state.globals[base] = result; state.globalsDirty = true; }
+      else state.scope.locals.declare(base, result);
+    },
+  });
+}
+
+/** 완전한 값 매크로는 문자열로 바꾸지 않고 클로저 정체성을 유지한다. */
+function expandValue(state: QrRunState, source: string): QrValue {
+  if (source.trim().startsWith("{:")) {
+    const parsed = parseQrScript(`/run ${source}`);
+    if (parsed.length !== 1 || parsed[0].body || parsed[0].closures.length !== 1) throw new Error("클로저 값의 형식이 올바르지 않습니다.");
+    return { kind: "closure", source: parsed[0].closures[0] };
+  }
+  const match = /^\{\{(pipe|var::([^{}]+))\}\}$/.exec(source.trim());
+  if (match?.[1] === "pipe") return state.pipe;
+  if (match?.[2]) {
+    const [name, ...index] = match[2].split("::");
+    return state.scope.locals.get(name, index.length ? index.join("::") : undefined);
+  }
+  return expand(state, source);
+}
+
+function runScopedVariable(state: QrRunState, cmd: QrCommand, arg: (key: string) => string): QrValue {
+  if (cmd.closures.length > 1) throw new Error(`/${cmd.name}: 값은 클로저 하나여야 합니다.`);
+  const named = cmd.named.key !== undefined;
+  const parts = named ? { first: arg("key"), rest: cmd.body } : splitQrFirstArgument(cmd.body);
+  const name = named ? parts.first : expand(state, parts.first);
+  if (!name) throw new Error(`/${cmd.name}: 변수 이름이 필요합니다.`);
+  const explicitValue = parts.rest.trim() !== "" || cmd.closures.length > 0;
+  const hasPipeValue = named && !cmd.body.trim() && !cmd.closures.length && state.implicitPipe;
+  const hasValue = explicitValue || hasPipeValue;
+  const value: QrValue = cmd.closures.length
+    ? { kind: "closure", source: cmd.closures[0] }
+    : hasPipeValue ? state.pipe : unquoteScopedValue(expandValue(state, parts.rest));
+  if (cmd.name === "let") {
+    state.scope.locals.declare(name, hasValue ? value : "");
+    return hasValue ? value : "";
+  }
+  const index = cmd.named.index === undefined ? undefined : arg("index");
+  if (!hasValue) return state.scope.locals.get(name, index);
+  state.scope.locals.set(name, value, index, cmd.named.as === undefined ? undefined : arg("as"));
+  return value;
+}
+
+function unquoteScopedValue(value: QrValue): QrValue {
+  return typeof value === "string" ? unquoteQrBody(value) : value;
+}
+
 function expand(state: QrRunState, text: string): string {
   if (!text) return "";
+  if (typeof state.pipe !== "string" && /(?<!\\)\{\{pipe\}\}/.test(text)) {
+    throw new Error("클로저 파이프를 문자열에 삽입할 수 없습니다. 값으로 전달하거나 /run으로 실행해 주세요.");
+  }
+  // 스코프 매크로를 임시 토큰으로 보호한다. 삽입된 값 안의 매크로를 재실행하지 않는다.
+  const replacements: string[] = [];
+  let prefix = "";
+  const scoped = text.replace(/(?<!\\)\{\{(arg::[^{}]+|var::[^{}]+|\$[^{}]+|item|index|exception|error|value)\}\}/g, (match, key: string) => {
+    let value: string | undefined;
+    if (key.startsWith("var::")) {
+      const [name, ...index] = key.slice(5).split("::");
+      value = qrText(state.scope.locals.get(name, index.length ? index.join("::") : undefined));
+    }
+    else value = state.scope.macros[key];
+    if (value === undefined && !key.startsWith("arg::")) return match;
+    if (!prefix) prefix = `\uE000${uuidv4()}:`;
+    const token = `${prefix}${replacements.length}\uE001`;
+    replacements.push(value ?? "");
+    return token;
+  });
   const variables: Record<string, string> = {
     // 전역 값은 `global::` 접두를 달고 얹힌다 — `{{getglobalvar::x}}` 가 이 자리를 읽는다.
     ...withGlobalScope(state.vars, state.globals),
-    pipe: state.pipe,
+    pipe: typeof state.pipe === "string" ? state.pipe : "",
     groupnotmuted: state.macro.char ?? "",
   };
   // 매크로 치환 **뒤에** 브레이스 이스케이프를 푼다 — `\{\{user\}\}` 는 "매크로로
   // 풀지 말고 글자 그대로"라는 뜻이라, 파싱에서 미리 풀면 여기서 진짜 이름으로 바뀐다
   // (카드 내보내기가 매크로 대신 페르소나 이름이 박힌 파일을 만든다).
-  const out = unescapeQrBraces(applyMacros(text, { ...state.macro, variables }));
+  let out = unescapeQrBraces(applyMacros(scoped, { ...state.macro, variables }));
+  replacements.forEach((value, index) => { out = out.split(`${prefix}${index}\uE001`).join(value); });
   for (const [k, v] of Object.entries(variables)) {
     if (RUNTIME_MACRO_KEYS.has(k)) continue;
     // 전역 값은 세션 변수로 되돌려 쓰지 않는다 — 넣는 순간 `global::x` 라는 이름의

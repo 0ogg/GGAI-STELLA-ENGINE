@@ -1,0 +1,1961 @@
+{
+  "scope": "LALib command registrations and Tavern Helper public declaration surface; not a compatibility percentage",
+  "refs": [
+    {
+      "name": "lalib",
+      "repo": "LenAnderson/SillyTavern-LALib",
+      "branch": "master",
+      "sha": "6715da13bd27d53bab2eaf5a2eb2509825723718"
+    },
+    {
+      "name": "helper",
+      "repo": "N0VI028/JS-Slash-Runner",
+      "branch": "main",
+      "sha": "17c72f3b3de641d03491742509616fc8ae2b642c"
+    },
+    {
+      "name": "st",
+      "repo": "SillyTavern/SillyTavern",
+      "branch": "release",
+      "sha": "06bde939fb1e9c4c8d8641d810f0a916b5bce127"
+    },
+    {
+      "name": "ejs",
+      "branch": "main",
+      "repo": "zonde306/ST-Prompt-Template",
+      "sha": "d6f520d149aba146305b0b781ddd691d449c28d2"
+    },
+    {
+      "name": "mvu",
+      "branch": "beta",
+      "repo": "MagicalAstrogy/MagVarUpdate",
+      "sha": "183d8ade3b9a3369e824a55cb13b4ddf91aada50"
+    }
+  ],
+  "lalib": [
+    {
+      "name": "lalib?",
+      "aliases": [],
+      "source": "index.js",
+      "line": 300,
+      "status": "not-implemented"
+    },
+    {
+      "name": "=",
+      "aliases": [],
+      "source": "index.js",
+      "line": 342,
+      "status": "partial"
+    },
+    {
+      "name": "test",
+      "aliases": [],
+      "source": "index.js",
+      "line": 393,
+      "status": "partial"
+    },
+    {
+      "name": "and",
+      "aliases": [],
+      "source": "index.js",
+      "line": 459,
+      "status": "partial"
+    },
+    {
+      "name": "or",
+      "aliases": [],
+      "source": "index.js",
+      "line": 517,
+      "status": "partial"
+    },
+    {
+      "name": "not",
+      "aliases": [],
+      "source": "index.js",
+      "line": 581,
+      "status": "partial"
+    },
+    {
+      "name": "pop",
+      "aliases": [],
+      "source": "index.js",
+      "line": 617,
+      "status": "partial"
+    },
+    {
+      "name": "push",
+      "aliases": [],
+      "source": "index.js",
+      "line": 684,
+      "status": "partial"
+    },
+    {
+      "name": "shift",
+      "aliases": [],
+      "source": "index.js",
+      "line": 754,
+      "status": "partial"
+    },
+    {
+      "name": "unshift",
+      "aliases": [],
+      "source": "index.js",
+      "line": 821,
+      "status": "partial"
+    },
+    {
+      "name": "foreach",
+      "aliases": [],
+      "source": "index.js",
+      "line": 892,
+      "status": "partial"
+    },
+    {
+      "name": "map",
+      "aliases": [],
+      "source": "index.js",
+      "line": 1063,
+      "status": "partial"
+    },
+    {
+      "name": "whilee",
+      "aliases": [],
+      "source": "index.js",
+      "line": 1250,
+      "status": "partial"
+    },
+    {
+      "name": "reduce",
+      "aliases": [],
+      "source": "index.js",
+      "line": 1326,
+      "status": "partial"
+    },
+    {
+      "name": "groupby",
+      "aliases": [],
+      "source": "index.js",
+      "line": 1455,
+      "status": "partial"
+    },
+    {
+      "name": "sorte",
+      "aliases": [],
+      "source": "index.js",
+      "line": 1609,
+      "status": "partial"
+    },
+    {
+      "name": "flatten",
+      "aliases": [],
+      "source": "index.js",
+      "line": 1835,
+      "status": "partial"
+    },
+    {
+      "name": "filter",
+      "aliases": [],
+      "source": "index.js",
+      "line": 1886,
+      "status": "partial"
+    },
+    {
+      "name": "find",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2061,
+      "status": "partial"
+    },
+    {
+      "name": "slice",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2255,
+      "status": "partial"
+    },
+    {
+      "name": "splice",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2327,
+      "status": "partial"
+    },
+    {
+      "name": "shuffle",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2437,
+      "status": "partial"
+    },
+    {
+      "name": "pick",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2464,
+      "status": "partial"
+    },
+    {
+      "name": "reverse",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2527,
+      "status": "partial"
+    },
+    {
+      "name": "dict",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2557,
+      "status": "partial"
+    },
+    {
+      "name": "keys",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2607,
+      "status": "partial"
+    },
+    {
+      "name": "split",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2646,
+      "status": "partial"
+    },
+    {
+      "name": "join",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2703,
+      "status": "partial"
+    },
+    {
+      "name": "trim",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2762,
+      "status": "partial"
+    },
+    {
+      "name": "pad-start",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2789,
+      "status": "partial"
+    },
+    {
+      "name": "pad-end",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2841,
+      "status": "partial"
+    },
+    {
+      "name": "pad-both",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2893,
+      "status": "partial"
+    },
+    {
+      "name": "diff",
+      "aliases": [],
+      "source": "index.js",
+      "line": 2958,
+      "status": "not-implemented"
+    },
+    {
+      "name": "json-pretty",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3197,
+      "status": "partial"
+    },
+    {
+      "name": "substitute",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3225,
+      "status": "partial"
+    },
+    {
+      "name": "encodeURIComponent",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3255,
+      "status": "partial"
+    },
+    {
+      "name": "decodeURIComponent",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3276,
+      "status": "partial"
+    },
+    {
+      "name": "wordcount",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3298,
+      "status": "partial"
+    },
+    {
+      "name": "sentencecount",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3335,
+      "status": "partial"
+    },
+    {
+      "name": "segment",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3371,
+      "status": "partial"
+    },
+    {
+      "name": "re-escape",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3438,
+      "status": "partial"
+    },
+    {
+      "name": "re-test",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3471,
+      "status": "partial"
+    },
+    {
+      "name": "re-replace",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3550,
+      "status": "partial"
+    },
+    {
+      "name": "re-exec",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3664,
+      "status": "partial"
+    },
+    {
+      "name": "getat",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3747,
+      "status": "partial"
+    },
+    {
+      "name": "setat",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3854,
+      "status": "partial"
+    },
+    {
+      "name": "try",
+      "aliases": [],
+      "source": "index.js",
+      "line": 3950,
+      "status": "partial"
+    },
+    {
+      "name": "catch",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4018,
+      "status": "partial"
+    },
+    {
+      "name": "ifempty",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4091,
+      "status": "partial"
+    },
+    {
+      "name": "ifnullish",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4148,
+      "status": "partial"
+    },
+    {
+      "name": "copy",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4198,
+      "status": "not-implemented"
+    },
+    {
+      "name": "download",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4248,
+      "status": "partial"
+    },
+    {
+      "name": "dom",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4305,
+      "status": "not-implemented"
+    },
+    {
+      "name": "char-get",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4458,
+      "status": "partial"
+    },
+    {
+      "name": "memberpos",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4521,
+      "status": "not-implemented"
+    },
+    {
+      "name": "group-get",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4574,
+      "status": "partial"
+    },
+    {
+      "name": "switch",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4648,
+      "status": "partial"
+    },
+    {
+      "name": "case",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4694,
+      "status": "partial"
+    },
+    {
+      "name": "ife",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4817,
+      "status": "partial"
+    },
+    {
+      "name": "elseif",
+      "aliases": [],
+      "source": "index.js",
+      "line": 4944,
+      "status": "partial"
+    },
+    {
+      "name": "else",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5064,
+      "status": "partial"
+    },
+    {
+      "name": "then",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5150,
+      "status": "partial"
+    },
+    {
+      "name": "wi-list-books",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5270,
+      "status": "partial"
+    },
+    {
+      "name": "wi-list-entries",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5323,
+      "status": "partial"
+    },
+    {
+      "name": "wi-activate",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5398,
+      "status": "not-implemented"
+    },
+    {
+      "name": "wi-trigger",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5418,
+      "status": "not-implemented"
+    },
+    {
+      "name": "costumes",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5495,
+      "status": "not-implemented"
+    },
+    {
+      "name": "qr-edit",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5543,
+      "status": "not-implemented"
+    },
+    {
+      "name": "qr-add",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5609,
+      "status": "not-implemented"
+    },
+    {
+      "name": "swipes-get",
+      "aliases": [
+        "getswipe"
+      ],
+      "source": "index.js",
+      "line": 5665,
+      "status": "not-implemented"
+    },
+    {
+      "name": "swipes-list",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5710,
+      "status": "not-implemented"
+    },
+    {
+      "name": "swipes-count",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5747,
+      "status": "not-implemented"
+    },
+    {
+      "name": "swipes-index",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5784,
+      "status": "not-implemented"
+    },
+    {
+      "name": "swipes-add",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5822,
+      "status": "not-implemented"
+    },
+    {
+      "name": "swipes-del",
+      "aliases": [],
+      "source": "index.js",
+      "line": 5901,
+      "status": "not-implemented"
+    },
+    {
+      "name": "swipes-go",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6068,
+      "status": "not-implemented"
+    },
+    {
+      "name": "swipes-swipe",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6132,
+      "status": "not-implemented"
+    },
+    {
+      "name": "message-edit",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6167,
+      "status": "not-implemented"
+    },
+    {
+      "name": "message-move",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6270,
+      "status": "not-implemented"
+    },
+    {
+      "name": "message-get",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6344,
+      "status": "partial"
+    },
+    {
+      "name": "message-list",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6391,
+      "status": "partial"
+    },
+    {
+      "name": "chat-list",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6447,
+      "status": "not-implemented"
+    },
+    {
+      "name": "chat-parent",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6514,
+      "status": "not-implemented"
+    },
+    {
+      "name": "message-on",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6550,
+      "status": "not-implemented"
+    },
+    {
+      "name": "message-off",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6632,
+      "status": "not-implemented"
+    },
+    {
+      "name": "message-listeners",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6695,
+      "status": "not-implemented"
+    },
+    {
+      "name": "role-swap",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6714,
+      "status": "not-implemented"
+    },
+    {
+      "name": "timestamp",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6782,
+      "status": "partial"
+    },
+    {
+      "name": "fireandforget",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6805,
+      "status": "not-implemented"
+    },
+    {
+      "name": "console-log",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6880,
+      "status": "not-implemented"
+    },
+    {
+      "name": "console-warn",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6901,
+      "status": "not-implemented"
+    },
+    {
+      "name": "console-error",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6922,
+      "status": "not-implemented"
+    },
+    {
+      "name": "sfx",
+      "aliases": [],
+      "source": "index.js",
+      "line": 6947,
+      "status": "not-implemented"
+    },
+    {
+      "name": "fonts",
+      "aliases": [],
+      "source": "index.js",
+      "line": 7008,
+      "status": "not-implemented"
+    },
+    {
+      "name": "fetch",
+      "aliases": [],
+      "source": "index.js",
+      "line": 7042,
+      "status": "not-implemented"
+    },
+    {
+      "name": "$",
+      "aliases": [],
+      "source": "index.js",
+      "line": 7194,
+      "status": "not-implemented"
+    },
+    {
+      "name": "$$",
+      "aliases": [],
+      "source": "index.js",
+      "line": 7260,
+      "status": "not-implemented"
+    }
+  ],
+  "helper": [
+    {
+      "name": "playAudio",
+      "source": "@types/function/audio.d.ts",
+      "line": 29,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "pauseAudio",
+      "source": "@types/function/audio.d.ts",
+      "line": 36,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getAudioList",
+      "source": "@types/function/audio.d.ts",
+      "line": 44,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replaceAudioList",
+      "source": "@types/function/audio.d.ts",
+      "line": 52,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "appendAudioList",
+      "source": "@types/function/audio.d.ts",
+      "line": 60,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getAudioSettings",
+      "source": "@types/function/audio.d.ts",
+      "line": 85,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "setAudioSettings",
+      "source": "@types/function/audio.d.ts",
+      "line": 105,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCurrentAudio",
+      "source": "@types/function/audio.d.ts",
+      "line": 128,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "builtin",
+      "source": "@types/function/builtin.d.ts",
+      "line": 1,
+      "declarationKind": "value-or-namespace",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCharacterNames",
+      "source": "@types/function/character.d.ts",
+      "line": 26,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCharacterIds",
+      "source": "@types/function/character.d.ts",
+      "line": 33,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCurrentCharacterName",
+      "source": "@types/function/character.d.ts",
+      "line": 40,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCurrentCharacterId",
+      "source": "@types/function/character.d.ts",
+      "line": 47,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createCharacter",
+      "source": "@types/function/character.d.ts",
+      "line": 59,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createOrReplaceCharacter",
+      "source": "@types/function/character.d.ts",
+      "line": 76,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "deleteCharacter",
+      "source": "@types/function/character.d.ts",
+      "line": 91,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCharacter",
+      "source": "@types/function/character.d.ts",
+      "line": 105,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replaceCharacter",
+      "source": "@types/function/character.d.ts",
+      "line": 141,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updateCharacterWith",
+      "source": "@types/function/character.d.ts",
+      "line": 183,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getChatMessages",
+      "source": "@types/function/chat_message.d.ts",
+      "line": 101,
+      "declarationKind": "function",
+      "status": "partial"
+    },
+    {
+      "name": "setChatMessages",
+      "source": "@types/function/chat_message.d.ts",
+      "line": 150,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createChatMessages",
+      "source": "@types/function/chat_message.d.ts",
+      "line": 188,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "deleteChatMessages",
+      "source": "@types/function/chat_message.d.ts",
+      "line": 208,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "rotateChatMessages",
+      "source": "@types/function/chat_message.d.ts",
+      "line": 229,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "retrieveDisplayedMessage",
+      "source": "@types/function/displayed_message.d.ts",
+      "line": 21,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "formatAsDisplayedMessage",
+      "source": "@types/function/displayed_message.d.ts",
+      "line": 46,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "refreshOneMessage",
+      "source": "@types/function/displayed_message.d.ts",
+      "line": 70,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "isAdmin",
+      "source": "@types/function/extension.d.ts",
+      "line": 2,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getTavernHelperExtensionId",
+      "source": "@types/function/extension.d.ts",
+      "line": 5,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getExtensionType",
+      "source": "@types/function/extension.d.ts",
+      "line": 15,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getExtensionInstallationInfo",
+      "source": "@types/function/extension.d.ts",
+      "line": 29,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "isInstalledExtension",
+      "source": "@types/function/extension.d.ts",
+      "line": 40,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "installExtension",
+      "source": "@types/function/extension.d.ts",
+      "line": 59,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "uninstallExtension",
+      "source": "@types/function/extension.d.ts",
+      "line": 74,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "reinstallExtension",
+      "source": "@types/function/extension.d.ts",
+      "line": 89,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updateExtension",
+      "source": "@types/function/extension.d.ts",
+      "line": 104,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getProxyPresetNames",
+      "source": "@types/function/generate.d.ts",
+      "line": 6,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "generate",
+      "source": "@types/function/generate.d.ts",
+      "line": 147,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "generateRaw",
+      "source": "@types/function/generate.d.ts",
+      "line": 201,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getModelList",
+      "source": "@types/function/generate.d.ts",
+      "line": 210,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "stopGenerationById",
+      "source": "@types/function/generate.d.ts",
+      "line": 218,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "stopAllGeneration",
+      "source": "@types/function/generate.d.ts",
+      "line": 225,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "placeholder_prompt_default_order",
+      "source": "@types/function/generate.d.ts",
+      "line": 328,
+      "declarationKind": "value-or-namespace",
+      "status": "not-implemented"
+    },
+    {
+      "name": "builtin_prompt_default_order",
+      "source": "@types/function/generate.d.ts",
+      "line": 527,
+      "declarationKind": "value-or-namespace",
+      "status": "not-implemented"
+    },
+    {
+      "name": "initializeGlobal",
+      "source": "@types/function/global.d.ts",
+      "line": 14,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "waitGlobalInitialized",
+      "source": "@types/function/global.d.ts",
+      "line": 27,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "importRawCharacter",
+      "source": "@types/function/import_raw.d.ts",
+      "line": 12,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "importRawChat",
+      "source": "@types/function/import_raw.d.ts",
+      "line": 27,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "importRawPreset",
+      "source": "@types/function/import_raw.d.ts",
+      "line": 40,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "importRawWorldbook",
+      "source": "@types/function/import_raw.d.ts",
+      "line": 53,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "importRawTavernRegex",
+      "source": "@types/function/import_raw.d.ts",
+      "line": 66,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "injectPrompts",
+      "source": "@types/function/inject.d.ts",
+      "line": 39,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "uninjectPrompts",
+      "source": "@types/function/inject.d.ts",
+      "line": 46,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getLorebookSettings",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 20,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "setLorebookSettings",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 22,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getLorebooks",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 25,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "deleteLorebook",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 28,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createLorebook",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 31,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCharLorebooks",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 46,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCurrentCharPrimaryLorebook",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 49,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "setCurrentCharLorebooks",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 52,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getChatLorebook",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 55,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "setChatLorebook",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 58,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getOrCreateChatLorebook",
+      "source": "@types/function/lorebook.d.ts",
+      "line": 61,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getLorebookEntries",
+      "source": "@types/function/lorebook_entry.d.ts",
+      "line": 47,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replaceLorebookEntries",
+      "source": "@types/function/lorebook_entry.d.ts",
+      "line": 50,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updateLorebookEntriesWith",
+      "source": "@types/function/lorebook_entry.d.ts",
+      "line": 58,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "setLorebookEntries",
+      "source": "@types/function/lorebook_entry.d.ts",
+      "line": 61,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createLorebookEntries",
+      "source": "@types/function/lorebook_entry.d.ts",
+      "line": 67,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "deleteLorebookEntries",
+      "source": "@types/function/lorebook_entry.d.ts",
+      "line": 73,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "registerMacroLike",
+      "source": "@types/function/macro_like.d.ts",
+      "line": 27,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "unregisterMacroLike",
+      "source": "@types/function/macro_like.d.ts",
+      "line": 37,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getPersonaNames",
+      "source": "@types/function/persona.d.ts",
+      "line": 30,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getPersonaIds",
+      "source": "@types/function/persona.d.ts",
+      "line": 37,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCurrentPersonaName",
+      "source": "@types/function/persona.d.ts",
+      "line": 44,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCurrentPersonaId",
+      "source": "@types/function/persona.d.ts",
+      "line": 51,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getPersonaAvatarPath",
+      "source": "@types/function/persona.d.ts",
+      "line": 60,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getPersona",
+      "source": "@types/function/persona.d.ts",
+      "line": 71,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createPersona",
+      "source": "@types/function/persona.d.ts",
+      "line": 85,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createOrReplacePersona",
+      "source": "@types/function/persona.d.ts",
+      "line": 104,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "deletePersona",
+      "source": "@types/function/persona.d.ts",
+      "line": 119,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replacePersona",
+      "source": "@types/function/persona.d.ts",
+      "line": 137,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updatePersonaWith",
+      "source": "@types/function/persona.d.ts",
+      "line": 164,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "isPresetNormalPrompt",
+      "source": "@types/function/preset.d.ts",
+      "line": 139,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "isPresetSystemPrompt",
+      "source": "@types/function/preset.d.ts",
+      "line": 140,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "isPresetPlaceholderPrompt",
+      "source": "@types/function/preset.d.ts",
+      "line": 141,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "default_preset",
+      "source": "@types/function/preset.d.ts",
+      "line": 143,
+      "declarationKind": "value-or-namespace",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getPresetNames",
+      "source": "@types/function/preset.d.ts",
+      "line": 150,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getLoadedPresetName",
+      "source": "@types/function/preset.d.ts",
+      "line": 161,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "loadPreset",
+      "source": "@types/function/preset.d.ts",
+      "line": 169,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getPreset",
+      "source": "@types/function/preset.d.ts",
+      "line": 180,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createPreset",
+      "source": "@types/function/preset.d.ts",
+      "line": 192,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createOrReplacePreset",
+      "source": "@types/function/preset.d.ts",
+      "line": 204,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "deletePreset",
+      "source": "@types/function/preset.d.ts",
+      "line": 217,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "renamePreset",
+      "source": "@types/function/preset.d.ts",
+      "line": 227,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replacePreset",
+      "source": "@types/function/preset.d.ts",
+      "line": 276,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updatePresetWith",
+      "source": "@types/function/preset.d.ts",
+      "line": 332,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "setPreset",
+      "source": "@types/function/preset.d.ts",
+      "line": 361,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCharData",
+      "source": "@types/function/raw_character.d.ts",
+      "line": 105,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCharAvatarPath",
+      "source": "@types/function/raw_character.d.ts",
+      "line": 113,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getChatHistoryBrief",
+      "source": "@types/function/raw_character.d.ts",
+      "line": 121,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getChatHistoryDetail",
+      "source": "@types/function/raw_character.d.ts",
+      "line": 132,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getAllEnabledScriptButtons",
+      "source": "@types/function/script.d.ts",
+      "line": 4,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getScriptTrees",
+      "source": "@types/function/script.d.ts",
+      "line": 51,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replaceScriptTrees",
+      "source": "@types/function/script.d.ts",
+      "line": 59,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updateScriptTreesWith",
+      "source": "@types/function/script.d.ts",
+      "line": 82,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "triggerSlash",
+      "source": "@types/function/slash.d.ts",
+      "line": 29,
+      "declarationKind": "function",
+      "status": "partial"
+    },
+    {
+      "name": "formatAsTavernRegexedString",
+      "source": "@types/function/tavern_regex.d.ts",
+      "line": 23,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "isCharacterTavernRegexesEnabled",
+      "source": "@types/function/tavern_regex.d.ts",
+      "line": 62,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getTavernRegexes",
+      "source": "@types/function/tavern_regex.d.ts",
+      "line": 87,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replaceTavernRegexes",
+      "source": "@types/function/tavern_regex.d.ts",
+      "line": 103,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updateTavernRegexesWith",
+      "source": "@types/function/tavern_regex.d.ts",
+      "line": 131,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "substitudeMacros",
+      "source": "@types/function/util.d.ts",
+      "line": 11,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getLastMessageId",
+      "source": "@types/function/util.d.ts",
+      "line": 18,
+      "declarationKind": "function",
+      "status": "partial"
+    },
+    {
+      "name": "errorCatched",
+      "source": "@types/function/util.d.ts",
+      "line": 33,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getMessageId",
+      "source": "@types/function/util.d.ts",
+      "line": 43,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getVariables",
+      "source": "@types/function/variables.d.ts",
+      "line": 65,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replaceVariables",
+      "source": "@types/function/variables.d.ts",
+      "line": 91,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updateVariablesWith",
+      "source": "@types/function/variables.d.ts",
+      "line": 128,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "insertOrAssignVariables",
+      "source": "@types/function/variables.d.ts",
+      "line": 148,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "insertVariables",
+      "source": "@types/function/variables.d.ts",
+      "line": 165,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "deleteVariable",
+      "source": "@types/function/variables.d.ts",
+      "line": 182,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "registerVariableSchema",
+      "source": "@types/function/variables.d.ts",
+      "line": 203,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getTavernHelperVersion",
+      "source": "@types/function/version.d.ts",
+      "line": 4,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getTavernVersion",
+      "source": "@types/function/version.d.ts",
+      "line": 9,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getWorldbookNames",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 6,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getGlobalWorldbookNames",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 13,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "rebindGlobalWorldbooks",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 19,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getCharWorldbookNames",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 32,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "rebindCharWorldbooks",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 39,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getChatWorldbookName",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 48,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "rebindChatWorldbook",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 55,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getOrCreateChatWorldbook",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 62,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getWorldbook",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 155,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createWorldbook",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 165,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createOrReplaceWorldbook",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 177,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "deleteWorldbook",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 190,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replaceWorldbook",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 226,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updateWorldbookWith",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 263,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "createWorldbookEntries",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 285,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "deleteWorldbookEntries",
+      "source": "@types/function/worldbook.d.ts",
+      "line": 307,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventOn",
+      "source": "@types/iframe/event.d.ts",
+      "line": 42,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventOnButton",
+      "source": "@types/iframe/event.d.ts",
+      "line": 45,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventMakeLast",
+      "source": "@types/iframe/event.d.ts",
+      "line": 62,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventMakeFirst",
+      "source": "@types/iframe/event.d.ts",
+      "line": 79,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventOnce",
+      "source": "@types/iframe/event.d.ts",
+      "line": 96,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventEmit",
+      "source": "@types/iframe/event.d.ts",
+      "line": 118,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventEmitAndWait",
+      "source": "@types/iframe/event.d.ts",
+      "line": 126,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventRemoveListener",
+      "source": "@types/iframe/event.d.ts",
+      "line": 139,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventClearEvent",
+      "source": "@types/iframe/event.d.ts",
+      "line": 148,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventClearListener",
+      "source": "@types/iframe/event.d.ts",
+      "line": 157,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "eventClearAll",
+      "source": "@types/iframe/event.d.ts",
+      "line": 164,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "iframe_events",
+      "source": "@types/iframe/event.d.ts",
+      "line": 172,
+      "declarationKind": "value-or-namespace",
+      "status": "not-implemented"
+    },
+    {
+      "name": "tavern_events",
+      "source": "@types/iframe/event.d.ts",
+      "line": 190,
+      "declarationKind": "value-or-namespace",
+      "status": "not-implemented"
+    },
+    {
+      "name": "EjsTemplate",
+      "source": "@types/iframe/exported.ejstemplate.d.ts",
+      "line": 54,
+      "declarationKind": "value-or-namespace",
+      "status": "dependency-not-connected"
+    },
+    {
+      "name": "Mvu",
+      "source": "@types/iframe/exported.mvu.d.ts",
+      "line": 54,
+      "declarationKind": "value-or-namespace",
+      "status": "dependency-not-connected"
+    },
+    {
+      "name": "SillyTavern",
+      "source": "@types/iframe/exported.sillytavern.d.ts",
+      "line": 393,
+      "declarationKind": "value-or-namespace",
+      "status": "dependency-not-connected"
+    },
+    {
+      "name": "TavernHelper",
+      "source": "@types/iframe/exported.tavernhelper.d.ts",
+      "line": 5,
+      "declarationKind": "value-or-namespace",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getButtonEvent",
+      "source": "@types/iframe/script.d.ts",
+      "line": 13,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getScriptButtons",
+      "source": "@types/iframe/script.d.ts",
+      "line": 24,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replaceScriptButtons",
+      "source": "@types/iframe/script.d.ts",
+      "line": 41,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "updateScriptButtonsWith",
+      "source": "@types/iframe/script.d.ts",
+      "line": 63,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "appendInexistentScriptButtons",
+      "source": "@types/iframe/script.d.ts",
+      "line": 76,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getScriptName",
+      "source": "@types/iframe/script.d.ts",
+      "line": 79,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getScriptInfo",
+      "source": "@types/iframe/script.d.ts",
+      "line": 82,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "replaceScriptInfo",
+      "source": "@types/iframe/script.d.ts",
+      "line": 89,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "reloadIframe",
+      "source": "@types/iframe/util.d.ts",
+      "line": 30,
+      "declarationKind": "function",
+      "status": "partial"
+    },
+    {
+      "name": "getIframeName",
+      "source": "@types/iframe/util.d.ts",
+      "line": 37,
+      "declarationKind": "function",
+      "status": "partial"
+    },
+    {
+      "name": "getCurrentMessageId",
+      "source": "@types/iframe/util.d.ts",
+      "line": 46,
+      "declarationKind": "function",
+      "status": "partial"
+    },
+    {
+      "name": "getScriptId",
+      "source": "@types/iframe/util.d.ts",
+      "line": 55,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    },
+    {
+      "name": "getAllVariables",
+      "source": "@types/iframe/variables.d.ts",
+      "line": 9,
+      "declarationKind": "function",
+      "status": "not-implemented"
+    }
+  ],
+  "helperCommands": [
+    {
+      "name": "audioenable",
+      "aliases": [],
+      "source": "src/slash_command/audio.ts",
+      "line": 105,
+      "status": "not-implemented"
+    },
+    {
+      "name": "audioplay",
+      "aliases": [],
+      "source": "src/slash_command/audio.ts",
+      "line": 152,
+      "status": "not-implemented"
+    },
+    {
+      "name": "audioselect",
+      "aliases": [],
+      "source": "src/slash_command/audio.ts",
+      "line": 199,
+      "status": "not-implemented"
+    },
+    {
+      "name": "audioimport",
+      "aliases": [],
+      "source": "src/slash_command/audio.ts",
+      "line": 238,
+      "status": "not-implemented"
+    },
+    {
+      "name": "audiomode",
+      "aliases": [],
+      "source": "src/slash_command/audio.ts",
+      "line": 284,
+      "status": "not-implemented"
+    },
+    {
+      "name": "event-emit",
+      "aliases": [],
+      "source": "src/slash_command/event.ts",
+      "line": 19,
+      "status": "not-implemented"
+    }
+  ]
+}

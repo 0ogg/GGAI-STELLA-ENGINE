@@ -7593,7 +7593,7 @@ body.is-mobile .ggai-dash-page {
 }
 
 /* 콕핏 리모컨 — 입력창을 가운데 두고 리모컨 버튼을 좌/우 날개로 접는다.
-   좌측 날개(되감기·미디어 2줄) + 가운데(입력+전송) + 우측 날개(세이브·보기 / 패널).
+   좌측 날개(되감기·미디어 2줄) + 가운데(입력+전송) + 우측 날개(세션 조작·첨부).
    재생성·형제이동은 마지막 말풍선 아래(.ggai-chat-tail-controls)가 담당한다. */
 .ggai-chat-cockpit {
   align-items: flex-end;
@@ -7618,7 +7618,7 @@ body.is-mobile .ggai-dash-page {
   width: 100%;
   /* 날개 높이와 정확히 일치: 줄(버튼 28 + 패딩 4 + 테두리 2 = 34px) × 2 + 줄 간격 4px. */
   min-height: 72px;
-  padding-right: 76px;
+  padding-right: 40px;
 }
 .ggai-cockpit-center .ggai-chat-send {
   position: absolute;
@@ -7629,14 +7629,6 @@ body.is-mobile .ggai-dash-page {
 }
 .ggai-chat-file-input {
   display: none;
-}
-.ggai-chat-attach-btn {
-  position: absolute;
-  right: 42px;
-  bottom: 6px;
-  width: 32px;
-  height: 32px;
-  color: var(--text-muted);
 }
 .ggai-cockpit-center.is-image-dragover {
   outline: 2px dashed var(--interactive-accent);

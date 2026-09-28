@@ -30,6 +30,7 @@ const DEFAULT_CONTEXT_CHARS = 4000;
 
 export interface IllustrateResult {
   ok: boolean;
+  assetPath?: string;
   nodeId?: string;
   variantId?: string;
   errors: string[];
@@ -42,7 +43,7 @@ export class IllustrationService {
   async generateForNode(
     sessionFile: string,
     nodeId?: string,
-    opts?: { signal?: AbortSignal; origin?: string }
+    opts?: { signal?: AbortSignal; origin?: string; instruction?: string }
   ): Promise<IllustrateResult> {
     if (!this.plugin.ai.isAvailable()) {
       return fail("GGAI Core 가 설치/활성화되어 있지 않습니다.");
@@ -75,6 +76,7 @@ export class IllustrationService {
       ill.promptGenPromptId,
       this.plugin.data.mediaPrompts
     );
+    const instruction = opts?.instruction ?? genPrompt?.prompt ?? "";
 
     const contextChars = Math.max(0, ill.contextChars ?? DEFAULT_CONTEXT_CHARS);
     // body-raw: 삽화 프롬프트 재료는 화면에 보이는 그 대목 — 앵커 오프셋과 같은 기준이어야 한다.
@@ -99,7 +101,7 @@ export class IllustrationService {
       sessionFile,
       books,
       scanText: context,
-      taskPrompt: genPrompt?.prompt ?? "",
+      taskPrompt: instruction,
       taskLabel: "삽화 프롬프트",
     });
 
@@ -108,7 +110,7 @@ export class IllustrationService {
     try {
       imagePrompt = await this.generateImagePrompt(
         genProfile,
-        genPrompt?.prompt ?? "",
+        instruction,
         context,
         lorebookText,
         opts?.signal
@@ -293,7 +295,7 @@ export class IllustrationService {
         illustrations,
         input.origin ? { origin: input.origin } : undefined
       );
-      return { ok: true, nodeId, variantId, errors: [] };
+      return { ok: true, nodeId, variantId, assetPath: path, errors: [] };
     } catch (err) {
       return fail("삽화 저장 실패: " + msgOf(err));
     }
