@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import { SessionPresentationRegistry } from "../src/session/presentation-registry";
+import type { SessionMeta } from "../src/types/session";
+
+const registry = new SessionPresentationRegistry();
+registry.register({ id: "stella:novel", viewType: "novel", interactionModes: ["novel", "textgame"] });
+registry.register({ id: "stella:chat", viewType: "chat", interactionModes: ["chat"] });
+registry.register({ id: "stella:pro", viewType: "pro", interactionModes: ["novel", "textgame"], requiresPro: true });
+const meta = { mode: "novel" } as SessionMeta;
+assert.equal(registry.resolve(undefined, false), "novel");
+assert.equal(registry.resolve(meta, false), "novel");
+assert.equal(registry.resolve({ ...meta, mode: "chat" }, true), "chat");
+assert.equal(registry.resolve({ ...meta, mode: "textgame" }, false), "novel");
+assert.equal(registry.resolve({ ...meta, proWriting: true }, true), "pro");
+assert.equal(registry.resolve({ ...meta, proWriting: true }, false), "novel");
+assert.equal(registry.resolve({ ...meta, presentation: { viewId: "stella:pro" } }, true), "novel");
+const chosen = { ...meta, presentation: { viewId: "extension:timeline" } };
+const before = JSON.stringify(chosen);
+assert.equal(registry.resolve(chosen, false), "novel");
+const unregister = registry.register({ id: "extension:timeline", viewType: "timeline" });
+assert.equal(registry.resolve(chosen, false), "timeline");
+assert.equal(registry.resolve({ ...chosen, mode: "chat" }, false), "timeline");
+assert.throws(() => registry.register({ id: "extension:timeline", viewType: "other" }));
+assert.throws(() => registry.register({ id: "extension:other", viewType: "timeline" }));
+unregister();
+unregister();
+assert.equal(registry.resolve(chosen, false), "novel");
+assert.equal(JSON.stringify(chosen), before, "missing extension never rewrites stored choice or interaction policy");
+assert.equal(registry.resolve({ ...meta, presentation: { viewId: "stella:chat" } }, false), "novel",
+  "legacy native renderers remain capability-gated until generation moves out of views");
+console.log("session-presentation: legacy routing, extension removal, policy isolation passed");

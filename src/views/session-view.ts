@@ -956,15 +956,16 @@ export class SessionView extends ItemView {
     this.followTail = false;
     this.chainScroll = this.plugin.data.translationScrollChain !== false;
     this.session = await this.store.getSession(this.sessionFile);
-    // 뷰 혼입 방지 (M6/C2) — 챗 세션은 챗 뷰로 넘긴다. 소설 뷰가 챗 세션을
-    // 편집하면 "노드 1개 = 메시지 1개" 대전제가 깨진다 (챗 모드 스펙.md).
-    if (this.session?.meta.mode === "chat") {
+    // 저장된 표시 선택과 확장 가용성은 공통 라우터가 판단한다.
+    // 생성이 아직 뷰에 남아 있으므로 내장 뷰의 정책 호환 제한은 레지스트리에 둔다.
+    const presentationType = this.plugin.getSessionPresentationType(this.session?.meta);
+    if (this.session && presentationType !== this.getViewType()) {
       const file = this.sessionFile;
       const panel = this.stellaPanel;
       this.session = null;
       window.setTimeout(() => {
         void this.leaf.setViewState({
-          type: VIEW_TYPE_CHAT_SESSION,
+          type: presentationType,
           active: true,
           state: { sessionFile: file, stellaPanel: panel },
         });
@@ -2780,21 +2781,24 @@ export class SessionView extends ItemView {
     }
     const diff = this.pendingDiff;
     if (!diff) return;
-    this.pendingDiff = null;
-
     const patch = this.displayDiffToStoredPatch(diff);
     const kind: TurnKind =
       patch.op === "append" ? "user-write" : "user-edit";
 
-    const node: SessionNode = {
+    const result = this.store.applySessionEdit(this.session, {
       id: uuidv4(),
-      parent: this.session.meta.activeLeafId,
+      expectedLeafId: this.session.meta.activeLeafId,
+      expectedText: this.baselineText,
       kind,
       patches: [patch],
       createdAt: Date.now(),
-    };
-    this.session.nodes[node.id] = node;
-    this.session.meta.activeLeafId = node.id;
+    });
+    if (!result.ok) {
+      new Notice("다른 곳에서 원문이 변경되어 편집을 저장하지 않았습니다. 작성 중인 내용은 화면에 보존했습니다.");
+      throw new Error(`Session edit rejected: ${result.reason}`);
+    }
+    this.pendingDiff = null;
+    const node = result.node;
     this.redoStack = [];
 
     // 사용자가 새로 쓴 텍스트를 모아 둔다 — 확장 훅(폰 키워드/방송 감지)은

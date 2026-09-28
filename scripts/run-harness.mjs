@@ -8,6 +8,8 @@ const outDir = await mkdtemp(path.join(tmpdir(), "stella-harness-"));
 const tscBin = path.join(root, "node_modules", "typescript", "bin", "tsc");
 const architectureEntry = path.join(root, "tests", "architecture-rules.mjs");
 const testNames = [
+  "session-edit-command",
+  "session-presentation",
   "session-view-logic",
   "translate-key-scope",
   "pending-reflections",

@@ -401,9 +401,16 @@ export class ChatSessionView extends ItemView {
     const wasEditing = this.editing != null;
     const allowEmptyBubbleDelete =
       opts?.allowEmptyBubbleDelete === true && this.editing?.target === "source";
+    const editingBeforeFlush = this.editing;
     this.editing = null;
     if (bubble) {
-      await this.commitBubbleEdit(bubble, { allowEmpty: allowEmptyBubbleDelete });
+      try {
+        await this.commitBubbleEdit(bubble, { allowEmpty: allowEmptyBubbleDelete });
+      } catch (error) {
+        this.editing = editingBeforeFlush;
+        this.pendingEditBubble = bubble;
+        throw error;
+      }
     }
     // 번역 보기에서 편집 중인 말풍선도 커밋 (translations.json 에만 저장).
     if (this.trEdit) await this.endTranslationBubbleEdit(this.trEdit.bubble);
@@ -588,14 +595,15 @@ export class ChatSessionView extends ItemView {
     }
     this.session = await this.store.getSession(this.sessionFile);
 
-    // 뷰 혼입 방지 — 챗이 아닌 세션은 소설 뷰로 넘긴다 (mode 누락 = 소설).
-    if (this.session && this.session.meta.mode !== "chat") {
+    // 내장/확장 화면 모두 같은 표시 레지스트리로 복원한다.
+    const presentationType = this.plugin.getSessionPresentationType(this.session?.meta);
+    if (this.session && presentationType !== this.getViewType()) {
       const file = this.sessionFile;
       const panel = this.stellaPanel;
       this.session = null;
       window.setTimeout(() => {
         void this.leaf.setViewState({
-          type: VIEW_TYPE_SESSION,
+          type: presentationType,
           active: true,
           state: { sessionFile: file, stellaPanel: panel },
         });
@@ -3000,6 +3008,8 @@ export class ChatSessionView extends ItemView {
   }
 
   /** 편집칸 열기 — 꾸민 표시본 대신 원문(raw)을 넣고 편집 배선을 붙인다. */
+  private sourceEditBaselines = new WeakMap<HTMLElement, { nodeId: string; text: string }>();
+
   private openBubbleEditor(
     bubble: HTMLElement,
     index: number,
@@ -3020,6 +3030,7 @@ export class ChatSessionView extends ItemView {
       return;
     }
     bubble.setText(this.displayTextOf(msg));
+    this.sourceEditBaselines.set(bubble, { nodeId: msg.nodeId, text: this.displayTextOf(msg) });
     this.attachSourceBubbleEditing(bubble);
   }
 
@@ -3314,10 +3325,14 @@ export class ChatSessionView extends ItemView {
     // 커밋 직전 세션 기준으로 오프셋 재계산 (스테일 캐시 방지).
     const fresh = buildChatMessages(this.session);
     const msg = fresh[index];
-    if (!msg) return;
-
     const newText = bubble.textContent ?? "";
-    const oldDisplay = this.displayTextOf(msg);
+    const baseline = this.sourceEditBaselines.get(bubble);
+    const oldDisplay = msg ? this.displayTextOf(msg) : "";
+    if (!msg || !baseline || baseline.nodeId !== msg.nodeId || baseline.text !== oldDisplay) {
+      this.pendingEditBubble = bubble;
+      new Notice("다른 곳에서 메시지가 변경되어 편집을 저장하지 않았습니다. 작성 중인 내용은 화면에 보존했습니다.");
+      throw new Error("Session message edit conflict");
+    }
     if (newText === oldDisplay) return;
     // 자동 저장 중 빈 DOM 을 바로 저장하면 브라우저 정규화/전체선택 실수로
     // 메시지가 증발할 수 있다. 단, 수정 완료 버튼은 사용자의 명시적 삭제 의도이므로
@@ -3346,21 +3361,23 @@ export class ChatSessionView extends ItemView {
     // 원문 불변 검증 — 구간 원문이 기대와 다르면 커밋하지 않는다.
     const flat = spansToText(buildSpans(this.session));
     if (flat.slice(from, to) !== oldDisplay) {
-      this.renderMessages();
-      return;
+      this.pendingEditBubble = bubble;
+      new Notice("원문 위치가 변경되어 저장을 중단했습니다. 작성 중인 내용은 화면에 보존했습니다.");
+      throw new Error("Session message range conflict");
     }
 
-    const node: SessionNode = {
+    const result = this.store.applySessionEdit(this.session, {
       id: uuidv4(),
-      parent: this.session.meta.activeLeafId,
+      expectedLeafId: this.session.meta.activeLeafId,
+      expectedText: flat,
       kind: "user-edit",
       patches: [
         { op: "replace", from, to, spans: [{ author: "user", text: newText }] },
       ],
       createdAt: Date.now(),
-    };
-    this.session.nodes[node.id] = node;
-    this.session.meta.activeLeafId = node.id;
+    });
+    if (!result.ok) throw new Error(`Session edit rejected: ${result.reason}`);
+    this.sourceEditBaselines.set(bubble, { nodeId: msg.nodeId, text: newText });
     this.redoStack = [];
     this.messages = buildChatMessages(this.session);
     await this.guard.runSave(() => this.persistSession("메시지 편집 저장 실패"));

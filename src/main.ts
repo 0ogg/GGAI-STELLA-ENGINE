@@ -103,7 +103,10 @@ import {
   isSessionGenerating,
   runAutoQuickRepliesEverywhere,
   SESSION_HOST_VIEW_TYPES,
+  registerSessionHostViewType,
 } from "./views/session-host";
+import { SessionPresentationRegistry, type SessionPresentation } from "./session/presentation-registry";
+import type { SessionMeta } from "./types/session";
 import { SessionView, type SessionViewCommand } from "./views/session-view";
 import { ProSessionView } from "./views/pro-session-view";
 import { ProFocusView } from "./views/pro-focus-view";
@@ -335,6 +338,7 @@ export default class StellaEnginePlugin extends Plugin {
   variables!: VariablesService;
   /** 확장 탭 설정 패널 레지스트리. 내장/외부 패널 모두 `registerSettingsPanel()` 로 등록. */
   settingsPanels!: SettingsPanelRegistry;
+  private sessionPresentations = new SessionPresentationRegistry();
   /** 확장 모듈 레지스트리 — 컨텍스트 기여 / 생성-완료 훅 / 로어북 선택 대체. */
   extensions!: StellaExtensionRegistry;
   /** 영속 플러그인 설정. onload 초반에 loadData 로 채움. */
@@ -433,6 +437,9 @@ export default class StellaEnginePlugin extends Plugin {
     this.addSettingTab(new StellaSettingTab(this.app, this));
 
     // 4. View 등록 (plugin 인스턴스 주입 — view 가 store/ai 접근)
+    this.registerSessionPresentation({ id: "stella:novel", viewType: VIEW_TYPE_SESSION, interactionModes: ["novel", "textgame"] });
+    this.registerSessionPresentation({ id: "stella:chat", viewType: VIEW_TYPE_CHAT_SESSION, interactionModes: ["chat"] });
+    this.registerSessionPresentation({ id: "stella:pro", viewType: VIEW_TYPE_PRO_SESSION, interactionModes: ["novel", "textgame"], requiresPro: true });
     this.registerView(
       VIEW_TYPE_SIDEBAR,
       (leaf: WorkspaceLeaf) => new SidebarView(leaf, this)
@@ -1798,21 +1805,29 @@ export default class StellaEnginePlugin extends Plugin {
   }
 
   /**
-   * 세션의 mode 로 열릴 뷰를 결정하는 단일 라우팅 지점 (M6/C0).
-   * `"chat"` 이 명시된 세션만 챗 뷰 — mode 누락/불명/읽기 실패는 전부 소설 뷰.
-   * (기존 세션이 챗 뷰로 잘못 열리는 일을 원천 차단.)
+   * 저장된 presentation 선택을 우선하고, 없거나 사용할 수 없으면 레거시 mode로 폴백.
+   * 표시 선택은 생성 방식(meta.mode)을 수정하지 않는다.
    */
   private async resolveSessionViewType(sessionFile: string): Promise<string> {
     try {
       const session = await this.store.getSession(sessionFile);
-      if (session?.meta.mode === "chat") return VIEW_TYPE_CHAT_SESSION;
-      // 집필 프로 세션 — PRO 활성 환경에서만 전용 뷰, 아니면 소설 뷰(우아한 강등).
-      if (session?.meta.proWriting && this.pro.isActive())
-        return VIEW_TYPE_PRO_SESSION;
+      return this.getSessionPresentationType(session?.meta);
     } catch {
       // 읽기 실패 → 소설 뷰가 기존 에러 처리를 담당
     }
     return VIEW_TYPE_SESSION;
+  }
+
+  /** The owning extension registers its Obsidian view factory and implements SessionHostView. */
+  registerSessionPresentation(definition: SessionPresentation): () => void {
+    const dispose = this.sessionPresentations.register(definition);
+    this.register(registerSessionHostViewType(definition.viewType));
+    this.register(dispose);
+    return dispose;
+  }
+
+  getSessionPresentationType(meta?: SessionMeta): string {
+    return this.sessionPresentations.resolve(meta, this.pro.isActive()) ?? VIEW_TYPE_SESSION;
   }
 
   /**

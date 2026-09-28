@@ -108,6 +108,25 @@ assert.match(
   "Store must expose copyScenarioForSession()."
 );
 
+for (const file of walk(path.join(root, "src", "session")).filter(p => p.endsWith(".ts"))) {
+  const text = readFileSync(file, "utf8");
+  assert.doesNotMatch(text, /from\s+["']obsidian["']|\b(?:document|window)\./,
+    "Session domain must not depend on Obsidian or DOM: " + file);
+}
+for (const [filename, start, end] of [
+  ["session-view.ts", "  private async commitPending(", "  private flushPendingUserText("],
+  ["chat-session-view.ts", "  private async commitBubbleEdit(", "  private async triggerGeneration("],
+]) {
+  const text = readFileSync(path.join(root, "src", "views", filename), "utf8");
+  const first = text.indexOf(start);
+  const last = text.indexOf(end, first);
+  assert.ok(first >= 0 && last > first, "Migrated edit boundary must remain inspectable");
+  const body = text.slice(first, last);
+  assert.match(body, /this\.store\.applySessionEdit\(/);
+  assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|this\.session\.meta\.activeLeafId\s*=/,
+    "Migrated editors must not regain ownership of session mutation");
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {

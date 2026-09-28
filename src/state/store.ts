@@ -38,6 +38,7 @@
 
 import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian";
 import { BASE_FOLDER } from "../constants";
+import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import {
   importFile as importVaultFile,
   type ImportResult,
@@ -917,6 +918,13 @@ export class StellaStore extends Events {
     }
     this.trigger("session-deleted", sessionFile);
     this.trigger("scenarios-changed");
+  }
+
+  /** Synchronous acceptance lets editors update their baseline before save events fire. */
+  applySessionEdit(session: StellaSession, command: SessionEditCommand): SessionEditResult {
+    const result = applySessionEdit(session, command);
+    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    return result;
   }
 
   async saveSession(

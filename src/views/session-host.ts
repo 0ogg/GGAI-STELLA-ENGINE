@@ -99,6 +99,14 @@ export const SESSION_HOST_VIEW_TYPES: readonly string[] = [
   VIEW_TYPE_PRO_SESSION,
 ];
 
+/** Kept for this plugin lifetime so an extension removal cannot hide unsaved open editors. */
+export function registerSessionHostViewType(type: string): () => void {
+  if (SESSION_HOST_VIEW_TYPES.includes(type)) return () => {};
+  const types = SESSION_HOST_VIEW_TYPES as string[];
+  types.push(type);
+  return () => { const index = types.indexOf(type); if (index >= 0) types.splice(index, 1); };
+}
+
 export function isSessionHostView(
   view: View | null | undefined
 ): view is SessionHostView {
