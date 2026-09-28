@@ -3709,6 +3709,8 @@ export class ChatSessionView extends ItemView {
     // 프리셋 랜덤 순환 — 소설 세션창과 같은 규칙. 값만 이 생성 1회의 전송에 얹고
     // 활성 설정/세션/디테일 UI 는 건드리지 않는다.
     const rotationPreset = await this.plugin.pickRotationPreset();
+    const expectedGenerationLeaf = session.meta.activeLeafId;
+    const expectedGenerationParentText = spansToText(buildSpans(session, parentId));
     const plan = await planSessionRequest(this.plugin, sessionFile, {
       leafId: parentId,
       excludeTailAssistant: opts?.replaceFrom != null,
@@ -3738,7 +3740,6 @@ export class ChatSessionView extends ItemView {
     const sep = baseLen > 0 ? CHAT_MESSAGE_SEPARATOR : "";
 
     // 빈 응답으로 무산되면 원래 보던 리프로 복귀 (재생성 변형 선택 보존).
-    const prevLeafId = this.session.meta.activeLeafId;
     const nodeId = uuidv4();
     const appendPatch = {
       op: "append" as const,
@@ -3760,152 +3761,152 @@ export class ChatSessionView extends ItemView {
     if (this.isGroupChat() && opts?.speakerId && this.memberOf(opts.speakerId)) {
       node.speaker = opts.speakerId;
     }
-    this.session.nodes[nodeId] = node;
-    this.session.meta.activeLeafId = nodeId;
-    this.store.clearSessionHistory(this.session);
-
-    const abort = new AbortController();
-    this.generation = { nodeId, abort, accumulatedText: "" };
-    this.followTail = true;
-    this.renderMessages();
-    this.updateSendButton();
-
-    let usage = { inputTokens: 0, outputTokens: 0 };
-    let aborted = false;
-
-    const applyText = (text: string): void => {
-      const gen = this.generation;
-      if (!gen) return;
-      gen.accumulatedText = text;
-      if (appendPatch.spans[0]) {
-        appendPatch.spans[0].text = sep + text;
-      }
-      this.paintStreamBubble(text);
-    };
+    const started = this.store.beginSessionGeneration(session, {
+      expectedLeafId: expectedGenerationLeaf, expectedParentText: expectedGenerationParentText, node,
+    });
+    if (!started.ok) {
+      new Notice("세션이 변경되었거나 생성 중이어서 새 생성을 시작하지 않았습니다.");
+      return;
+    }
 
     try {
-      if (payload.kind === "text") {
-        const r = await this.ai.generate({
-          profileId: profile.id,
-          prompt: payload.prompt,
-          paramsOverride: plan.paramsOverride,
-          signal: abort.signal,
-          label: "대화",
-        });
-        // 이름 턴 전송본이면 유저 턴 절단 + 캐릭터 라벨 제거 (ST 스탑 스트링 대응).
-        const text = payload.chatNames
-          ? trimChatCompletionOutput(r.text ?? "", payload.chatNames)
-          : r.text ?? "";
-        applyText(text);
-        usage = r.usage;
-      } else {
-        for await (const event of this.ai.chatStream({
-          profileId: profile.id,
-          messages: payload.messages,
-          paramsOverride: plan.paramsOverride,
-          signal: abort.signal,
-          label: "대화",
-        })) {
-          if (event.type === "text-delta") {
-            const gen = this.generation;
-            if (!gen) break;
-            applyText(gen.accumulatedText + event.delta);
-          } else if (event.type === "done") {
-            usage = event.response.usage;
-            const doneText = event.response.text ?? "";
-            if (doneText && (this.generation?.accumulatedText ?? "") === "") {
-              applyText(doneText);
-            }
-          } else if (event.type === "error") {
-            const streamErr: any = new Error(event.error.message);
-            streamErr.code = event.error.code;
-            throw streamErr;
-          }
-        }
-      }
-    } catch (err: any) {
-      if (err?.code === "cancelled" || abort.signal.aborted) {
-        aborted = true;
-      } else {
-        new Notice("생성 실패: " + (err?.message ?? String(err)));
-      }
-    } finally {
-      if (this.session !== session || !this.sessionFile) return;
-      // 그룹 챗 (챗 컴플리션): 다른 멤버/유저 턴 절단 + 발화자 라벨 제거 —
-      // 스트리밍이 끝난 뒤 한 번 적용한다 (텍스트 컴플리션은 위에서 이미 처리).
-      if (payload.kind === "chat" && payload.names) {
-        const raw = this.generation?.accumulatedText ?? "";
-        if (raw) {
-          applyText(
-            trimChatCompletionOutput(raw, payload.names, {
-              dropIncompleteTail: false,
-            })
-          );
-        }
-      }
-      let generatedText = this.generation?.accumulatedText ?? "";
-      // 미완성 문장 자르기 — 끊긴 마지막 문장/닫히지 않은 대사를 저장 전에 걷어낸다.
-      if (trimIncomplete && generatedText.trim()) {
-        const trimmed = trimIncompleteTail(generatedText);
-        if (trimmed !== generatedText && trimmed.trim()) {
-          generatedText = trimmed;
-          if (appendPatch.spans[0]) appendPatch.spans[0].text = sep + trimmed;
-          if (this.generation) this.generation.accumulatedText = trimmed;
-        }
-      }
-      // 저장 원문(raw) 시점 정규식 — 저장 전에 치환 (전송본/표시 시점은 안 돎).
-      if (generatedText.trim()) {
-        const regexed = await applyRawRegexToGeneration(
-          this.plugin,
-          sessionFile,
-          generatedText
-        );
-        if (regexed !== generatedText) {
-          generatedText = regexed;
-          if (appendPatch.spans[0]) {
-            appendPatch.spans[0].text = sep + regexed;
-          }
-        }
-      }
-      if (node.gen) {
-        node.gen.tokensIn = usage.inputTokens;
-        node.gen.tokensOut = usage.outputTokens;
-      }
-      const blank = generatedText.trim().length === 0;
-      if (blank) {
-        // 빈 응답/무산 — 노드를 남기지 않고 원래 보던 리프로 복귀.
-        delete this.session.nodes[nodeId];
-        if (this.session.meta.activeLeafId === nodeId) {
-          this.session.meta.activeLeafId = this.session.nodes[prevLeafId]
-            ? prevLeafId
-            : parentId;
-        }
-        if (!aborted) new Notice("AI 응답이 비어 있어 저장하지 않았습니다.");
-      }
-      if (!blank) {
-        this.session.meta.variables = plan.updatedVariables;
-        this.session.meta.timingStates = plan.output.updatedTimingStates;
-      }
-      this.generation = null;
-      const saved = await this.persistSession(
-        aborted ? "부분 생성 저장 실패" : "생성 결과 저장 실패",
-        true
-      );
+      const abort = new AbortController();
+      this.generation = { nodeId, abort, accumulatedText: "" };
+      this.followTail = true;
       this.renderMessages();
       this.updateSendButton();
 
-      if (saved && !blank && !aborted) {
-        // 확장 생성-완료 훅 — 번역/삽화/요약 확장이 각자 자동 실행을 판정한다
-        // (서로 독립, 레지스트리가 병렬 실행). 결과는 store 이벤트로 이 뷰에 반영.
-        await this.plugin.extensions.runGenerationComplete({
-          sessionFile,
-          nodeId,
-          generatedText,
-          parentText,
-          profile,
+      let usage = { inputTokens: 0, outputTokens: 0 };
+      let aborted = false;
+
+      const applyText = (text: string): void => {
+        const gen = this.generation;
+        if (!gen) return;
+        const updated = this.store.updateSessionGeneration(session, nodeId, sep + text);
+        if (!updated.ok) throw new Error("생성 대상이 변경되어 결과 반영을 중단했습니다.");
+        gen.accumulatedText = text;
+        this.paintStreamBubble(text);
+      };
+
+      try {
+        if (payload.kind === "text") {
+          const r = await this.ai.generate({
+            profileId: profile.id,
+            prompt: payload.prompt,
+            paramsOverride: plan.paramsOverride,
+            signal: abort.signal,
+            label: "대화",
+          });
+          // 이름 턴 전송본이면 유저 턴 절단 + 캐릭터 라벨 제거 (ST 스탑 스트링 대응).
+          const text = payload.chatNames
+            ? trimChatCompletionOutput(r.text ?? "", payload.chatNames)
+            : r.text ?? "";
+          applyText(text);
+          usage = r.usage;
+        } else {
+          for await (const event of this.ai.chatStream({
+            profileId: profile.id,
+            messages: payload.messages,
+            paramsOverride: plan.paramsOverride,
+            signal: abort.signal,
+            label: "대화",
+          })) {
+            if (event.type === "text-delta") {
+              const gen = this.generation;
+              if (!gen) break;
+              applyText(gen.accumulatedText + event.delta);
+            } else if (event.type === "done") {
+              usage = event.response.usage;
+              const doneText = event.response.text ?? "";
+              if (doneText && (this.generation?.accumulatedText ?? "") === "") {
+                applyText(doneText);
+              }
+            } else if (event.type === "error") {
+              const streamErr: any = new Error(event.error.message);
+              streamErr.code = event.error.code;
+              throw streamErr;
+            }
+          }
+        }
+      } catch (err: any) {
+        if (err?.code === "cancelled" || abort.signal.aborted) {
+          aborted = true;
+        } else {
+          new Notice("생성 실패: " + (err?.message ?? String(err)));
+        }
+      } finally {
+        if (this.session !== session || !this.sessionFile) return;
+        // 그룹 챗 (챗 컴플리션): 다른 멤버/유저 턴 절단 + 발화자 라벨 제거 —
+        // 스트리밍이 끝난 뒤 한 번 적용한다 (텍스트 컴플리션은 위에서 이미 처리).
+        if (payload.kind === "chat" && payload.names) {
+          const raw = this.generation?.accumulatedText ?? "";
+          if (raw) {
+            applyText(
+              trimChatCompletionOutput(raw, payload.names, {
+                dropIncompleteTail: false,
+              })
+            );
+          }
+        }
+        let generatedText = this.generation?.accumulatedText ?? "";
+        // 미완성 문장 자르기 — 끊긴 마지막 문장/닫히지 않은 대사를 저장 전에 걷어낸다.
+        if (trimIncomplete && generatedText.trim()) {
+          const trimmed = trimIncompleteTail(generatedText);
+          if (trimmed !== generatedText && trimmed.trim()) {
+            generatedText = trimmed;
+            const updated = this.store.updateSessionGeneration(session, nodeId, sep + trimmed);
+            if (!updated.ok) throw new Error("생성 대상이 변경되어 결과 반영을 중단했습니다.");
+            if (this.generation) this.generation.accumulatedText = trimmed;
+          }
+        }
+        // 저장 원문(raw) 시점 정규식 — 저장 전에 치환 (전송본/표시 시점은 안 돎).
+        if (generatedText.trim()) {
+          const regexed = await applyRawRegexToGeneration(
+            this.plugin,
+            sessionFile,
+            generatedText
+          );
+          if (regexed !== generatedText) {
+            generatedText = regexed;
+            const updated = this.store.updateSessionGeneration(session, nodeId, sep + regexed);
+            if (!updated.ok) throw new Error("생성 대상이 변경되어 결과 반영을 중단했습니다.");
+          }
+        }
+        const blank = generatedText.trim().length === 0;
+        const finished = this.store.finishSessionGeneration(session, nodeId, {
+          keep: !blank, tokensIn: usage.inputTokens, tokensOut: usage.outputTokens,
+          variables: plan.updatedVariables, timingStates: plan.output.updatedTimingStates,
         });
-        // 그룹 챗 자동 연쇄 — 이 스텝이 성공했으면 다음 발화자를 예약한다.
-        if (opts?.chain) this.scheduleAutoChain();
+        if (!finished.ok) throw new Error("생성 대상이 변경되어 결과 확정을 중단했습니다.");
+        if (blank && !aborted) new Notice("AI 응답이 비어 있어 저장하지 않았습니다.");
+        this.generation = null;
+        const saved = await this.persistSession(
+          aborted ? "부분 생성 저장 실패" : "생성 결과 저장 실패",
+          true
+        );
+        this.renderMessages();
+        this.updateSendButton();
+
+        if (saved && !blank && !aborted) {
+          // 확장 생성-완료 훅 — 번역/삽화/요약 확장이 각자 자동 실행을 판정한다
+          // (서로 독립, 레지스트리가 병렬 실행). 결과는 store 이벤트로 이 뷰에 반영.
+          await this.plugin.extensions.runGenerationComplete({
+            sessionFile,
+            nodeId,
+            generatedText,
+            parentText,
+            profile,
+          });
+          // 그룹 챗 자동 연쇄 — 이 스텝이 성공했으면 다음 발화자를 예약한다.
+          if (opts?.chain) this.scheduleAutoChain();
+        }
+      }
+    } finally {
+      this.store.releaseSessionGeneration(session, nodeId);
+      if (this.generation?.nodeId === nodeId) {
+        this.cancelStreamPaint();
+        this.generation = null;
+        this.updateSendButton();
       }
     }
   }

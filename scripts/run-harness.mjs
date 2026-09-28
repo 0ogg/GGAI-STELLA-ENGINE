@@ -11,6 +11,7 @@ const testNames = [
   "session-edit-command",
   "session-presentation",
   "session-navigation",
+  "session-generation",
   "session-view-logic",
   "translate-key-scope",
   "pending-reflections",

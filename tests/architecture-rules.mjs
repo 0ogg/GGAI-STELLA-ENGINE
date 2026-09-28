@@ -144,6 +144,20 @@ for (const [filename, methods] of [
   }
 }
 
+{
+  const source = readFileSync(path.join(root, "src", "views", "chat-session-view.ts"), "utf8");
+  const start = source.indexOf("  private async runGenerationInner(");
+  const end = source.indexOf("  private streamPaintRaf:", start);
+  assert.ok(start >= 0 && end > start);
+  const body = source.slice(start, end);
+  for (const method of ["beginSessionGeneration", "updateSessionGeneration", "finishSessionGeneration", "releaseSessionGeneration"]) {
+    assert.ok(body.includes("this.store." + method + "("), "Chat generation must use store lifecycle: " + method);
+  }
+  assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|delete\s+this\.session\.nodes|this\.session\.meta\.(?:activeLeafId|variables|timingStates)\s*=/);
+  assert.doesNotMatch(body, /appendPatch\.spans\[0\]\.text\s*=|node\.gen\.tokens(?:In|Out)\s*=/);
+  assert.match(body, /saved && !blank && !aborted/, "Completion hooks require persisted nonblank, nonaborted output");
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {

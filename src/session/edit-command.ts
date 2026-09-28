@@ -13,7 +13,7 @@ export interface SessionEditCommand {
 
 export type SessionEditResult =
   | { ok: true; node: SessionNode }
-  | { ok: false; reason: "stale-document" | "invalid-patch" | "duplicate-id" };
+  | { ok: false; reason: "stale-document" | "invalid-patch" | "duplicate-id" | "busy" };
 
 /** Validate completely before mutation; only the store calls this in production. */
 export function applySessionEdit(session: StellaSession, command: SessionEditCommand): SessionEditResult {

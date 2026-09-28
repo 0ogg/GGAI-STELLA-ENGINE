@@ -40,6 +40,7 @@ import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian
 import { BASE_FOLDER } from "../constants";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
+import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGeneration } from "../session/generation";
 import {
   importFile as importVaultFile,
   type ImportResult,
@@ -196,6 +197,32 @@ export interface SessionChangeDetail {
 
 export class StellaStore extends Events {
   private readonly sessionNavigation = new SessionNavigation();
+  private readonly sessionGenerations = new SessionGenerations();
+
+  beginSessionGeneration(session: StellaSession, input: BeginSessionGeneration) {
+    const result = this.sessionGenerations.begin(session, input);
+    if (result.ok) {
+      this.clearSessionHistory(session);
+      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    }
+    return result;
+  }
+
+  updateSessionGeneration(session: StellaSession, nodeId: string, text: string) {
+    const result = this.sessionGenerations.update(session, nodeId, text);
+    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    return result;
+  }
+
+  finishSessionGeneration(session: StellaSession, nodeId: string, input: FinishSessionGeneration) {
+    const result = this.sessionGenerations.finish(session, nodeId, input);
+    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    return result;
+  }
+
+  releaseSessionGeneration(session: StellaSession, nodeId: string): void {
+    this.sessionGenerations.release(session, nodeId);
+  }
 
   clearSessionHistory(session: StellaSession | null): void {
     if (session) this.sessionNavigation.clear(session);
@@ -206,6 +233,7 @@ export class StellaStore extends Events {
   }
 
   navigateSession(session: StellaSession, command: SessionNavigationCommand): SessionNavigationResult {
+    if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = this.sessionNavigation.apply(session, command);
     if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
     return result;
@@ -938,6 +966,7 @@ export class StellaStore extends Events {
 
   /** Synchronous acceptance lets editors update their baseline before save events fire. */
   applySessionEdit(session: StellaSession, command: SessionEditCommand): SessionEditResult {
+    if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = applySessionEdit(session, command);
     if (result.ok) {
       this.clearSessionHistory(session);

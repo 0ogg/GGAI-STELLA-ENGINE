@@ -8,7 +8,7 @@ export type SessionNavigationCommand = { expectedLeafId: string } & (
 );
 export type SessionNavigationResult =
   | { ok: true; from: string; to: string }
-  | { ok: false; reason: "stale-leaf" | "invalid-path" | "no-target" };
+  | { ok: false; reason: "stale-leaf" | "invalid-path" | "no-target" | "busy" };
 
 /** One history per shared session, independent of how many views display it. Not serialized. */
 export class SessionNavigation {
