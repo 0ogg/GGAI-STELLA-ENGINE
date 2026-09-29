@@ -124,4 +124,69 @@ assert.equal(jobs.isActive(released), true);
 jobs.release(released, "new");
 assert.equal(jobs.isActive(released), false);
 assert.ok(released.nodes.new, "exceptional release is not destructive");
-console.log("session-generation: ownership, rollback, partial results, metadata and branch preservation passed");
+// Novel continuation retains the old append + parent-whitespace-delete JSON layout.
+function novelStart(parentText: string) {
+  const session = fixture();
+  session.meta.mode = "novel";
+  session.nodes.root.patches = [{ op: "append", spans: [{ author: "user", text: parentText }] }];
+  const node = candidate();
+  node.patches = [{ op: "append", spans: [{ author: "ai", text: "" }] }];
+  assert.equal(jobs.begin(session, {
+    expectedLeafId: "old", expectedParentText: parentText, node, emptyResultTarget: "parent",
+  }).ok, true);
+  return session;
+}
+for (const [parent, anchor, raw, expected] of [
+  ["그는 천천히 \n", "그는 천천히", "그는 천천히\n문을 열었다.", "그는 천천히 문을 열었다."],
+  ["He walked \n", "He walked", "He walked\ninto the room.", "He walked into the room."],
+  ["彼は静かに\n", "彼は静かに", "彼は静かに\n扉を開けた。", "彼は静かに扉を開けた。"],
+  ["他慢慢地\n", "他慢慢地", "他慢慢地\n打开了门。", "他慢慢地打开了门。"],
+  ["그는 천천", "그는 천천", "히 문을 열었다.", "그는 천천히 문을 열었다."],
+  ["그는 떠났다.", "그는 떠났다.", "그는 떠났다.\n\n다음 날.", "그는 떠났다.\n\n다음 날."],
+  ["***\n\n", "***", "\n새 장면.", "***\n\n\n새 장면."],
+]) {
+  const novel = novelStart(parent);
+  const oldBranch = JSON.stringify(novel.nodes.old);
+  assert.equal(jobs.update(novel, "new", raw.slice(0, 3)).ok, true);
+  const result = jobs.finalizeContinuation(novel, "new", anchor, raw);
+  assert.equal(result.ok, true);
+  assert.equal(spansToText(buildSpans(novel)), expected);
+  const finalized = JSON.stringify(novel.nodes.new.patches);
+  assert.deepEqual(jobs.finalizeContinuation(novel, "new", anchor, raw), result);
+  assert.equal(JSON.stringify(novel.nodes.new.patches), finalized, "normal completion + finally is idempotent");
+  if (!result.ok) throw new Error("Expected continuation");
+  assert.equal(jobs.update(novel, "new", result.text + " [후처리]").ok, true);
+  assert.equal(spansToText(buildSpans(novel)), expected + " [후처리]", "raw regex update retains seam deletion");
+  assert.equal(jobs.finish(novel, "new", completion(true)).ok, true);
+  assert.equal(JSON.stringify(novel.nodes.old), oldBranch);
+  const restored = JSON.parse(JSON.stringify(novel)) as StellaSession;
+  assert.equal(spansToText(buildSpans(restored)), expected + " [후처리]", "legacy JSON round trip");
+  assert.equal(jobs.finalizeContinuation(novel, "new", anchor, raw).ok, false, "late seam finalization rejected");
+}
+const blankNovel = novelStart("그는 천천히 \n");
+const blankMeta = JSON.stringify(blankNovel.meta.variables);
+jobs.finalizeContinuation(blankNovel, "new", "그는 천천히", "그는 천천히");
+assert.equal(jobs.finish(blankNovel, "new", completion(false)).ok, true);
+assert.equal(blankNovel.meta.activeLeafId, "root", "novel empty regeneration keeps legacy parent fallback");
+assert.equal(spansToText(buildSpans(blankNovel)), "그는 천천히 \n", "blank rollback does not trim parent");
+assert.equal(JSON.stringify(blankNovel.meta.variables), blankMeta);
+assert.ok(blankNovel.nodes.old, "old regeneration variant is never deleted");
+const textNovel = novelStart("***\n\n");
+jobs.update(textNovel, "new", "텍스트 컴플리션 결과");
+jobs.finish(textNovel, "new", completion(true));
+assert.equal(spansToText(buildSpans(textNovel)), "***\n\n텍스트 컴플리션 결과");
+for (const change of [
+  (s: StellaSession) => { s.nodes.new.patches.push({ op: "delete", from: 0, to: 1 }); },
+  (s: StellaSession) => { s.nodes.new.patches[0] = { op: "append", spans: [{ author: "ai", text: "외부" }] }; },
+  (s: StellaSession) => { s.nodes.new.parent = "old"; },
+  (s: StellaSession) => { s.meta.activeLeafId = "old"; },
+]) {
+  const novel = novelStart("그는 천천히 \n");
+  change(novel);
+  const snapshot = JSON.stringify(novel);
+  assert.equal(jobs.finalizeContinuation(novel, "new", "그는 천천히", "다른 응답").ok, false);
+  assert.equal(jobs.update(novel, "new", "late").ok, false);
+  assert.equal(jobs.finish(novel, "new", completion(false)).ok, false);
+  assert.equal(JSON.stringify(novel), snapshot, "foreign patches, parent and branch must survive");
+}
+console.log("session-generation: chat/novel lifecycle, seam, rollback, late results and legacy round trip passed");

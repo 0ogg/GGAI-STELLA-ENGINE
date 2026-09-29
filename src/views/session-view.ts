@@ -32,11 +32,7 @@ import {
   requestSessionTitle,
 } from "../util/session-title";
 import {
-  anchorEndsParagraph,
-  anchorSkipFinal,
   anchorSkipStreaming,
-  seamSeparator,
-  trailingWhitespaceRange,
 } from "../util/continuation-anchor";
 import type { PromptPresetParams } from "../types/prompt";
 import type {
@@ -3158,14 +3154,16 @@ export class SessionView extends ItemView {
     // "생성 직전" 자동 실행 QR — planSessionRequest 앞이라 `/inject` 로 심은 지시문이
     // 이번 전송에 실린다. 여기서 기다린다(끝나야 전송본이 확정된다).
     await this.qrBar?.runAuto("executeBeforeGeneration");
-    if (!this.session || !this.sessionFile) return; // QR 실행 중 세션이 바뀌었을 수 있다
+    if (this.session !== session || !this.sessionFile) return; // QR 실행 중 세션이 바뀌었을 수 있다
 
     // 생성 완료 후 제목 자동 생성 등에 쓸 활성 파라미터. PluginData.current 참조.
     // 제목 자동 생성 등에 쓸 활성 파라미터. 전송 프로필/전송본은 planSessionRequest 가 정한다.
     const settings = await this.plugin.resolveActiveSettings(this.sessionFile);
 
     // 1) 컨텍스트(parent 기준) 조립 — v2: preset + lorebook + scenario + session 합성.
-    const parentSpans = buildSpans(this.session, parentId);
+    if (this.session !== session || !this.sessionFile) return;
+    const expectedGenerationLeaf = session.meta.activeLeafId;
+    const parentSpans = buildSpans(session, parentId);
     const parentText = spansToText(parentSpans);
     const scenarioFile = scenarioFileOfSessionFile(this.sessionFile);
     const scenarios = await this.store.getScenarios();
@@ -3215,270 +3213,257 @@ export class SessionView extends ItemView {
         profile: profile.name,
       },
     };
-    this.session.nodes[nodeId] = node;
-    this.session.meta.activeLeafId = nodeId;
-    this.store.clearSessionHistory(this.session);
-    this.rebuildBaselineAndRender();
-    // 재생성은 이전 활성 경로의 노드가 트리에서 빠진다 — 번역 보기에서도 그 문단이
-    // 즉시 사라지도록 블록을 한 번만 재구성한다. 번역 보기 모드는 그대로 유지한다
-    // (원문 보기로 뒤집지 않는다 — 그 플립이 "모드가 풀리는" 삐걱거림의 원인이었다).
-    // 스트리밍 중엔 재구성하지 않으므로 전체 재렌더 부담도 없다.
-    if (kind === "ai-regen" && (this.translationViewActive || this.outputMode === "split-h")) {
-      this.renderTranslationBlocks();
+    const started = this.store.beginSessionGeneration(session, {
+      expectedLeafId: expectedGenerationLeaf, expectedParentText: parentText, node,
+      emptyResultTarget: "parent",
+    });
+    if (!started.ok) {
+      new Notice("세션이 변경되었거나 생성 중이어서 새 생성을 시작하지 않았습니다.");
+      return;
     }
-
-    // 3) 생성 상태 준비 — abort controller + generation 필드 + 편집 잠금.
-    const abort = new AbortController();
-    this.generation = { nodeId, abort, accumulatedText: "" };
-    // 준비부터 저장·후처리 완료까지 대상 세션을 유지한다.
-    this.setBodyEditable(false);
-    this.updateToolbar();
-    // 이어쓰기/재생성 — 생성이 붙는 지점(본문 끝)으로 이동해 스트리밍을 따라간다.
-    // 사용자가 위로 스크롤하면 해제되고, 바닥으로 돌아오면 다시 따라간다.
-    this.followTail = true;
-    this.scrollTailIfFollowing();
-
-    let usage = { inputTokens: 0, outputTokens: 0 };
-    let aborted = false;
-    let emptyResponse = false;
-
+    const applyGeneratedText = (text: string): void => {
+      const updated = this.store.updateSessionGeneration(session, nodeId, text);
+      if (!updated.ok) throw new Error("생성 대상이 변경되어 결과 반영을 중단했습니다.");
+    };
     try {
-      if (payload.kind === "text") {
-        // text-completion payload 면 Core 의 generate() 를 그대로 호출.
-        // chat 프로필이 아닌 NAI text-completion 전용 prompt 문자열.
-        // 텍스트 모델은 NAI 형식 기본 ON(명시적으로 끈 경우만 평문) — 역할 토큰으로 감싼다.
-        const promptStr = payload.prompt;
-        const r = await this.ai.generate({
-          profileId: profile.id,
-          prompt: promptStr,
-          paramsOverride,
-          signal: abort.signal,
-          label: "이어쓰기",
-        });
-        const gen = this.generation;
-        if (gen) {
-          gen.accumulatedText = r.text ?? "";
-          const append = node.patches[0];
-          if (append.op === "append" && append.spans[0]) {
-            append.spans[0].text = gen.accumulatedText;
-          }
-          this.rebuildBaselineAndRender();
-          this.scrollTailIfFollowing();
-        }
-        usage = r.usage;
-        if (!r.text || r.text.length === 0) {
-          emptyResponse = true;
-          console.warn("[GGAI Stella] empty text completion response", {
-            promptLen: promptStr.length,
-            promptTail: promptStr.slice(-500),
-            tokensUsed: ctx.tokensUsed,
-            droppedLogTurns: ctx.droppedLogTurns,
-            trace: ctx.trace,
-            raw: r.raw,
-          });
-          new Notice(
-            "AI response is empty. Check profile / prompt / token settings."
-          );
-        }
-      } else {
-        // chat payload 는 이미 role 조합이 정리된 안전한 상태(빈 메시지 제거 + 연속 같은 role 병합,
-        // normalizeMessagesForChat) — OpenAI 형식만 지원하는 게 아닌 모델(GLM/Z.AI, DeepSeek 등)도 받는다.
-        const safeMessages = payload.messages;
-        // 이어쓰기 이음새 보정 — 응답 앞의 앵커(마지막 문장) 반복을 제거하고 표시.
-        const anchorSentence = payload.anchor;
-        const chatReq = {
-          profileId: profile.id,
-          messages: safeMessages,
-          paramsOverride,
-          signal: abort.signal,
-          label: "이어쓰기",
-        };
-        for await (const event of this.ai.chatStream(chatReq)) {
-          if (event.type === "text-delta") {
-            const gen = this.generation;
-            if (!gen) break;
-            if (anchorSentence) {
-              gen.rawText = (gen.rawText ?? "") + event.delta;
-              const skip = anchorSkipStreaming(
-                gen.rawText,
-                anchorSentence,
-                parentText
-              );
-              // 판정 전(null)에는 표시를 보류 — 앵커 반복이 화면에 비치지 않는다.
-              gen.accumulatedText =
-                skip === null ? "" : gen.rawText.slice(skip);
-            } else {
-              gen.accumulatedText += event.delta;
-            }
-            const append = node.patches[0];
-            if (append.op === "append" && append.spans[0]) {
-              append.spans[0].text = gen.accumulatedText;
-            }
-            // 전체 재구성 대신 새로 도착한 생성 텍스트만 덧붙인다(긴 세션 프리즈 방지).
-            // 실제 그리기는 다음 프레임에 한 번 — 조각마다 그리지 않는다.
-            this.scheduleStreamPaint(gen.accumulatedText);
-          } else if (event.type === "done") {
-            usage = event.response.usage;
-            if (this.generation) this.generation.lastRaw = event.response.raw;
-            const doneText = event.response.text ?? "";
-            if (
-              doneText.length > 0 &&
-              (this.generation?.rawText ?? this.generation?.accumulatedText ?? "") === ""
-            ) {
-              const gen = this.generation;
-              if (gen) {
-                if (anchorSentence) {
-                  gen.rawText = doneText;
-                } else {
-                  gen.accumulatedText = doneText;
-                }
-                const append = node.patches[0];
-                if (append.op === "append" && append.spans[0]) {
-                  append.spans[0].text = gen.accumulatedText;
-                }
-                this.rebuildBaselineAndRender();
-                this.scrollTailIfFollowing();
-              }
-            }
-          } else if (event.type === "error") {
-            const streamErr: any = new Error(event.error.message);
-            streamErr.code = event.error.code;
-            throw streamErr;
-          }
-        }
-        // 스트림 종료 — 보류/미판정 상태를 확정하고 앵커 반복을 최종 제거.
-        this.finalizeAnchorStrip(anchorSentence, node, parentText);
-        if ((this.generation?.accumulatedText ?? "").length === 0 && !abort.signal.aborted) {
-          emptyResponse = true;
-          console.warn("[GGAI Stella] empty chat completion response", {
-            roles: safeMessages.map((m) => m.role).join(","),
-            lastRole: safeMessages[safeMessages.length - 1]?.role,
-            lastContentTail: safeMessages[safeMessages.length - 1]?.content?.slice(-500),
-            tokensUsed: ctx.tokensUsed,
-            droppedLogTurns: ctx.droppedLogTurns,
-            trace: ctx.trace,
-            raw: this.generation?.lastRaw,
-          });
-          new Notice("Core returned empty text. See console for the raw response.");
-        }
-      }
-    } catch (err: any) {
-      if (err?.code === "cancelled" || abort.signal.aborted) {
-        aborted = true;
-        new Notice(
-          hasVisibleText(this.generation?.accumulatedText ?? "")
-            ? "Generation stopped. Partial text was kept."
-            : "Generation stopped before any text was produced."
-        );
-      } else {
-        const msg = err?.message ?? String(err);
-        new Notice("Generation failed: " + msg);
-        // 빈 노드(눈에 보이는 텍스트 없음)는 지운다 — 트리에 흔적을 남기지 않는다.
-        if (!hasVisibleText(this.generation?.accumulatedText ?? "")) {
-          delete this.session.nodes[nodeId];
-          this.session.meta.activeLeafId = parentId;
-        }
-      }
-    } finally {
-      if (this.session !== session || !this.sessionFile) return;
-      // 예약돼 있던 프레임 갱신은 여기서 버린다 — 아래 전체 렌더가 최종본을 그린다.
-      this.cancelStreamPaint();
-      // 중단/오류로 스트림이 끊긴 경우에도 앵커 반복 제거를 확정 (재호출 안전).
-      this.finalizeAnchorStrip(
-        payload.kind === "chat" ? payload.anchor : undefined,
-        node,
-        parentText
-      );
-      if (node.gen) {
-        node.gen.tokensIn = usage.inputTokens;
-        node.gen.tokensOut = usage.outputTokens;
-      }
-      let generatedText = this.generation?.accumulatedText ?? "";
-      // 미완성 문장 자르기 — 끊긴 마지막 문장/닫히지 않은 대사를 저장 전에 걷어낸다.
-      // (정규식보다 먼저 — 사용자 스크립트는 잘라낸 결과를 본다.)
-      if (settings.trimIncomplete && hasVisibleText(generatedText)) {
-        const trimmed = trimIncompleteTail(generatedText);
-        if (trimmed !== generatedText && hasVisibleText(trimmed)) {
-          generatedText = trimmed;
-          const append = node.patches[0];
-          if (append.op === "append" && append.spans[0]) {
-            append.spans[0].text = trimmed;
-          }
-          if (this.generation) this.generation.accumulatedText = trimmed;
-        }
-      }
-      // 저장 원문(raw) 시점 정규식 — 살아남을 텍스트를 저장 전에 치환한다
-      // (전송본/표시 시점 스크립트는 안 돎). 중단으로 살린 부분 텍스트도 동일.
-      if (hasVisibleText(generatedText) && this.sessionFile) {
-        const regexed = await applyRawRegexToGeneration(
-          this.plugin,
-          this.sessionFile,
-          generatedText
-        );
-        if (regexed !== generatedText) {
-          generatedText = regexed;
-          const append = node.patches[0];
-          if (append.op === "append" && append.spans[0]) {
-            append.spans[0].text = regexed;
-          }
-          if (this.generation) this.generation.accumulatedText = regexed;
-        }
-      }
-      const blankGeneration = !hasVisibleText(generatedText);
-      if (blankGeneration) {
-        // 결과 노드가 비었으면(빈 응답 / 오류 / 텍스트 없는 중단) 노드를 버린다.
-        // 이 경로에서는 아래 else 를 타지 않으므로 소모된 로어북 timing/변수도
-        // 세션에 반영되지 않아 쿨다운·sticky·setvar 가 낭비되지 않는다.
-        delete this.session.nodes[nodeId];
-        if (this.session.meta.activeLeafId === nodeId) {
-          this.session.meta.activeLeafId = parentId;
-        }
-        if (!emptyResponse && !aborted) {
-          new Notice("AI response contained no visible text, so no branch was saved.");
-        }
-      } else {
-        // 결과 노드가 살아남았다(정상 종료 또는 텍스트를 살린 중단) — 이때만
-        // 로어북 timing/변수 소모를 확정한다.
-        this.session.meta.variables = consumedVariables;
-        this.session.meta.timingStates = consumedTimingStates;
-      }
-      this.generation = null;
-      this.setBodyEditable(true);
       this.rebuildBaselineAndRender();
-      // 번역 보기 중이면 생성 결과를 번역 화면에도 반영한다 — 새 문단은 (자동 번역
-      // 전이면) 원문으로 보이고, 이어서 자동 번역이 돌면 번역으로 갱신된다. 모드 전환
-      // 없이 블록만 한 번 재구성하므로 재생성 후 "번역할 자리가 비는" 구멍이 없다.
-      if (this.translationViewActive || this.outputMode === "split-h") {
+      // 재생성은 이전 활성 경로의 노드가 트리에서 빠진다 — 번역 보기에서도 그 문단이
+      // 즉시 사라지도록 블록을 한 번만 재구성한다. 번역 보기 모드는 그대로 유지한다
+      // (원문 보기로 뒤집지 않는다 — 그 플립이 "모드가 풀리는" 삐걱거림의 원인이었다).
+      // 스트리밍 중엔 재구성하지 않으므로 전체 재렌더 부담도 없다.
+      if (kind === "ai-regen" && (this.translationViewActive || this.outputMode === "split-h")) {
         this.renderTranslationBlocks();
       }
-      this.setCaretOffset(this.displayText.length);
-      // 따라가던 중이면 생성 결과 끝을 보여주고, 그 위치를 읽던 위치로 기록.
-      this.scrollTailIfFollowing();
-      this.followTail = false;
-      window.requestAnimationFrame(() => this.saveAnchor());
-      const saved = await this.persistSession(
-        aborted ? "Partial generation save failed" : "AI generation save failed",
-        true
-      );
-      if (saved && !aborted && !emptyResponse && !blankGeneration) {
-        await this.maybeGenerateSessionTitle({
-          generatedText,
-          parentText,
-          profile,
-          scenarioName,
-          params: settings.params,
-        });
-        // 확장 생성-완료 훅 — 번역/삽화/요약 확장이 각자 자동 실행을 판정한다
-        // (서로 독립, 레지스트리가 병렬 실행). 결과는 store 이벤트로 이 뷰에 반영.
-        await this.plugin.extensions.runGenerationComplete({
-          sessionFile: this.sessionFile,
-          nodeId,
-          generatedText,
-          parentText,
-          profile,
-        });
-      }
+
+      // 3) 생성 상태 준비 — abort controller + generation 필드 + 편집 잠금.
+      const abort = new AbortController();
+      this.generation = { nodeId, abort, accumulatedText: "" };
+      // 준비부터 저장·후처리 완료까지 대상 세션을 유지한다.
+      this.setBodyEditable(false);
       this.updateToolbar();
+      // 이어쓰기/재생성 — 생성이 붙는 지점(본문 끝)으로 이동해 스트리밍을 따라간다.
+      // 사용자가 위로 스크롤하면 해제되고, 바닥으로 돌아오면 다시 따라간다.
+      this.followTail = true;
+      this.scrollTailIfFollowing();
+
+      let usage = { inputTokens: 0, outputTokens: 0 };
+      let aborted = false;
+      let emptyResponse = false;
+
+      try {
+        if (payload.kind === "text") {
+          // text-completion payload 면 Core 의 generate() 를 그대로 호출.
+          // chat 프로필이 아닌 NAI text-completion 전용 prompt 문자열.
+          // 텍스트 모델은 NAI 형식 기본 ON(명시적으로 끈 경우만 평문) — 역할 토큰으로 감싼다.
+          const promptStr = payload.prompt;
+          const r = await this.ai.generate({
+            profileId: profile.id,
+            prompt: promptStr,
+            paramsOverride,
+            signal: abort.signal,
+            label: "이어쓰기",
+          });
+          const gen = this.generation;
+          if (gen?.nodeId === nodeId && this.session === session) {
+            gen.accumulatedText = r.text ?? "";
+            applyGeneratedText(gen.accumulatedText);
+            this.rebuildBaselineAndRender();
+            this.scrollTailIfFollowing();
+          }
+          usage = r.usage;
+          if (!r.text || r.text.length === 0) {
+            emptyResponse = true;
+            console.warn("[GGAI Stella] empty text completion response", {
+              promptLen: promptStr.length,
+              promptTail: promptStr.slice(-500),
+              tokensUsed: ctx.tokensUsed,
+              droppedLogTurns: ctx.droppedLogTurns,
+              trace: ctx.trace,
+              raw: r.raw,
+            });
+            new Notice(
+              "AI response is empty. Check profile / prompt / token settings."
+            );
+          }
+        } else {
+          // chat payload 는 이미 role 조합이 정리된 안전한 상태(빈 메시지 제거 + 연속 같은 role 병합,
+          // normalizeMessagesForChat) — OpenAI 형식만 지원하는 게 아닌 모델(GLM/Z.AI, DeepSeek 등)도 받는다.
+          const safeMessages = payload.messages;
+          // 이어쓰기 이음새 보정 — 응답 앞의 앵커(마지막 문장) 반복을 제거하고 표시.
+          const anchorSentence = payload.anchor;
+          const chatReq = {
+            profileId: profile.id,
+            messages: safeMessages,
+            paramsOverride,
+            signal: abort.signal,
+            label: "이어쓰기",
+          };
+          for await (const event of this.ai.chatStream(chatReq)) {
+            if (this.session !== session || this.generation?.nodeId !== nodeId) break;
+            if (event.type === "text-delta") {
+              const gen = this.generation;
+              if (!gen) break;
+              if (anchorSentence) {
+                gen.rawText = (gen.rawText ?? "") + event.delta;
+                const skip = anchorSkipStreaming(
+                  gen.rawText,
+                  anchorSentence,
+                  parentText
+                );
+                // 판정 전(null)에는 표시를 보류 — 앵커 반복이 화면에 비치지 않는다.
+                gen.accumulatedText =
+                  skip === null ? "" : gen.rawText.slice(skip);
+              } else {
+                gen.accumulatedText += event.delta;
+              }
+              applyGeneratedText(gen.accumulatedText);
+              // 전체 재구성 대신 새로 도착한 생성 텍스트만 덧붙인다(긴 세션 프리즈 방지).
+              // 실제 그리기는 다음 프레임에 한 번 — 조각마다 그리지 않는다.
+              this.scheduleStreamPaint(gen.accumulatedText);
+            } else if (event.type === "done") {
+              usage = event.response.usage;
+              if (this.generation) this.generation.lastRaw = event.response.raw;
+              const doneText = event.response.text ?? "";
+              if (
+                doneText.length > 0 &&
+                (this.generation?.rawText ?? this.generation?.accumulatedText ?? "") === ""
+              ) {
+                const gen = this.generation;
+                if (gen) {
+                  if (anchorSentence) {
+                    gen.rawText = doneText;
+                  } else {
+                    gen.accumulatedText = doneText;
+                  }
+                  applyGeneratedText(gen.accumulatedText);
+                  this.rebuildBaselineAndRender();
+                  this.scrollTailIfFollowing();
+                }
+              }
+            } else if (event.type === "error") {
+              const streamErr: any = new Error(event.error.message);
+              streamErr.code = event.error.code;
+              throw streamErr;
+            }
+          }
+          // 스트림 종료 — 보류/미판정 상태를 확정하고 앵커 반복을 최종 제거.
+          this.finalizeAnchorStrip(session, nodeId, anchorSentence);
+          if ((this.generation?.accumulatedText ?? "").length === 0 && !abort.signal.aborted) {
+            emptyResponse = true;
+            console.warn("[GGAI Stella] empty chat completion response", {
+              roles: safeMessages.map((m) => m.role).join(","),
+              lastRole: safeMessages[safeMessages.length - 1]?.role,
+              lastContentTail: safeMessages[safeMessages.length - 1]?.content?.slice(-500),
+              tokensUsed: ctx.tokensUsed,
+              droppedLogTurns: ctx.droppedLogTurns,
+              trace: ctx.trace,
+              raw: this.generation?.lastRaw,
+            });
+            new Notice("Core returned empty text. See console for the raw response.");
+          }
+        }
+      } catch (err: any) {
+        if (err?.code === "cancelled" || abort.signal.aborted) {
+          aborted = true;
+          new Notice(
+            hasVisibleText(this.generation?.accumulatedText ?? "")
+              ? "Generation stopped. Partial text was kept."
+              : "Generation stopped before any text was produced."
+          );
+        } else {
+          const msg = err?.message ?? String(err);
+          new Notice("Generation failed: " + msg);
+          // 빈 결과 정리는 아래 공통 확정 명령이 맡는다.
+        }
+      } finally {
+        if (this.session !== session || !this.sessionFile) return;
+        // 예약돼 있던 프레임 갱신은 여기서 버린다 — 아래 전체 렌더가 최종본을 그린다.
+        this.cancelStreamPaint();
+        // 중단/오류로 스트림이 끊긴 경우에도 앵커 반복 제거를 확정 (재호출 안전).
+        this.finalizeAnchorStrip(
+          session, nodeId, payload.kind === "chat" ? payload.anchor : undefined
+        );
+        let generatedText = this.generation?.accumulatedText ?? "";
+        // 미완성 문장 자르기 — 끊긴 마지막 문장/닫히지 않은 대사를 저장 전에 걷어낸다.
+        // (정규식보다 먼저 — 사용자 스크립트는 잘라낸 결과를 본다.)
+        if (settings.trimIncomplete && hasVisibleText(generatedText)) {
+          const trimmed = trimIncompleteTail(generatedText);
+          if (trimmed !== generatedText && hasVisibleText(trimmed)) {
+            generatedText = trimmed;
+            applyGeneratedText(trimmed);
+            if (this.generation) this.generation.accumulatedText = trimmed;
+          }
+        }
+        // 저장 원문(raw) 시점 정규식 — 살아남을 텍스트를 저장 전에 치환한다
+        // (전송본/표시 시점 스크립트는 안 돎). 중단으로 살린 부분 텍스트도 동일.
+        if (hasVisibleText(generatedText) && this.sessionFile) {
+          const regexed = await applyRawRegexToGeneration(
+            this.plugin,
+            this.sessionFile,
+            generatedText
+          );
+          if (this.session !== session || !this.sessionFile) return;
+          if (regexed !== generatedText) {
+            generatedText = regexed;
+            applyGeneratedText(regexed);
+            if (this.generation) this.generation.accumulatedText = regexed;
+          }
+        }
+        const blankGeneration = !hasVisibleText(generatedText);
+        const finished = this.store.finishSessionGeneration(session, nodeId, {
+          keep: !blankGeneration, tokensIn: usage.inputTokens, tokensOut: usage.outputTokens,
+          variables: consumedVariables, timingStates: consumedTimingStates,
+        });
+        if (!finished.ok) throw new Error("생성 대상이 변경되어 결과 확정을 중단했습니다.");
+        if (blankGeneration && !emptyResponse && !aborted) {
+          new Notice("AI 응답에 표시할 내용이 없어 새 분기를 저장하지 않았습니다.");
+        }
+        this.generation = null;
+        this.setBodyEditable(true);
+        this.rebuildBaselineAndRender();
+        // 번역 보기 중이면 생성 결과를 번역 화면에도 반영한다 — 새 문단은 (자동 번역
+        // 전이면) 원문으로 보이고, 이어서 자동 번역이 돌면 번역으로 갱신된다. 모드 전환
+        // 없이 블록만 한 번 재구성하므로 재생성 후 "번역할 자리가 비는" 구멍이 없다.
+        if (this.translationViewActive || this.outputMode === "split-h") {
+          this.renderTranslationBlocks();
+        }
+        this.setCaretOffset(this.displayText.length);
+        // 따라가던 중이면 생성 결과 끝을 보여주고, 그 위치를 읽던 위치로 기록.
+        this.scrollTailIfFollowing();
+        this.followTail = false;
+        window.requestAnimationFrame(() => this.saveAnchor());
+        const saved = await this.persistSession(
+          aborted ? "Partial generation save failed" : "AI generation save failed",
+          true
+        );
+        if (saved && !aborted && !emptyResponse && !blankGeneration) {
+          await this.maybeGenerateSessionTitle({
+            generatedText,
+            parentText,
+            profile,
+            scenarioName,
+            params: settings.params,
+          });
+          // 확장 생성-완료 훅 — 번역/삽화/요약 확장이 각자 자동 실행을 판정한다
+          // (서로 독립, 레지스트리가 병렬 실행). 결과는 store 이벤트로 이 뷰에 반영.
+          await this.plugin.extensions.runGenerationComplete({
+            sessionFile: this.sessionFile,
+            nodeId,
+            generatedText,
+            parentText,
+            profile,
+          });
+        }
+        this.updateToolbar();
+      }
+    } finally {
+      this.store.releaseSessionGeneration(session, nodeId);
+      if (this.generation?.nodeId === nodeId) {
+        this.cancelStreamPaint();
+        this.generation = null;
+        this.setBodyEditable(true);
+        this.updateToolbar();
+      }
     }
   }
 
@@ -3488,37 +3473,15 @@ export class SessionView extends ItemView {
    * 오류 어느 경로에서든 호출되며, 앵커 미사용이면 아무것도 하지 않는다.
    */
   private finalizeAnchorStrip(
-    anchor: string | undefined,
-    node: SessionNode,
-    parentText: string
+    session: StellaSession,
+    nodeId: string,
+    anchor: string | undefined
   ): void {
     const gen = this.generation;
-    if (!gen || !anchor || gen.rawText === undefined) return;
-    const skip = anchorSkipFinal(gen.rawText, anchor, parentText);
-    // 이음새 공백 정리 — 앵커가 문장/대사 중간이면(anchorEndsParagraph=false) 이
-    // 자리의 줄바꿈은 이어쓰기를 끊으므로 걷어낸다. 완결 문장/대사로 끝난 앵커면
-    // 새 문단이 올 수 있는 자리이므로 모델이 넣은 줄바꿈을 그대로 보존한다.
-    // 반복 여부(skip)와 무관 — 반복 없이 이어쓴 응답의 선행 줄바꿈도 같은 기준.
-    const collapseSeam = !anchorEndsParagraph(anchor);
-    let kept = gen.rawText.slice(skip);
-    // 걷어내는 것은 줄바꿈이지 띄어쓰기가 아니다 — 한국어/영어처럼 띄어쓰기를 쓰는
-    // 글에서 이음새 공백까지 지우면 앞뒤 단어가 들러붙는다("천천히문을").
-    if (collapseSeam)
-      kept = seamSeparator(parentText, kept) + kept.replace(/^\s+/, "");
-    gen.accumulatedText = kept;
-    const append = node.patches[0];
-    if (append.op === "append" && append.spans[0]) {
-      append.spans[0].text = gen.accumulatedText;
-    }
-    // 중간 이음새면 본문 꼬리 공백도 delete patch 로 걷어내 바로 잇게 한다.
-    // (finally 에서 재호출되므로 멱등: patch 추가/제거를 매번 다시 판정.)
-    const ws = trailingWhitespaceRange(parentText);
-    const wantDelete = collapseSeam && ws !== null;
-    if (wantDelete && node.patches.length === 1) {
-      node.patches.push({ op: "delete", from: ws!.from, to: ws!.to });
-    } else if (!wantDelete && node.patches.length > 1) {
-      node.patches.length = 1;
-    }
+    if (!gen || gen.nodeId !== nodeId || !anchor || gen.rawText === undefined) return;
+    const result = this.store.finalizeSessionContinuation(session, nodeId, anchor, gen.rawText);
+    if (!result.ok) throw new Error("생성 대상이 변경되어 이음새 보정을 중단했습니다.");
+    gen.accumulatedText = result.text;
   }
 
   /** 세션 제목 자동 생성 — 조건을 만족하면 AI 로 제목을 지어 세션 파일명까지 바꾼다. */

@@ -220,6 +220,12 @@ export class StellaStore extends Events {
     return result;
   }
 
+  finalizeSessionContinuation(session: StellaSession, nodeId: string, anchor: string, rawText: string) {
+    const result = this.sessionGenerations.finalizeContinuation(session, nodeId, anchor, rawText);
+    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    return result;
+  }
+
   releaseSessionGeneration(session: StellaSession, nodeId: string): void {
     this.sessionGenerations.release(session, nodeId);
   }

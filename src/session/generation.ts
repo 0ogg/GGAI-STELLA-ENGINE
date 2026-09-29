@@ -1,10 +1,13 @@
 import type { SessionNode, SessionMeta, StellaSession } from "../types/session";
 import { buildSpans, pathToLeaf, spansToText } from "../util/session-text";
+import { anchorEndsParagraph, anchorSkipFinal, seamSeparator, trailingWhitespaceRange } from "../util/continuation-anchor";
 
 export interface BeginSessionGeneration {
   expectedLeafId: string;
   expectedParentText: string;
   node: SessionNode;
+  /** Novel legacy policy returns to the parent; chat keeps the selected variant. */
+  emptyResultTarget?: "parent";
 }
 export interface FinishSessionGeneration {
   keep: boolean;
@@ -19,7 +22,10 @@ export type GenerationMutationResult =
 
 /** Owns a live result node; request construction and presentation do not belong here. */
 export class SessionGenerations {
-  private active = new WeakMap<StellaSession, { node: SessionNode; previousLeafId: string }>();
+  private active = new WeakMap<StellaSession, {
+    node: SessionNode; previousLeafId: string; parentText: string; appendIndex: number;
+    parentId: string; patches: SessionNode["patches"];
+  }>();
 
   isActive(session: StellaSession): boolean { return this.active.has(session); }
 
@@ -62,7 +68,11 @@ export class SessionGenerations {
     }
     const node = JSON.parse(JSON.stringify(source)) as SessionNode;
     Object.defineProperty(session.nodes, node.id, { value: node, enumerable: true, writable: true, configurable: true });
-    this.active.set(session, { node, previousLeafId: input.expectedLeafId });
+    this.active.set(session, {
+      node, previousLeafId: input.emptyResultTarget === "parent" ? source.parent! : input.expectedLeafId,
+      parentText: input.expectedParentText, appendIndex: node.patches.length - 1,
+      parentId: node.parent!, patches: [...node.patches],
+    });
     session.meta.activeLeafId = node.id;
     return { ok: true };
   }
@@ -70,10 +80,28 @@ export class SessionGenerations {
   update(session: StellaSession, nodeId: string, text: string): GenerationMutationResult {
     const state = this.owned(session, nodeId);
     if (!state) return { ok: false, reason: "lost-ownership" };
-    const tail = state.node.patches[state.node.patches.length - 1];
+    const tail = state.node.patches[state.appendIndex];
     if (!tail || tail.op !== "append" || tail.spans.length !== 1) return { ok: false, reason: "lost-ownership" };
     tail.spans[0].text = text;
     return { ok: true };
+  }
+
+  /** Preserve the legacy append-then-delete seam layout, including repeated finalization. */
+  finalizeContinuation(session: StellaSession, nodeId: string, anchor: string, rawText: string):
+    { ok: true; text: string } | { ok: false; reason: "lost-ownership" } {
+    const state = this.owned(session, nodeId);
+    if (!state || state.appendIndex !== 0) return { ok: false, reason: "lost-ownership" };
+    const append = state.node.patches[0];
+    if (append.op !== "append" || append.spans.length !== 1) return { ok: false, reason: "lost-ownership" };
+    const collapse = !anchorEndsParagraph(anchor);
+    let text = rawText.slice(anchorSkipFinal(rawText, anchor, state.parentText));
+    if (collapse) text = seamSeparator(state.parentText, text) + text.replace(/^\s+/, "");
+    const ws = trailingWhitespaceRange(state.parentText);
+    append.spans[0].text = text;
+    state.node.patches.splice(1, state.node.patches.length - 1,
+      ...(collapse && ws ? [{ op: "delete" as const, from: ws.from, to: ws.to }] : []));
+    state.patches = [...state.node.patches];
+    return { ok: true, text };
   }
 
   finish(session: StellaSession, nodeId: string, input: FinishSessionGeneration): GenerationMutationResult {
@@ -94,7 +122,8 @@ export class SessionGenerations {
     } else {
       const fallback = session.nodes[state.previousLeafId] ? state.previousLeafId : state.node.parent!;
       const path = pathToLeaf(session, fallback);
-      if (!path.length || path[0].id !== session.meta.rootId) {
+      if (!path.length || path[0].id !== session.meta.rootId ||
+          path[path.length - 1].id !== fallback || path.some(node => session.nodes[node.id] !== node)) {
         this.release(session, nodeId);
         return { ok: false, reason: "lost-ownership" };
       }
@@ -113,6 +142,8 @@ export class SessionGenerations {
   private owned(session: StellaSession, nodeId: string) {
     const state = this.active.get(session);
     return state?.node.id === nodeId && session.nodes[nodeId] === state.node &&
-      session.meta.activeLeafId === nodeId ? state : undefined;
+      session.meta.activeLeafId === nodeId && state.node.parent === state.parentId &&
+      state.node.patches.length === state.patches.length &&
+      state.patches.every((patch, i) => state.node.patches[i] === patch) ? state : undefined;
   }
 }

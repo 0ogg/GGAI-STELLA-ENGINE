@@ -158,6 +158,20 @@ for (const [filename, methods] of [
   assert.match(body, /saved && !blank && !aborted/, "Completion hooks require persisted nonblank, nonaborted output");
 }
 
+{
+  const source = readFileSync(path.join(root, "src", "views", "session-view.ts"), "utf8");
+  const start = source.indexOf("  private async runGeneration(");
+  const end = source.indexOf("  private async maybeGenerateSessionTitle(", start);
+  assert.ok(start >= 0 && end > start);
+  const body = source.slice(start, end);
+  for (const method of ["beginSessionGeneration", "updateSessionGeneration", "finishSessionGeneration", "releaseSessionGeneration", "finalizeSessionContinuation"]) {
+    assert.ok(body.includes("this.store." + method + "("), "Novel generation must use store lifecycle: " + method);
+  }
+  assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|delete\s+this\.session\.nodes|this\.session\.meta\.(?:activeLeafId|variables|timingStates)\s*=/);
+  assert.doesNotMatch(body, /append\.spans\[0\]\.text\s*=|node\.patches\.(?:push|splice)|node\.gen\.tokens(?:In|Out)\s*=/);
+  assert.match(body, /saved && !aborted && !emptyResponse && !blankGeneration/);
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {
