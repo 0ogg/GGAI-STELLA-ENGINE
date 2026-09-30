@@ -51,6 +51,7 @@ import { presetToGenerationOverride } from "../types/preset";
 import { applyRawRegexToGeneration } from "../util/session-regex";
 import { postprocessGeneration } from "../session/generation-postprocess";
 import { streamSessionGeneration } from "../session/generation-transport";
+import type { SessionWorkLease } from "../session/work-coordinator";
 import {
   buildChatMessages,
   CHAT_MESSAGE_SEPARATOR,
@@ -3548,15 +3549,18 @@ export class ChatSessionView extends ItemView {
   private async handleSend(): Promise<void> {
     if (this.generation) { this.generation.abort.abort(); return; }
     if (this.sending || this.preparing || this.attachmentProcessing || !this.sessionFile || (this.plugin.isSessionChanging?.(this.sessionFile) || isSessionGenerating(this.app.workspace, this.sessionFile, this))) return;
+    if (!this.session) return;
+    const work = this.store.acquireSessionWork(this.session);
+    if (!work) return;
     this.sending = true;
-    this.updateSendButton();
-    try { await this.sendMessage(); }
+    try { this.updateSendButton(); await this.sendMessage(work); }
     catch (err) { new Notice("전송 실패: " + (err instanceof Error ? err.message : String(err))); }
-    finally { this.sending = false; this.updateSendButton(); }
+    finally { work.release(); this.sending = false; this.updateSendButton(); }
   }
 
-  private async sendMessage(): Promise<void> {
-    if (!this.session || !this.sessionFile) return;
+  private async sendMessage(work: SessionWorkLease): Promise<void> {
+    if (!this.session || !this.sessionFile || !this.store.ownsSessionWork(this.session, work)) return;
+    const session = this.session;
     if (this.generation) {
       this.generation.abort.abort();
       return;
@@ -3567,6 +3571,7 @@ export class ChatSessionView extends ItemView {
     // 직전 실패가 전송을 계속 막는 "락"은 없다. 방금 이 시도가 실패했을 때만 멈춘다
     // (알림은 반영 실행부가 1회 띄웠다 — 중복 토스트 금지, 수정·입력은 그대로 남는다).
     await this.flushPendingEdits();
+    if (this.session !== session) return;
     if (this.bidirectional() && this.collectBidiOps().length > 0) return;
     if (!this.session || !this.sessionFile) return;
 
@@ -3586,7 +3591,7 @@ export class ChatSessionView extends ItemView {
       } finally {
         this.bidiSending = false;
       }
-      if (!this.session || !this.sessionFile) return; // 변환 중 세션이 바뀌었을 수 있다
+      if (this.session !== session || !this.sessionFile) return; // 변환 중 세션이 바뀌었을 수 있다
       if (!conv.ok) {
         // 취소도 알린다 — 우리가 취소 신호를 준 적 없는 경로라 사실상 Core 의
         // 요청 시간 초과다. 조용히 넘기면 "전송이 안 됐는데 이유가 없는" 상태가 된다.
@@ -3604,6 +3609,7 @@ export class ChatSessionView extends ItemView {
     if (hasImages && !messageText) messageText = "사진을 첨부했습니다.";
     if (messageText) {
       const attachments = hasImages ? await this.savePendingImages() : [];
+      if (this.session !== session) return;
       const flatLen = spansToText(buildSpans(this.session)).length;
       const node: SessionNode = {
         id: uuidv4(),
@@ -3653,7 +3659,7 @@ export class ChatSessionView extends ItemView {
     await this.runGeneration(this.session.meta.activeLeafId, "ai-continue", {
       speakerId: this.chooseSpeakerForNext(),
       chain: true,
-    });
+    }, work);
   }
 
   private async runGeneration(
@@ -3669,19 +3675,22 @@ export class ChatSessionView extends ItemView {
       speakerId?: string;
       /** 그룹 챗 자동 연쇄의 한 스텝 — 성공 시 다음 발화자를 예약한다. */
       chain?: boolean;
-    }
+    },
+    inheritedWork?: SessionWorkLease
   ): Promise<void> {
-    if (!this.sessionFile || this.preparing || this.generation || (this.plugin.isSessionChanging?.(this.sessionFile) || isSessionGenerating(this.app.workspace, this.sessionFile, this))) return;
+    if (!this.session || !this.sessionFile || this.preparing || this.generation || (this.plugin.isSessionChanging?.(this.sessionFile) || isSessionGenerating(this.app.workspace, this.sessionFile, this))) return;
+    const work = inheritedWork ?? this.store.acquireSessionWork(this.session);
+    if (!work || !this.store.ownsSessionWork(this.session, work)) return;
     this.preparing = true;
-    try { await this.runGenerationInner(parentId, kind, opts); }
+    try { await this.runGenerationInner(parentId, kind, opts, work); }
     catch (err) { new Notice("생성 실패: " + (err instanceof Error ? err.message : String(err))); }
-    finally { this.preparing = false; this.updateSendButton(); }
+    finally { if (!inheritedWork) work.release(); this.preparing = false; this.updateSendButton(); }
   }
 
   private async runGenerationInner(
     parentId: string,
     kind: "ai-continue" | "ai-regen",
-    opts?: {
+    opts: {
       /**
        * 수정 보존 갈아끼우기 — 부모 본문의 이 오프셋부터 끝(=마지막 AI 메시지
        * 구간)을 지우고 새 메시지를 붙인다. 컨텍스트에서도 그 메시지를 제외.
@@ -3691,9 +3700,11 @@ export class ChatSessionView extends ItemView {
       speakerId?: string;
       /** 그룹 챗 자동 연쇄의 한 스텝 — 성공 시 다음 발화자를 예약한다. */
       chain?: boolean;
-    }
+    } | undefined,
+    work: SessionWorkLease
   ): Promise<void> {
     if (!this.session || !this.sessionFile || this.generation) return;
+    if (!this.store.ownsSessionWork(this.session, work)) return;
     const session = this.session;
     this.exitParaSelectMode();
     if (!this.ai.isAvailable()) {
@@ -3764,7 +3775,7 @@ export class ChatSessionView extends ItemView {
     }
     const started = this.store.beginSessionGeneration(session, {
       expectedLeafId: expectedGenerationLeaf, expectedParentText: expectedGenerationParentText, node,
-    });
+    }, work);
     if (!started.ok) {
       new Notice("세션이 변경되었거나 생성 중이어서 새 생성을 시작하지 않았습니다.");
       return;

@@ -28,6 +28,7 @@ import { cardDepthPromptText } from "../util/context-builder";
 import { applyRawRegexToGeneration } from "../util/session-regex";
 import { postprocessGeneration } from "../session/generation-postprocess";
 import { streamSessionGeneration } from "../session/generation-transport";
+import type { SessionWorkLease } from "../session/work-coordinator";
 import {
   isDefaultDatedSessionName,
   requestSessionTitle,
@@ -3077,15 +3078,20 @@ export class SessionView extends ItemView {
   /** 이어쓰기 — activeLeaf 의 child 로 AI 노드를 만들고 chatStream 으로 생성 시작. */
   private async handleContinue(): Promise<void> {
     if (!this.session || !this.sessionFile || this.generation || this.preparing || (this.plugin.isSessionChanging?.(this.sessionFile) || isSessionGenerating(this.app.workspace, this.sessionFile, this))) return;
+    const session = this.session;
+    const work = this.store.acquireSessionWork(session);
+    if (!work) return;
     this.preparing = true;
-    this.updateToolbar();
     try {
+      this.updateToolbar();
       await this.flushPendingEdits({ convert: false });
+      if (this.session !== session) return;
       // 양방향 — 대기 초고/수정을 먼저 원장에 반영하고 출발한다. 이어쓰기 버튼이 곧
       // "필요한 걸 전부 하고 생성"이라, 직전 실패가 있어도 누를 때마다 다시 시도한다.
       // 지금 이 시도가 실패했을 때만 멈춘다 — 알림은 반영 실행부가 이미 띄웠고
       // (중복 토스트 금지) 초고는 대기 상태로 남는다.
       if (this.bidirectionalWriting() && !(await this.runProConvert())) return;
+      if (this.session !== session) return;
       // 타이핑을 멈출 때마다 잘게 쌓인 유저 작성 노드를 생성 직전 하나로 합친다
       // (본문은 동일, 분기 트리만 정리). 합쳤으면 저장.
       if (mergeTrailingUserWrites(this.session)) {
@@ -3094,10 +3100,11 @@ export class SessionView extends ItemView {
       }
       // 사용자가 이번 턴에 쓴 내용을 확장 훅으로 (폰 키워드/방송 자동 감지).
       this.flushPendingUserText();
-      await this.runGeneration(this.session.meta.activeLeafId, "ai-continue");
+      await this.runGeneration(this.session.meta.activeLeafId, "ai-continue", work);
     } catch (err) {
       reportSessionFailure("이어쓰기", err);
     } finally {
+      work.release();
       this.preparing = false;
       this.updateToolbar();
     }
@@ -3109,20 +3116,25 @@ export class SessionView extends ItemView {
    */
   private async handleRegen(): Promise<void> {
     if (!this.session || !this.sessionFile || this.generation || this.preparing || (this.plugin.isSessionChanging?.(this.sessionFile) || isSessionGenerating(this.app.workspace, this.sessionFile, this))) return;
+    const session = this.session;
+    const work = this.store.acquireSessionWork(session);
+    if (!work) return;
     this.preparing = true;
-    this.updateToolbar();
     try {
+      this.updateToolbar();
       await this.flushPendingEdits({ convert: false });
+      if (this.session !== session) return;
 
       const cur = this.session.nodes[this.session.meta.activeLeafId];
       if (!cur || !isAINode(cur) || cur.parent == null) {
         new Notice("Regenerate is available only on AI generation nodes.");
         return;
       }
-      await this.runGeneration(cur.parent, "ai-regen");
+      await this.runGeneration(cur.parent, "ai-regen", work);
     } catch (err) {
       reportSessionFailure("재생성", err);
     } finally {
+      work.release();
       this.preparing = false;
       this.updateToolbar();
     }
@@ -3139,9 +3151,11 @@ export class SessionView extends ItemView {
    */
   private async runGeneration(
     parentId: string,
-    kind: "ai-continue" | "ai-regen"
+    kind: "ai-continue" | "ai-regen",
+    work: SessionWorkLease
   ): Promise<void> {
     if (!this.session || !this.sessionFile) return;
+    if (!this.store.ownsSessionWork(this.session, work)) return;
     const session = this.session;
     this.exitParaSelectMode();
 
@@ -3216,7 +3230,7 @@ export class SessionView extends ItemView {
     const started = this.store.beginSessionGeneration(session, {
       expectedLeafId: expectedGenerationLeaf, expectedParentText: parentText, node,
       emptyResultTarget: "parent",
-    });
+    }, work);
     if (!started.ok) {
       new Notice("세션이 변경되었거나 생성 중이어서 새 생성을 시작하지 않았습니다.");
       return;

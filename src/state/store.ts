@@ -41,6 +41,7 @@ import { BASE_FOLDER } from "../constants";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
 import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGeneration } from "../session/generation";
+import { SessionWorkCoordinator, type SessionWorkLease } from "../session/work-coordinator";
 import {
   importFile as importVaultFile,
   type ImportResult,
@@ -198,8 +199,19 @@ export interface SessionChangeDetail {
 export class StellaStore extends Events {
   private readonly sessionNavigation = new SessionNavigation();
   private readonly sessionGenerations = new SessionGenerations();
+  private readonly sessionWork = new SessionWorkCoordinator();
 
-  beginSessionGeneration(session: StellaSession, input: BeginSessionGeneration) {
+  acquireSessionWork(session: StellaSession): SessionWorkLease | null {
+    if (this.sessionGenerations.isActive(session)) return null;
+    return this.sessionWork.acquire(session);
+  }
+
+  ownsSessionWork(session: StellaSession, lease: SessionWorkLease): boolean {
+    return this.sessionWork.owns(session, lease);
+  }
+
+  beginSessionGeneration(session: StellaSession, input: BeginSessionGeneration, lease?: SessionWorkLease) {
+    if (!this.sessionWork.permits(session, lease)) return { ok: false, reason: "busy" } as const;
     const result = this.sessionGenerations.begin(session, input);
     if (result.ok) {
       this.clearSessionHistory(session);

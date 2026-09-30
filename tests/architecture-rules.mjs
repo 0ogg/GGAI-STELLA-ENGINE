@@ -189,6 +189,22 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   assert.doesNotMatch(body, /this\.ai\.(generate|chatStream)\(/, "Native session generation must use shared transport");
 }
 
+for (const [filename, methods] of [
+  ["session-view.ts", ["handleContinue", "handleRegen"]],
+  ["chat-session-view.ts", ["handleSend", "runGeneration"]],
+]) {
+  const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
+  for (const method of methods) {
+    const start = source.indexOf("  private async " + method + "(");
+    const end = source.indexOf("\n  }", start);
+    const body = source.slice(start, end);
+    assert.ok(start >= 0 && end > start);
+    const acquire = body.indexOf("this.store.acquireSessionWork(");
+    assert.ok(acquire >= 0 && acquire < body.indexOf("await "), "Acquire before preparation awaits: " + method);
+    assert.match(body, /finally\s*\{[^}]*work\.release\(\)/, "Always release workflow: " + method);
+  }
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {
