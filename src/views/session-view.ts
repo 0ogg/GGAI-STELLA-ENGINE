@@ -26,7 +26,7 @@ import {
 import { planSessionRequest } from "../util/build-session-context";
 import { cardDepthPromptText } from "../util/context-builder";
 import { applyRawRegexToGeneration } from "../util/session-regex";
-import { trimIncompleteTail } from "../util/trim-incomplete";
+import { postprocessGeneration } from "../session/generation-postprocess";
 import {
   isDefaultDatedSessionName,
   requestSessionTitle,
@@ -3383,32 +3383,22 @@ export class SessionView extends ItemView {
         this.finalizeAnchorStrip(
           session, nodeId, payload.kind === "chat" ? payload.anchor : undefined
         );
-        let generatedText = this.generation?.accumulatedText ?? "";
-        // 미완성 문장 자르기 — 끊긴 마지막 문장/닫히지 않은 대사를 저장 전에 걷어낸다.
-        // (정규식보다 먼저 — 사용자 스크립트는 잘라낸 결과를 본다.)
-        if (settings.trimIncomplete && hasVisibleText(generatedText)) {
-          const trimmed = trimIncompleteTail(generatedText);
-          if (trimmed !== generatedText && hasVisibleText(trimmed)) {
-            generatedText = trimmed;
-            applyGeneratedText(trimmed);
-            if (this.generation) this.generation.accumulatedText = trimmed;
-          }
-        }
-        // 저장 원문(raw) 시점 정규식 — 살아남을 텍스트를 저장 전에 치환한다
-        // (전송본/표시 시점 스크립트는 안 돎). 중단으로 살린 부분 텍스트도 동일.
-        if (hasVisibleText(generatedText) && this.sessionFile) {
-          const regexed = await applyRawRegexToGeneration(
-            this.plugin,
-            this.sessionFile,
-            generatedText
-          );
-          if (this.session !== session || !this.sessionFile) return;
-          if (regexed !== generatedText) {
-            generatedText = regexed;
-            applyGeneratedText(regexed);
-            if (this.generation) this.generation.accumulatedText = regexed;
-          }
-        }
+        const isCurrent = (): boolean =>
+          this.session === session && !!this.sessionFile &&
+          this.generation?.nodeId === nodeId && session.meta.activeLeafId === nodeId;
+        const processed = await postprocessGeneration({
+          text: this.generation?.accumulatedText ?? "",
+          trimIncomplete: settings.trimIncomplete === true,
+          hasContent: hasVisibleText,
+          isCurrent,
+          applyRegex: text => applyRawRegexToGeneration(this.plugin, this.sessionFile!, text),
+          commit: text => {
+            applyGeneratedText(text);
+            if (this.generation) this.generation.accumulatedText = text;
+          },
+        });
+        if (!processed.ok || !isCurrent()) return;
+        const generatedText = processed.text;
         const blankGeneration = !hasVisibleText(generatedText);
         const finished = this.store.finishSessionGeneration(session, nodeId, {
           keep: !blankGeneration, tokensIn: usage.inputTokens, tokensOut: usage.outputTokens,

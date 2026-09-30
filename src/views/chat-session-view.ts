@@ -49,7 +49,7 @@ import {
 import { planSessionRequest } from "../util/build-session-context";
 import { presetToGenerationOverride } from "../types/preset";
 import { applyRawRegexToGeneration } from "../util/session-regex";
-import { trimIncompleteTail } from "../util/trim-incomplete";
+import { postprocessGeneration } from "../session/generation-postprocess";
 import {
   buildChatMessages,
   CHAT_MESSAGE_SEPARATOR,
@@ -3848,30 +3848,23 @@ export class ChatSessionView extends ItemView {
             );
           }
         }
-        let generatedText = this.generation?.accumulatedText ?? "";
-        // 미완성 문장 자르기 — 끊긴 마지막 문장/닫히지 않은 대사를 저장 전에 걷어낸다.
-        if (trimIncomplete && generatedText.trim()) {
-          const trimmed = trimIncompleteTail(generatedText);
-          if (trimmed !== generatedText && trimmed.trim()) {
-            generatedText = trimmed;
-            const updated = this.store.updateSessionGeneration(session, nodeId, sep + trimmed);
+        const isCurrent = (): boolean =>
+          this.session === session && !!this.sessionFile &&
+          this.generation?.nodeId === nodeId && session.meta.activeLeafId === nodeId;
+        const processed = await postprocessGeneration({
+          text: this.generation?.accumulatedText ?? "",
+          trimIncomplete: trimIncomplete === true,
+          hasContent: text => text.trim().length > 0,
+          isCurrent,
+          applyRegex: text => applyRawRegexToGeneration(this.plugin, sessionFile, text),
+          commit: text => {
+            const updated = this.store.updateSessionGeneration(session, nodeId, sep + text);
             if (!updated.ok) throw new Error("생성 대상이 변경되어 결과 반영을 중단했습니다.");
-            if (this.generation) this.generation.accumulatedText = trimmed;
-          }
-        }
-        // 저장 원문(raw) 시점 정규식 — 저장 전에 치환 (전송본/표시 시점은 안 돎).
-        if (generatedText.trim()) {
-          const regexed = await applyRawRegexToGeneration(
-            this.plugin,
-            sessionFile,
-            generatedText
-          );
-          if (regexed !== generatedText) {
-            generatedText = regexed;
-            const updated = this.store.updateSessionGeneration(session, nodeId, sep + regexed);
-            if (!updated.ok) throw new Error("생성 대상이 변경되어 결과 반영을 중단했습니다.");
-          }
-        }
+            if (this.generation) this.generation.accumulatedText = text;
+          },
+        });
+        if (!processed.ok || !isCurrent()) return;
+        const generatedText = processed.text;
         const blank = generatedText.trim().length === 0;
         const finished = this.store.finishSessionGeneration(session, nodeId, {
           keep: !blank, tokensIn: usage.inputTokens, tokensOut: usage.outputTokens,

@@ -172,6 +172,13 @@ for (const [filename, methods] of [
   assert.match(body, /saved && !aborted && !emptyResponse && !blankGeneration/);
 }
 
+for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
+  const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
+  assert.match(source, /await postprocessGeneration\(/, "Both views must share output processing");
+  assert.doesNotMatch(source, /trimIncompleteTail\(/, "Do not restore duplicated trim orchestration");
+  assert.match(source, /if \(!processed.ok \|\| !isCurrent\(\)\) return;/, "Recheck target after awaiting output processing");
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {
