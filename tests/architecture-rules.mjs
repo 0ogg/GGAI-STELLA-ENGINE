@@ -175,6 +175,8 @@ for (const [filename, methods] of [
 for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
   assert.match(source, /await postprocessGeneration\(/, "Both views must share output processing");
+  assert.match(source, /accumulateGenerationResponse\(/, "Both views must share response accumulation");
+  assert.doesNotMatch(source, /accumulatedText\s*\+=\s*event\.delta|rawText\s*=.*event\.delta/, "Do not restore view-owned delta accumulation");
   assert.doesNotMatch(source, /trimIncompleteTail\(/, "Do not restore duplicated trim orchestration");
   assert.match(source, /if \(!processed.ok \|\| !isCurrent\(\)\) return;/, "Recheck target after awaiting output processing");
 }

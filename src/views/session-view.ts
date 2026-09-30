@@ -30,13 +30,11 @@ import { postprocessGeneration } from "../session/generation-postprocess";
 import { streamSessionGeneration } from "../session/generation-transport";
 import type { SessionWorkLease } from "../session/work-coordinator";
 import { prepareSessionGeneration } from "../session/generation-preparation";
+import { accumulateGenerationResponse } from "../session/generation-response";
 import {
   isDefaultDatedSessionName,
   requestSessionTitle,
 } from "../util/session-title";
-import {
-  anchorSkipStreaming,
-} from "../util/continuation-anchor";
 import type { PromptPresetParams } from "../types/prompt";
 import type {
   SessionTranslations,
@@ -3279,7 +3277,7 @@ export class SessionView extends ItemView {
             const r = event.response;
             const gen = this.generation;
             if (gen?.nodeId === nodeId && this.session === session) {
-              gen.accumulatedText = r.text ?? "";
+              accumulateGenerationResponse(gen, event);
               applyGeneratedText(gen.accumulatedText);
               this.rebuildBaselineAndRender();
               this.scrollTailIfFollowing();
@@ -3311,42 +3309,20 @@ export class SessionView extends ItemView {
             if (event.type === "text-delta") {
               const gen = this.generation;
               if (!gen) break;
-              if (anchorSentence) {
-                gen.rawText = (gen.rawText ?? "") + event.delta;
-                const skip = anchorSkipStreaming(
-                  gen.rawText,
-                  anchorSentence,
-                  parentText
-                );
-                // 판정 전(null)에는 표시를 보류 — 앵커 반복이 화면에 비치지 않는다.
-                gen.accumulatedText =
-                  skip === null ? "" : gen.rawText.slice(skip);
-              } else {
-                gen.accumulatedText += event.delta;
-              }
+              accumulateGenerationResponse(gen, event, { anchor: anchorSentence, parentText });
               applyGeneratedText(gen.accumulatedText);
               // 전체 재구성 대신 새로 도착한 생성 텍스트만 덧붙인다(긴 세션 프리즈 방지).
               // 실제 그리기는 다음 프레임에 한 번 — 조각마다 그리지 않는다.
               this.scheduleStreamPaint(gen.accumulatedText);
             } else if (event.type === "done") {
-              usage = event.response.usage;
-              if (this.generation) this.generation.lastRaw = event.response.raw;
-              const doneText = event.response.text ?? "";
-              if (
-                doneText.length > 0 &&
-                (this.generation?.rawText ?? this.generation?.accumulatedText ?? "") === ""
-              ) {
-                const gen = this.generation;
-                if (gen) {
-                  if (anchorSentence) {
-                    gen.rawText = doneText;
-                  } else {
-                    gen.accumulatedText = doneText;
-                  }
-                  applyGeneratedText(gen.accumulatedText);
-                  this.rebuildBaselineAndRender();
-                  this.scrollTailIfFollowing();
-                }
+              const gen = this.generation;
+              if (!gen) break;
+              const result = accumulateGenerationResponse(gen, event, { anchor: anchorSentence, parentText });
+              if (result.usage) usage = result.usage;
+              if (result.apply) {
+                applyGeneratedText(gen.accumulatedText);
+                this.rebuildBaselineAndRender();
+                this.scrollTailIfFollowing();
               }
             }
           }

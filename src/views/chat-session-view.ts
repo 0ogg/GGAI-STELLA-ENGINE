@@ -53,6 +53,7 @@ import { postprocessGeneration } from "../session/generation-postprocess";
 import { streamSessionGeneration } from "../session/generation-transport";
 import type { SessionWorkLease } from "../session/work-coordinator";
 import { prepareSessionGeneration } from "../session/generation-preparation";
+import { accumulateGenerationResponse } from "../session/generation-response";
 import {
   buildChatMessages,
   CHAT_MESSAGE_SEPARATOR,
@@ -3815,28 +3816,23 @@ export class ChatSessionView extends ItemView {
           for await (const event of transport) {
             if (this.session !== session || this.generation?.nodeId !== nodeId) break;
             if (event.type !== "text-response") continue;
-            const r = event.response;
-            // 이름 턴 전송본이면 유저 턴 절단 + 캐릭터 라벨 제거 (ST 스탑 스트링 대응).
-            const text = payload.chatNames
-              ? trimChatCompletionOutput(r.text ?? "", payload.chatNames)
-              : r.text ?? "";
-            applyText(text);
-            usage = r.usage;
+            const gen = this.generation;
+            if (!gen) break;
+            const result = accumulateGenerationResponse(gen, event, {
+              transformTextResponse: text => payload.chatNames
+                ? trimChatCompletionOutput(text, payload.chatNames) : text,
+            });
+            applyText(gen.accumulatedText);
+            if (result.usage) usage = result.usage;
           }
         } else {
           for await (const event of transport) {
             if (this.session !== session || this.generation?.nodeId !== nodeId) break;
-            if (event.type === "text-delta") {
-              const gen = this.generation;
-              if (!gen) break;
-              applyText(gen.accumulatedText + event.delta);
-            } else if (event.type === "done") {
-              usage = event.response.usage;
-              const doneText = event.response.text ?? "";
-              if (doneText && (this.generation?.accumulatedText ?? "") === "") {
-                applyText(doneText);
-              }
-            }
+            const gen = this.generation;
+            if (!gen) break;
+            const result = accumulateGenerationResponse(gen, event);
+            if (result.usage) usage = result.usage;
+            if (result.apply) applyText(gen.accumulatedText);
           }
         }
       } catch (err: any) {
