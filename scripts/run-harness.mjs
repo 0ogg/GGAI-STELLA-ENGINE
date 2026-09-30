@@ -15,6 +15,7 @@ const testNames = [
   "session-generation-postprocess",
   "session-generation-transport",
   "session-work-coordinator",
+  "session-generation-preparation",
   "session-view-logic",
   "translate-key-scope",
   "pending-reflections",

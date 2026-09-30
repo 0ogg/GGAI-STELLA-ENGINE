@@ -52,6 +52,7 @@ import { applyRawRegexToGeneration } from "../util/session-regex";
 import { postprocessGeneration } from "../session/generation-postprocess";
 import { streamSessionGeneration } from "../session/generation-transport";
 import type { SessionWorkLease } from "../session/work-coordinator";
+import { prepareSessionGeneration } from "../session/generation-preparation";
 import {
   buildChatMessages,
   CHAT_MESSAGE_SEPARATOR,
@@ -3712,37 +3713,40 @@ export class ChatSessionView extends ItemView {
       return;
     }
 
-    // "생성 직전" 자동 실행 QR — planSessionRequest 앞이라 `/inject` 로 심은 지시문이
-    // 이번 전송에 실린다. 여기서 기다린다(끝나야 전송본이 확정된다).
-    await this.qrBar?.runAuto("executeBeforeGeneration");
-    if (!this.session || !this.sessionFile) return; // QR 실행 중 세션이 바뀌었을 수 있다
-
     const sessionFile = this.sessionFile;
-    // 프리셋 랜덤 순환 — 소설 세션창과 같은 규칙. 값만 이 생성 1회의 전송에 얹고
-    // 활성 설정/세션/디테일 UI 는 건드리지 않는다.
-    const rotationPreset = await this.plugin.pickRotationPreset();
-    const expectedGenerationLeaf = session.meta.activeLeafId;
-    const expectedGenerationParentText = spansToText(buildSpans(session, parentId));
-    const plan = await planSessionRequest(this.plugin, sessionFile, {
-      leafId: parentId,
-      excludeTailAssistant: opts?.replaceFrom != null,
-      speakerId: opts?.speakerId,
-      settingsOverride: rotationPreset
-        ? presetToGenerationOverride(rotationPreset)
-        : undefined,
+    const preparationIsCurrent = (): boolean =>
+      !this.closed && this.session === session && this.sessionFile === sessionFile &&
+      this.store.ownsSessionWork(session, work);
+    const prepared = await prepareSessionGeneration({
+      isCurrent: preparationIsCurrent,
+      beforeGeneration: async () => { await this.qrBar?.runAuto("executeBeforeGeneration"); },
+      captureDocument: () => ({
+        expectedLeafId: session.meta.activeLeafId,
+        expectedParentText: spansToText(buildSpans(session, parentId)),
+      }),
+      readContext: async () => undefined,
+      pickPreset: () => this.plugin.pickRotationPreset(),
+      plan: (_context, rotationPreset) => planSessionRequest(this.plugin, sessionFile, {
+        leafId: parentId,
+        excludeTailAssistant: opts?.replaceFrom != null,
+        speakerId: opts?.speakerId,
+        settingsOverride: rotationPreset ? presetToGenerationOverride(rotationPreset) : undefined,
+      }),
     });
+    if (!prepared.ok || !preparationIsCurrent()) return;
+    const { plan } = prepared;
     if ("error" in plan) {
       new Notice(plan.error);
       return;
     }
-    if (this.closed || this.session !== session || !this.sessionFile) return;
+    const expectedGenerationLeaf = prepared.snapshot.expectedLeafId;
+    const expectedGenerationParentText = prepared.snapshot.expectedParentText;
     const profile = plan.profile;
     const payload = plan.payload;
     const trimIncomplete = this.session.meta.trimIncomplete === true;
     // 변수·로어북 진행은 결과가 남았을 때만 확정한다.
 
-    const parentSpans = buildSpans(this.session, parentId);
-    const parentFullText = spansToText(parentSpans);
+    const parentFullText = expectedGenerationParentText;
     // 갈아끼우기면 "지운 뒤" 길이 기준으로 구분자/후처리 기준 텍스트를 잡는다.
     const baseLen = Math.min(
       opts?.replaceFrom ?? parentFullText.length,

@@ -205,6 +205,13 @@ for (const [filename, methods] of [
   }
 }
 
+for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
+  const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
+  assert.match(source, /await prepareSessionGeneration\(/, "Both views use the shared preparation order");
+  assert.match(source, /if \(!prepared.ok \|\| !preparationIsCurrent\(\)\) return;/);
+  assert.doesNotMatch(source, /await this\.plugin\.pickRotationPreset\(/, "Preset selection belongs to the preparation sequence");
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {

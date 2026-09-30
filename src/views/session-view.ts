@@ -29,6 +29,7 @@ import { applyRawRegexToGeneration } from "../util/session-regex";
 import { postprocessGeneration } from "../session/generation-postprocess";
 import { streamSessionGeneration } from "../session/generation-transport";
 import type { SessionWorkLease } from "../session/work-coordinator";
+import { prepareSessionGeneration } from "../session/generation-preparation";
 import {
   isDefaultDatedSessionName,
   requestSessionTitle,
@@ -3166,43 +3167,39 @@ export class SessionView extends ItemView {
       return;
     }
 
-    // "생성 직전" 자동 실행 QR — planSessionRequest 앞이라 `/inject` 로 심은 지시문이
-    // 이번 전송에 실린다. 여기서 기다린다(끝나야 전송본이 확정된다).
-    await this.qrBar?.runAuto("executeBeforeGeneration");
-    if (this.session !== session || !this.sessionFile) return; // QR 실행 중 세션이 바뀌었을 수 있다
-
-    // 생성 완료 후 제목 자동 생성 등에 쓸 활성 파라미터. PluginData.current 참조.
-    // 제목 자동 생성 등에 쓸 활성 파라미터. 전송 프로필/전송본은 planSessionRequest 가 정한다.
-    const settings = await this.plugin.resolveActiveSettings(this.sessionFile);
-
-    // 1) 컨텍스트(parent 기준) 조립 — v2: preset + lorebook + scenario + session 합성.
-    if (this.session !== session || !this.sessionFile) return;
-    const expectedGenerationLeaf = session.meta.activeLeafId;
-    const parentSpans = buildSpans(session, parentId);
-    const parentText = spansToText(parentSpans);
-    const scenarioFile = scenarioFileOfSessionFile(this.sessionFile);
-    const scenarios = await this.store.getScenarios();
-    const scenarioName =
-      scenarios.find((i) => i.scenarioFile === scenarioFile)?.scenario.data?.name ??
-      "(unknown)";
-
-    // 프리셋 랜덤 순환 — 즐겨찾기 프리셋에서 값만 뽑아 이 생성 1회의 전송에만
-    // 얹는다. 활성 설정/세션/우측 디테일 UI 는 절대 건드리지 않는다.
-    const rotationPreset = await this.plugin.pickRotationPreset();
-
-    // 전송본은 미리보기(현재 컨텍스트 확인)와 동일한 단일 빌더로만 만든다.
-    // parentId(=이어쓰기가 보낼 지점) 기준으로 컨텍스트를 진다.
-    const plan = await planSessionRequest(this.plugin, this.sessionFile, {
-      leafId: parentId,
-      settingsOverride: rotationPreset
-        ? presetToGenerationOverride(rotationPreset)
-        : undefined,
+    const sessionFile = this.sessionFile;
+    const preparationIsCurrent = (): boolean =>
+      !this.closed && this.session === session && this.sessionFile === sessionFile &&
+      this.store.ownsSessionWork(session, work);
+    const prepared = await prepareSessionGeneration({
+      isCurrent: preparationIsCurrent,
+      beforeGeneration: async () => { await this.qrBar?.runAuto("executeBeforeGeneration"); },
+      captureDocument: () => ({
+        expectedLeafId: session.meta.activeLeafId,
+        expectedParentText: spansToText(buildSpans(session, parentId)),
+      }),
+      readContext: async () => {
+        const settings = await this.plugin.resolveActiveSettings(sessionFile);
+        const scenarioFile = scenarioFileOfSessionFile(sessionFile);
+        const scenarios = preparationIsCurrent() ? await this.store.getScenarios() : [];
+        const scenarioName = scenarios.find(i => i.scenarioFile === scenarioFile)?.scenario.data?.name ?? "(unknown)";
+        return { settings, scenarioName };
+      },
+      pickPreset: () => this.plugin.pickRotationPreset(),
+      plan: (_context, rotationPreset) => planSessionRequest(this.plugin, sessionFile, {
+        leafId: parentId,
+        settingsOverride: rotationPreset ? presetToGenerationOverride(rotationPreset) : undefined,
+      }),
     });
+    if (!prepared.ok || !preparationIsCurrent()) return;
+    const { plan } = prepared;
     if ("error" in plan) {
       new Notice(plan.error);
       return;
     }
-    if (this.closed || this.session !== session || !this.sessionFile) return;
+    const expectedGenerationLeaf = prepared.snapshot.expectedLeafId;
+    const parentText = prepared.snapshot.expectedParentText;
+    const { settings, scenarioName } = prepared.context;
     const profile = plan.profile;
     const ctx = plan.output;
     const payload = plan.payload;
