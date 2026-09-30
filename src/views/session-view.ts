@@ -27,6 +27,7 @@ import { planSessionRequest } from "../util/build-session-context";
 import { cardDepthPromptText } from "../util/context-builder";
 import { applyRawRegexToGeneration } from "../util/session-regex";
 import { postprocessGeneration } from "../session/generation-postprocess";
+import { streamSessionGeneration } from "../session/generation-transport";
 import {
   isDefaultDatedSessionName,
   requestSessionTitle,
@@ -3191,7 +3192,6 @@ export class SessionView extends ItemView {
     const profile = plan.profile;
     const ctx = plan.output;
     const payload = plan.payload;
-    const paramsOverride = plan.paramsOverride;
     // macro setvar / 로어북 timing 갱신값 — 생성이 실제로 결과 노드를 남겼을 때만
     // 세션에 반영한다(finally). 생성이 실패/빈 응답/텍스트 없는 중단으로 노드가
     // 삭제되면 로어북 쿨다운·sticky 카운트·setvar 를 소모하지 않는다.
@@ -3251,39 +3251,43 @@ export class SessionView extends ItemView {
       let emptyResponse = false;
 
       try {
+        const transport = streamSessionGeneration(this.ai, {
+          payload, profileId: profile.id, paramsOverride: plan.paramsOverride,
+          signal: abort.signal, label: "이어쓰기",
+          isCurrent: () => this.session === session && this.generation?.nodeId === nodeId &&
+            session.meta.activeLeafId === nodeId,
+        });
         if (payload.kind === "text") {
           // text-completion payload 면 Core 의 generate() 를 그대로 호출.
           // chat 프로필이 아닌 NAI text-completion 전용 prompt 문자열.
           // 텍스트 모델은 NAI 형식 기본 ON(명시적으로 끈 경우만 평문) — 역할 토큰으로 감싼다.
           const promptStr = payload.prompt;
-          const r = await this.ai.generate({
-            profileId: profile.id,
-            prompt: promptStr,
-            paramsOverride,
-            signal: abort.signal,
-            label: "이어쓰기",
-          });
-          const gen = this.generation;
-          if (gen?.nodeId === nodeId && this.session === session) {
-            gen.accumulatedText = r.text ?? "";
-            applyGeneratedText(gen.accumulatedText);
-            this.rebuildBaselineAndRender();
-            this.scrollTailIfFollowing();
-          }
-          usage = r.usage;
-          if (!r.text || r.text.length === 0) {
-            emptyResponse = true;
-            console.warn("[GGAI Stella] empty text completion response", {
-              promptLen: promptStr.length,
-              promptTail: promptStr.slice(-500),
-              tokensUsed: ctx.tokensUsed,
-              droppedLogTurns: ctx.droppedLogTurns,
-              trace: ctx.trace,
-              raw: r.raw,
-            });
-            new Notice(
-              "AI response is empty. Check profile / prompt / token settings."
-            );
+          for await (const event of transport) {
+            if (this.session !== session || this.generation?.nodeId !== nodeId) break;
+            if (event.type !== "text-response") continue;
+            const r = event.response;
+            const gen = this.generation;
+            if (gen?.nodeId === nodeId && this.session === session) {
+              gen.accumulatedText = r.text ?? "";
+              applyGeneratedText(gen.accumulatedText);
+              this.rebuildBaselineAndRender();
+              this.scrollTailIfFollowing();
+            }
+            usage = r.usage;
+            if (!r.text || r.text.length === 0) {
+              emptyResponse = true;
+              console.warn("[GGAI Stella] empty text completion response", {
+                promptLen: promptStr.length,
+                promptTail: promptStr.slice(-500),
+                tokensUsed: ctx.tokensUsed,
+                droppedLogTurns: ctx.droppedLogTurns,
+                trace: ctx.trace,
+                raw: r.raw,
+              });
+              new Notice(
+                "AI response is empty. Check profile / prompt / token settings."
+              );
+            }
           }
         } else {
           // chat payload 는 이미 role 조합이 정리된 안전한 상태(빈 메시지 제거 + 연속 같은 role 병합,
@@ -3291,14 +3295,7 @@ export class SessionView extends ItemView {
           const safeMessages = payload.messages;
           // 이어쓰기 이음새 보정 — 응답 앞의 앵커(마지막 문장) 반복을 제거하고 표시.
           const anchorSentence = payload.anchor;
-          const chatReq = {
-            profileId: profile.id,
-            messages: safeMessages,
-            paramsOverride,
-            signal: abort.signal,
-            label: "이어쓰기",
-          };
-          for await (const event of this.ai.chatStream(chatReq)) {
+          for await (const event of transport) {
             if (this.session !== session || this.generation?.nodeId !== nodeId) break;
             if (event.type === "text-delta") {
               const gen = this.generation;
@@ -3340,10 +3337,6 @@ export class SessionView extends ItemView {
                   this.scrollTailIfFollowing();
                 }
               }
-            } else if (event.type === "error") {
-              const streamErr: any = new Error(event.error.message);
-              streamErr.code = event.error.code;
-              throw streamErr;
             }
           }
           // 스트림 종료 — 보류/미판정 상태를 확정하고 앵커 반복을 최종 제거.

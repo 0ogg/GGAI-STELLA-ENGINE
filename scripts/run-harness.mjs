@@ -13,6 +13,7 @@ const testNames = [
   "session-navigation",
   "session-generation",
   "session-generation-postprocess",
+  "session-generation-transport",
   "session-view-logic",
   "translate-key-scope",
   "pending-reflections",

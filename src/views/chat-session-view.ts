@@ -50,6 +50,7 @@ import { planSessionRequest } from "../util/build-session-context";
 import { presetToGenerationOverride } from "../types/preset";
 import { applyRawRegexToGeneration } from "../util/session-regex";
 import { postprocessGeneration } from "../session/generation-postprocess";
+import { streamSessionGeneration } from "../session/generation-transport";
 import {
   buildChatMessages,
   CHAT_MESSAGE_SEPARATOR,
@@ -3789,28 +3790,27 @@ export class ChatSessionView extends ItemView {
       };
 
       try {
+        const transport = streamSessionGeneration(this.ai, {
+          payload, profileId: profile.id, paramsOverride: plan.paramsOverride,
+          signal: abort.signal, label: "대화",
+          isCurrent: () => this.session === session && this.generation?.nodeId === nodeId &&
+            session.meta.activeLeafId === nodeId,
+        });
         if (payload.kind === "text") {
-          const r = await this.ai.generate({
-            profileId: profile.id,
-            prompt: payload.prompt,
-            paramsOverride: plan.paramsOverride,
-            signal: abort.signal,
-            label: "대화",
-          });
-          // 이름 턴 전송본이면 유저 턴 절단 + 캐릭터 라벨 제거 (ST 스탑 스트링 대응).
-          const text = payload.chatNames
-            ? trimChatCompletionOutput(r.text ?? "", payload.chatNames)
-            : r.text ?? "";
-          applyText(text);
-          usage = r.usage;
+          for await (const event of transport) {
+            if (this.session !== session || this.generation?.nodeId !== nodeId) break;
+            if (event.type !== "text-response") continue;
+            const r = event.response;
+            // 이름 턴 전송본이면 유저 턴 절단 + 캐릭터 라벨 제거 (ST 스탑 스트링 대응).
+            const text = payload.chatNames
+              ? trimChatCompletionOutput(r.text ?? "", payload.chatNames)
+              : r.text ?? "";
+            applyText(text);
+            usage = r.usage;
+          }
         } else {
-          for await (const event of this.ai.chatStream({
-            profileId: profile.id,
-            messages: payload.messages,
-            paramsOverride: plan.paramsOverride,
-            signal: abort.signal,
-            label: "대화",
-          })) {
+          for await (const event of transport) {
+            if (this.session !== session || this.generation?.nodeId !== nodeId) break;
             if (event.type === "text-delta") {
               const gen = this.generation;
               if (!gen) break;
@@ -3821,10 +3821,6 @@ export class ChatSessionView extends ItemView {
               if (doneText && (this.generation?.accumulatedText ?? "") === "") {
                 applyText(doneText);
               }
-            } else if (event.type === "error") {
-              const streamErr: any = new Error(event.error.message);
-              streamErr.code = event.error.code;
-              throw streamErr;
             }
           }
         }

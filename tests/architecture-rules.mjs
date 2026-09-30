@@ -179,6 +179,16 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   assert.match(source, /if \(!processed.ok \|\| !isCurrent\(\)\) return;/, "Recheck target after awaiting output processing");
 }
 
+for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
+  const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
+  const start = source.indexOf(filename === "session-view.ts" ? "  private async runGeneration(" : "  private async runGenerationInner(");
+  const end = source.indexOf(filename === "session-view.ts" ? "  private finalizeAnchorStrip(" : "  private streamPaintRaf:", start);
+  assert.ok(start >= 0 && end > start);
+  const body = source.slice(start, end);
+  assert.match(body, /streamSessionGeneration\(this.ai,/);
+  assert.doesNotMatch(body, /this\.ai\.(generate|chatStream)\(/, "Native session generation must use shared transport");
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {
