@@ -39,6 +39,7 @@
 import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian";
 import { BASE_FOLDER } from "../constants";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
+import { appendSessionMessage, type AppendSessionMessage, type AppendSessionMessageResult } from "../session/message-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
 import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGeneration } from "../session/generation";
 import { SessionWorkCoordinator, type SessionWorkLease } from "../session/work-coordinator";
@@ -980,6 +981,17 @@ export class StellaStore extends Events {
     }
     this.trigger("session-deleted", sessionFile);
     this.trigger("scenarios-changed");
+  }
+
+  /** Completed QR/proactive messages share acceptance and history invalidation. */
+  appendSessionMessage(session: StellaSession, command: AppendSessionMessage): AppendSessionMessageResult {
+    if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
+    const result = appendSessionMessage(session, command);
+    if (result.ok) {
+      this.clearSessionHistory(session);
+      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    }
+    return result;
   }
 
   /** Synchronous acceptance lets editors update their baseline before save events fire. */

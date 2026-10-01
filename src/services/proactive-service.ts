@@ -454,6 +454,10 @@ export class ProactiveService {
     // 열린 세션창의 미저장 편집 커밋 — 방금 친 메시지가 컨텍스트에 빠지지 않게.
     await plugin.flushSessionEdits(sessionFile);
 
+    const parentId = session.meta.activeLeafId;
+    // body-raw: 요청을 만든 원문과 메시지 추가 명령의 기준을 고정한다.
+    const parentText = spansToText(buildSpans(session, parentId));
+
     // 그룹 챗이면 먼저 말 걸 발화자를 뽑는다 (수다스러움 가중 랜덤 · 이름 불림 등).
     // 그 발화자 카드가 풀 카드로 조립되도록 speakerId 를 전송본에 넘긴다.
     const groupSpeaker = await this.resolveGroupSpeaker(session);
@@ -541,9 +545,6 @@ export class ProactiveService {
     }
 
     // 일반 ai 노드로 저장 — 챗 뷰의 이어쓰기와 같은 형태 (구분자 + ai span).
-    const parentId = session.meta.activeLeafId;
-    // body-raw: 앞에 구분자를 넣을지만 본다(본문이 비었는가) — 저장 원문 기준.
-    const parentText = spansToText(buildSpans(session, parentId));
     const sep = parentText.length > 0 ? CHAT_MESSAGE_SEPARATOR : "";
     const node: SessionNode = {
       id: uuidv4(),
@@ -561,11 +562,11 @@ export class ProactiveService {
     };
     // 그룹 챗 — 이 선발화의 발화자 귀속 (말풍선 라벨/아바타/다음 발화자 결정 재료).
     if (groupSpeaker) node.speaker = groupSpeaker.id;
-    session.nodes[node.id] = node;
-    session.meta.activeLeafId = node.id;
-    session.meta.modifiedAt = Date.now();
-    session.meta.variables = plan.updatedVariables;
-    session.meta.timingStates = plan.output.updatedTimingStates;
+    const accepted = plugin.store.appendSessionMessage(session, {
+      expectedLeafId: parentId, expectedText: parentText, node,
+      consumed: { variables: plan.updatedVariables, timingStates: plan.output.updatedTimingStates },
+    });
+    if (!accepted.ok) return { ok: false, error: "세션이 변경되었거나 생성 중이어서 선채팅을 추가하지 못했습니다." };
     await plugin.store.saveSession(sessionFile, session);
 
     // 생성-완료 훅 — 자동 번역/삽화/요약 + 알림(N0)이 일반 생성과 똑같이 돈다.

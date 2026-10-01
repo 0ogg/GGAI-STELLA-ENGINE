@@ -1173,9 +1173,10 @@ async function appendSessionMessage(
     patches: [{ op: "append", spans: [{ author, text: sep + saved }] }],
     createdAt: Date.now(),
   };
-  session.nodes[node.id] = node;
-  session.meta.activeLeafId = node.id;
-  session.meta.modifiedAt = Date.now();
+  const accepted = plugin.store.appendSessionMessage(session, {
+    expectedLeafId: parentId, expectedText: parentText, node,
+  });
+  if (!accepted.ok) throw new Error("세션이 변경되었거나 생성 중이어서 QR 메시지를 추가하지 못했습니다.");
   await plugin.store.saveSession(file, session);
   return { session, nodeId: node.id, parentText, text: saved };
 }

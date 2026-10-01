@@ -9,6 +9,7 @@ const tscBin = path.join(root, "node_modules", "typescript", "bin", "tsc");
 const architectureEntry = path.join(root, "tests", "architecture-rules.mjs");
 const testNames = [
   "session-edit-command",
+  "session-message-command",
   "session-presentation",
   "session-navigation",
   "session-generation",

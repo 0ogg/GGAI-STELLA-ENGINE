@@ -227,6 +227,20 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   assert.doesNotMatch(source, /await this\.plugin\.pickRotationPreset\(/, "Preset selection belongs to the preparation sequence");
 }
 
+for (const filename of ["qr-runner.ts", "proactive-service.ts"]) {
+  const source = readFileSync(path.join(root, "src", "services", filename), "utf8");
+  assert.match(source, /\.store\.appendSessionMessage\(/, "Completed messages must use the shared command");
+  assert.doesNotMatch(source, /session\.nodes\[node\.id\]\s*=|session\.meta\.activeLeafId\s*=/,
+    "Services must not insert nodes or advance the active branch directly");
+}
+{
+  const source = readFileSync(path.join(root, "src", "state", "store.ts"), "utf8");
+  const start = source.indexOf("  appendSessionMessage(");
+  const body = source.slice(start, source.indexOf("\n  }", start));
+  assert.match(body, /sessionGenerations.isActive\(session\)/);
+  assert.match(body, /if \(result.ok\)\s*\{\s*this.clearSessionHistory\(session\)/);
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {
