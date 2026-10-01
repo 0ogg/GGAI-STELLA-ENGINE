@@ -49,12 +49,9 @@ import {
 import { planSessionRequest } from "../util/build-session-context";
 import { presetToGenerationOverride } from "../types/preset";
 import { applyRawRegexToGeneration } from "../util/session-regex";
-import { postprocessGeneration } from "../session/generation-postprocess";
-import { streamSessionGeneration } from "../session/generation-transport";
 import type { SessionWorkLease } from "../session/work-coordinator";
 import { prepareSessionGeneration } from "../session/generation-preparation";
-import { accumulateGenerationResponse } from "../session/generation-response";
-import { completeSessionGeneration } from "../session/generation-completion";
+import { runSessionGeneration } from "../session/generation-execution";
 import {
   buildChatMessages,
   CHAT_MESSAGE_SEPARATOR,
@@ -3716,202 +3713,136 @@ export class ChatSessionView extends ItemView {
     }
 
     const sessionFile = this.sessionFile;
-    const preparationIsCurrent = (): boolean =>
-      !this.closed && this.session === session && this.sessionFile === sessionFile &&
-      this.store.ownsSessionWork(session, work);
-    const prepared = await prepareSessionGeneration({
-      isCurrent: preparationIsCurrent,
-      beforeGeneration: async () => { await this.qrBar?.runAuto("executeBeforeGeneration"); },
-      captureDocument: () => ({
-        expectedLeafId: session.meta.activeLeafId,
-        expectedParentText: spansToText(buildSpans(session, parentId)),
-      }),
-      readContext: async () => undefined,
-      pickPreset: () => this.plugin.pickRotationPreset(),
-      plan: (_context, rotationPreset) => planSessionRequest(this.plugin, sessionFile, {
-        leafId: parentId,
-        excludeTailAssistant: opts?.replaceFrom != null,
-        speakerId: opts?.speakerId,
-        settingsOverride: rotationPreset ? presetToGenerationOverride(rotationPreset) : undefined,
-      }),
-    });
-    if (!prepared.ok || !preparationIsCurrent()) return;
-    const { plan } = prepared;
-    if ("error" in plan) {
-      new Notice(plan.error);
-      return;
-    }
-    const expectedGenerationLeaf = prepared.snapshot.expectedLeafId;
-    const expectedGenerationParentText = prepared.snapshot.expectedParentText;
-    const profile = plan.profile;
-    const payload = plan.payload;
-    const trimIncomplete = this.session.meta.trimIncomplete === true;
-    // 변수·로어북 진행은 결과가 남았을 때만 확정한다.
+    await runSessionGeneration(async () => {
+      const preparationIsCurrent = (): boolean =>
+        !this.closed && this.session === session && this.sessionFile === sessionFile &&
+        this.store.ownsSessionWork(session, work);
+      const prepared = await prepareSessionGeneration({
+        isCurrent: preparationIsCurrent,
+        beforeGeneration: async () => { await this.qrBar?.runAuto("executeBeforeGeneration"); },
+        captureDocument: () => ({
+          expectedLeafId: session.meta.activeLeafId,
+          expectedParentText: spansToText(buildSpans(session, parentId)),
+        }),
+        readContext: async () => undefined,
+        pickPreset: () => this.plugin.pickRotationPreset(),
+        plan: (_context, rotationPreset) => planSessionRequest(this.plugin, sessionFile, {
+          leafId: parentId,
+          excludeTailAssistant: opts?.replaceFrom != null,
+          speakerId: opts?.speakerId,
+          settingsOverride: rotationPreset ? presetToGenerationOverride(rotationPreset) : undefined,
+        }),
+      });
+      if (!prepared.ok || !preparationIsCurrent()) return;
+      const { plan } = prepared;
+      if ("error" in plan) {
+        new Notice(plan.error);
+        return;
+      }
+      const expectedGenerationLeaf = prepared.snapshot.expectedLeafId;
+      const expectedGenerationParentText = prepared.snapshot.expectedParentText;
+      const profile = plan.profile;
+      const payload = plan.payload;
+      const trimIncomplete = session.meta.trimIncomplete === true;
+      // 변수·로어북 진행은 결과가 남았을 때만 확정한다.
 
-    const parentFullText = expectedGenerationParentText;
-    // 갈아끼우기면 "지운 뒤" 길이 기준으로 구분자/후처리 기준 텍스트를 잡는다.
-    const baseLen = Math.min(
-      opts?.replaceFrom ?? parentFullText.length,
-      parentFullText.length
-    );
-    const parentText = parentFullText.slice(0, baseLen);
-    const sep = baseLen > 0 ? CHAT_MESSAGE_SEPARATOR : "";
+      const parentFullText = expectedGenerationParentText;
+      // 갈아끼우기면 "지운 뒤" 길이 기준으로 구분자/후처리 기준 텍스트를 잡는다.
+      const baseLen = Math.min(
+        opts?.replaceFrom ?? parentFullText.length,
+        parentFullText.length
+      );
+      const parentText = parentFullText.slice(0, baseLen);
+      const sep = baseLen > 0 ? CHAT_MESSAGE_SEPARATOR : "";
 
-    // 빈 응답으로 무산되면 원래 보던 리프로 복귀 (재생성 변형 선택 보존).
-    const nodeId = uuidv4();
-    const appendPatch = {
-      op: "append" as const,
-      spans: [{ author: "ai" as const, text: sep }],
-    };
-    const patches: Patch[] =
-      baseLen < parentFullText.length
-        ? [{ op: "delete", from: baseLen, to: parentFullText.length }, appendPatch]
-        : [appendPatch];
-    const node: SessionNode = {
-      id: nodeId,
-      parent: parentId,
-      kind,
-      patches,
-      createdAt: Date.now(),
-      gen: { model: profile.model, tokensIn: 0, tokensOut: 0, profile: profile.name },
-    };
-    // 그룹 챗 — 이 메시지의 발화자 귀속 (라벨/재생성/다음 발화자 결정 재료).
-    if (this.isGroupChat() && opts?.speakerId && this.memberOf(opts.speakerId)) {
-      node.speaker = opts.speakerId;
-    }
-    const started = this.store.beginSessionGeneration(session, {
-      expectedLeafId: expectedGenerationLeaf, expectedParentText: expectedGenerationParentText, node,
-    }, work);
-    if (!started.ok) {
-      new Notice("세션이 변경되었거나 생성 중이어서 새 생성을 시작하지 않았습니다.");
-      return;
-    }
-
-    try {
-      const abort = new AbortController();
-      this.generation = { nodeId, abort, accumulatedText: "" };
-      this.followTail = true;
-      this.renderMessages();
-      this.updateSendButton();
-
-      let usage = { inputTokens: 0, outputTokens: 0 };
-      let aborted = false;
-
-      const applyText = (text: string): void => {
-        const gen = this.generation;
-        if (!gen) return;
-        const updated = this.store.updateSessionGeneration(session, nodeId, sep + text);
-        if (!updated.ok) throw new Error("생성 대상이 변경되어 결과 반영을 중단했습니다.");
-        gen.accumulatedText = text;
-        this.paintStreamBubble(text);
+      // 빈 응답으로 무산되면 원래 보던 리프로 복귀 (재생성 변형 선택 보존).
+      const nodeId = uuidv4();
+      const appendPatch = {
+        op: "append" as const,
+        spans: [{ author: "ai" as const, text: sep }],
       };
-
-      try {
-        const transport = streamSessionGeneration(this.ai, {
-          payload, profileId: profile.id, paramsOverride: plan.paramsOverride,
-          signal: abort.signal, label: "대화",
-          isCurrent: () => this.session === session && this.generation?.nodeId === nodeId &&
-            session.meta.activeLeafId === nodeId,
-        });
-        if (payload.kind === "text") {
-          for await (const event of transport) {
-            if (this.session !== session || this.generation?.nodeId !== nodeId) break;
-            if (event.type !== "text-response") continue;
-            const gen = this.generation;
-            if (!gen) break;
-            const result = accumulateGenerationResponse(gen, event, {
-              transformTextResponse: text => payload.chatNames
-                ? trimChatCompletionOutput(text, payload.chatNames) : text,
-            });
-            applyText(gen.accumulatedText);
-            if (result.usage) usage = result.usage;
-          }
-        } else {
-          for await (const event of transport) {
-            if (this.session !== session || this.generation?.nodeId !== nodeId) break;
-            const gen = this.generation;
-            if (!gen) break;
-            const result = accumulateGenerationResponse(gen, event);
-            if (result.usage) usage = result.usage;
-            if (result.apply) applyText(gen.accumulatedText);
-          }
-        }
-      } catch (err: any) {
-        if (err?.code === "cancelled" || abort.signal.aborted) {
-          aborted = true;
-        } else {
-          new Notice("생성 실패: " + (err?.message ?? String(err)));
-        }
-      } finally {
-        if (this.session !== session || !this.sessionFile) return;
-        // 그룹 챗 (챗 컴플리션): 다른 멤버/유저 턴 절단 + 발화자 라벨 제거 —
-        // 스트리밍이 끝난 뒤 한 번 적용한다 (텍스트 컴플리션은 위에서 이미 처리).
-        if (payload.kind === "chat" && payload.names) {
-          const raw = this.generation?.accumulatedText ?? "";
-          if (raw) {
-            applyText(
-              trimChatCompletionOutput(raw, payload.names, {
-                dropIncompleteTail: false,
-              })
-            );
-          }
-        }
-        const isCurrent = (): boolean =>
-          this.session === session && !!this.sessionFile &&
-          this.generation?.nodeId === nodeId && session.meta.activeLeafId === nodeId;
-        const processed = await postprocessGeneration({
-          text: this.generation?.accumulatedText ?? "",
-          trimIncomplete: trimIncomplete === true,
-          hasContent: text => text.trim().length > 0,
-          isCurrent,
-          applyRegex: text => applyRawRegexToGeneration(this.plugin, sessionFile, text),
-          commit: text => {
-            const updated = this.store.updateSessionGeneration(session, nodeId, sep + text);
-            if (!updated.ok) throw new Error("생성 대상이 변경되어 결과 반영을 중단했습니다.");
-            if (this.generation) this.generation.accumulatedText = text;
-          },
-        });
-        if (!processed.ok || !isCurrent()) return;
-        const generatedText = processed.text;
-        const blank = generatedText.trim().length === 0;
-        const finished = this.store.finishSessionGeneration(session, nodeId, {
-          keep: !blank, tokensIn: usage.inputTokens, tokensOut: usage.outputTokens,
-          variables: plan.updatedVariables, timingStates: plan.output.updatedTimingStates,
-        });
-        if (!finished.ok) throw new Error("생성 대상이 변경되어 결과 확정을 중단했습니다.");
-        if (blank && !aborted) new Notice("AI 응답이 비어 있어 저장하지 않았습니다.");
-        this.generation = null;
-        const completionLeaf = session.meta.activeLeafId;
-        const completionNode = session.nodes[completionLeaf];
-        const completionIsCurrent = (): boolean =>
-          !this.closed && this.session === session && !!this.sessionFile &&
-          this.store.ownsSessionWork(session, work) &&
-          session.meta.activeLeafId === completionLeaf && session.nodes[completionLeaf] === completionNode;
-        await completeSessionGeneration({
-          isCurrent: completionIsCurrent,
-          save: () => this.persistSession(
-            aborted ? "부분 생성 저장 실패" : "생성 결과 저장 실패", true
-          ),
-          afterSave: () => {
-            this.renderMessages();
+      const patches: Patch[] =
+        baseLen < parentFullText.length
+          ? [{ op: "delete", from: baseLen, to: parentFullText.length }, appendPatch]
+          : [appendPatch];
+      const node: SessionNode = {
+        id: nodeId,
+        parent: parentId,
+        kind,
+        patches,
+        createdAt: Date.now(),
+        gen: { model: profile.model, tokensIn: 0, tokensOut: 0, profile: profile.name },
+      };
+      // 그룹 챗 — 이 메시지의 발화자 귀속 (라벨/재생성/다음 발화자 결정 재료).
+      if (this.isGroupChat() && opts?.speakerId && this.memberOf(opts.speakerId)) {
+        node.speaker = opts.speakerId;
+      }
+      return {
+        nodeId, ai: this.ai,
+        request: { payload, profileId: profile.id, paramsOverride: plan.paramsOverride, label: "대화" },
+        canStart: preparationIsCurrent,
+        isCurrent: () => this.session === session && !!this.sessionFile &&
+          this.generation?.nodeId === nodeId && session.meta.activeLeafId === nodeId,
+        begin: () => this.store.beginSessionGeneration(session, {
+          expectedLeafId: expectedGenerationLeaf, expectedParentText: expectedGenerationParentText, node,
+        }, work),
+        update: text => this.store.updateSessionGeneration(session, nodeId, sep + text),
+        finish: input => this.store.finishSessionGeneration(session, nodeId, input),
+        release: () => this.store.releaseSessionGeneration(session, nodeId),
+        consumed: { variables: plan.updatedVariables, timingStates: plan.output.updatedTimingStates },
+        responsePolicy: payload.kind === "text" && payload.chatNames ? {
+          transformTextResponse: text => trimChatCompletionOutput(text, payload.chatNames!),
+        } : undefined,
+        normalizeOutput: payload.kind === "chat" && payload.names
+          ? text => trimChatCompletionOutput(text, payload.names!, { dropIncompleteTail: false }) : undefined,
+        hasContent: text => text.trim().length > 0,
+        trimIncomplete,
+        applyRegex: text => applyRawRegexToGeneration(this.plugin, sessionFile, text),
+        onRejected: () => { new Notice("세션이 변경되었거나 생성 중이어서 새 생성을 시작하지 않았습니다."); },
+        onStarted: state => {
+          this.generation = state;
+          this.followTail = true;
+          this.renderMessages();
+          this.updateSendButton();
+        },
+        onResponse: (_event, state) => this.paintStreamBubble(state.accumulatedText),
+        onNormalized: state => this.paintStreamBubble(state.accumulatedText),
+        onError: (error, aborted) => {
+          if (!aborted) new Notice("생성 실패: " + ((error as Error)?.message ?? String(error)));
+        },
+        onSettled: ({ blank, aborted }) => {
+          if (blank && !aborted) new Notice("AI 응답이 비어 있어 저장하지 않았습니다.");
+          this.generation = null;
+        },
+        completion: ({ text: generatedText, aborted }) => {
+          const completionLeaf = session.meta.activeLeafId;
+          const completionNode = session.nodes[completionLeaf];
+          const completionIsCurrent = (): boolean =>
+            !this.closed && this.session === session && !!this.sessionFile &&
+            this.store.ownsSessionWork(session, work) &&
+            session.meta.activeLeafId === completionLeaf && session.nodes[completionLeaf] === completionNode;
+          return {
+            isCurrent: completionIsCurrent,
+            save: () => this.persistSession(aborted ? "부분 생성 저장 실패" : "생성 결과 저장 실패", true),
+            afterSave: () => {
+              this.renderMessages();
+              this.updateSendButton();
+            },
+            complete: () => this.plugin.extensions.runGenerationComplete({
+              sessionFile: this.sessionFile!, nodeId, generatedText, parentText, profile,
+            }),
+            afterComplete: () => { if (opts?.chain) this.scheduleAutoChain(); },
+          };
+        },
+        onReleased: () => {
+          if (this.generation?.nodeId === nodeId) {
+            this.cancelStreamPaint();
+            this.generation = null;
             this.updateSendButton();
-          },
-          hasContent: !blank,
-          aborted,
-          complete: () => this.plugin.extensions.runGenerationComplete({
-            sessionFile: this.sessionFile!, nodeId, generatedText, parentText, profile,
-          }),
-          afterComplete: () => { if (opts?.chain) this.scheduleAutoChain(); },
-        });
-      }
-    } finally {
-      this.store.releaseSessionGeneration(session, nodeId);
-      if (this.generation?.nodeId === nodeId) {
-        this.cancelStreamPaint();
-        this.generation = null;
-        this.updateSendButton();
-      }
-    }
+          }
+        },
+      };
+    });
   }
 
   /** 스트리밍 텍스트 반영 — IME 조합 중에는 화면 갱신을 조합 종료 뒤로 미룬다. */

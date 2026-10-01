@@ -18,6 +18,7 @@ const testNames = [
   "session-generation-preparation",
   "session-generation-response",
   "session-generation-completion",
+  "session-generation-execution",
   "session-view-logic",
   "translate-key-scope",
   "pending-reflections",

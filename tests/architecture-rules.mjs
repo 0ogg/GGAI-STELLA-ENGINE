@@ -155,8 +155,7 @@ for (const [filename, methods] of [
   }
   assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|delete\s+this\.session\.nodes|this\.session\.meta\.(?:activeLeafId|variables|timingStates)\s*=/);
   assert.doesNotMatch(body, /appendPatch\.spans\[0\]\.text\s*=|node\.gen\.tokens(?:In|Out)\s*=/);
-  assert.match(body, /await completeSessionGeneration\(/);
-  assert.match(body, /hasContent: !blank,/);
+  assert.match(body, /await runSessionGeneration\(/);
   assert.match(body, /afterComplete:.*scheduleAutoChain/);
 }
 
@@ -171,9 +170,8 @@ for (const [filename, methods] of [
   }
   assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|delete\s+this\.session\.nodes|this\.session\.meta\.(?:activeLeafId|variables|timingStates)\s*=/);
   assert.doesNotMatch(body, /append\.spans\[0\]\.text\s*=|node\.patches\.(?:push|splice)|node\.gen\.tokens(?:In|Out)\s*=/);
-  assert.match(body, /await completeSessionGeneration\(/);
-  assert.match(body, /hasContent: !blankGeneration,/);
-  assert.match(body, /\n          emptyResponse,/);
+  assert.match(body, /await runSessionGeneration\(/);
+  assert.match(body, /onEmptyResponse:/);
   const titleStart = source.indexOf("  private async maybeGenerateSessionTitle(");
   const titleEnd = source.indexOf("  private async generateSessionTitle(", titleStart);
   const titleBody = source.slice(titleStart, titleEnd);
@@ -184,24 +182,26 @@ for (const [filename, methods] of [
 
 for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
-  assert.match(source, /await postprocessGeneration\(/, "Both views must share output processing");
-  assert.match(source, /await completeSessionGeneration\(/, "Completion effects must share persistence gating");
-  assert.match(source, /isCurrent: completionIsCurrent/);
-  assert.match(source, /session.nodes\[completionLeaf\] === completionNode/);
-  assert.match(source, /accumulateGenerationResponse\(/, "Both views must share response accumulation");
-  assert.doesNotMatch(source, /accumulatedText\s*\+=\s*event\.delta|rawText\s*=.*event\.delta/, "Do not restore view-owned delta accumulation");
-  assert.doesNotMatch(source, /trimIncompleteTail\(/, "Do not restore duplicated trim orchestration");
-  assert.match(source, /if \(!processed.ok \|\| !isCurrent\(\)\) return;/, "Recheck target after awaiting output processing");
-}
-
-for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
-  const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
   const start = source.indexOf(filename === "session-view.ts" ? "  private async runGeneration(" : "  private async runGenerationInner(");
-  const end = source.indexOf(filename === "session-view.ts" ? "  private finalizeAnchorStrip(" : "  private streamPaintRaf:", start);
+  const end = source.indexOf(filename === "session-view.ts" ? "  private async maybeGenerateSessionTitle(" : "  private streamPaintRaf:", start);
   assert.ok(start >= 0 && end > start);
   const body = source.slice(start, end);
-  assert.match(body, /streamSessionGeneration\(this.ai,/);
-  assert.doesNotMatch(body, /this\.ai\.(generate|chatStream)\(/, "Native session generation must use shared transport");
+  assert.match(body, /await runSessionGeneration\(/);
+  assert.match(body, /isCurrent: completionIsCurrent/);
+  assert.match(body, /session.nodes\[completionLeaf\] === completionNode/);
+  assert.doesNotMatch(body, /for await|new AbortController|postprocessGeneration\(|completeSessionGeneration\(|accumulateGenerationResponse\(|streamSessionGeneration\(/,
+    "Views supply adapters; the common engine owns execution order and response loops");
+  assert.doesNotMatch(body, /this\.ai\.(generate|chatStream)\(/, "Native generation uses the common engine");
+  assert.doesNotMatch(source, /trimIncompleteTail\(/, "Do not restore duplicated output processing");
+}
+
+{
+  const engine = readFileSync(path.join(root, "src", "session", "generation-execution.ts"), "utf8");
+  for (const helper of ["streamSessionGeneration", "accumulateGenerationResponse", "postprocessGeneration", "completeSessionGeneration"]) {
+    assert.ok(engine.includes(helper + "("), "The engine must wire " + helper);
+  }
+  assert.match(engine, /if \(!processed.ok \|\| !run.isCurrent\(\)\) return;/);
+  assert.match(engine, /finally \{\s+try \{ run.release\(\); \} finally \{ run.onReleased\(\); \}/);
 }
 
 for (const [filename, methods] of [
