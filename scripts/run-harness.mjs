@@ -10,6 +10,7 @@ const architectureEntry = path.join(root, "tests", "architecture-rules.mjs");
 const testNames = [
   "session-edit-command",
   "session-message-command",
+  "session-pro-command",
   "session-presentation",
   "session-navigation",
   "session-generation",

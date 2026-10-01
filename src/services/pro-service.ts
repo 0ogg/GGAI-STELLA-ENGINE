@@ -251,9 +251,10 @@ export class ProService {
    * 전송(끝에 덧붙임)/문단 수정/통째 붙여넣기가 전부 이 한 함수를 지난다.
    *
    *  1. 영어판 꼬리(문체 참조) + 각 op 의 한국어 문단들로 집필 변환 호출 (문단 1:1)
-   *  2. 성공 시에만: 한국어 → `authored` 번역 variant (문단 짝) 저장 후
-   *     op 별 영어를 한 노드의 patch 들로 접합 (교체 = replace / 끝 = append)
-   * 실패/취소 시 세션·번역 모두 건드리지 않는다 — 호출자가 초고를 보존한다.
+   *  2. 변환 성공 후 공통 편집 명령으로 원문 접합 승인 (교체 = replace / 끝 = append)
+   *  3. 승인 뒤 한국어 authored 짝/대기함 반영, 번역 → 원문 순으로 저장 시도.
+   * 변환 실패/취소·명령 거절 시 세션·번역은 불변. 저장 실패는 승인된 메모리를
+   * 유지하고 기존 WriteQueue 재시도를 사용한다(두 파일 원자적 저장은 아님).
    * opts.origin: 발신 뷰 토큰 — 뷰가 자기 화면을 직접 갱신하므로 자기 에코 skip 용.
    */
   async convertAndSplice(
@@ -271,7 +272,8 @@ export class ProService {
     // 구간 검증 — 범위/겹침/원문 일치(expect). 하나라도 어긋나면 전체 취소.
     // body-raw: 반영 구간(from/to) 검증은 저장 원문 오프셋 기준이어야 한다.
     const baseline = spansToText(buildSpans(session));
-    const sorted = [...ops].sort((a, b) => a.from - b.from);
+    const expectedLeafId = session.meta.activeLeafId;
+    const sorted = ops.map(op => ({ ...op })).sort((a, b) => a.from - b.from);
     let prevEnd = -1;
     for (const op of sorted) {
       if (op.from < 0 || op.to < op.from || op.to > baseline.length) {
@@ -350,6 +352,47 @@ export class ProService {
       assemblies = request.perOp.map((p) => assembleProConversion(p, new Map()));
     }
 
+    // patch 는 뒤(from 큰 쪽)부터 — 앞선 patch 가 뒤 구간의 offset 을 바꾸지 않게.
+    const patches: Patch[] = [];
+    let hasReplace = false;
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const op = sorted[i];
+      const en = assemblies[i].englishText;
+      if (op.from === baseline.length && op.to === baseline.length) {
+        const prefix =
+          baseline.length === 0 || baseline.endsWith("\n") ? "" : "\n";
+        // 끝이 장면 전환(***)이면 문단 구분 줄바꿈 한 줄을 붙인다 — 뒤이을 생성/집필이
+        // 구분선에 한 문단으로 들러붙지 않고 새 문단으로 시작하게(끝 접합 전용).
+        // 일반 문단은 붙이지 않는다(대기영역이 이미 다음 줄이라, 붙이면 빈 줄만 생긴다).
+        const suffix = !en.endsWith("\n") && endsWithSceneBreak(en) ? "\n" : "";
+        patches.push({
+          op: "append",
+          spans: [{ author: "user", text: prefix + en + suffix }],
+        });
+      } else {
+        hasReplace = true;
+        patches.push({
+          op: "replace",
+          from: op.from,
+          to: op.to,
+          spans: [{ author: "user", text: en }],
+        });
+      }
+    }
+    const kind: TurnKind = hasReplace ? "user-edit" : "user-write";
+    const node: SessionNode = {
+      id: uuidv4(),
+      parent: expectedLeafId,
+      kind,
+      patches,
+      createdAt: Date.now(),
+    };
+    const accepted = this.plugin.store.applySessionEdit(session, {
+      id: node.id, expectedLeafId, expectedText: baseline,
+      kind, patches, createdAt: node.createdAt,
+    });
+    if (!accepted.ok) return fail("본문이 변경되었거나 생성 중이어서 반영을 취소했습니다. 초고는 그대로 남아 있습니다.");
+
     // 짝 먼저 저장 — 세션 저장 직후 뷰가 번역 보기를 재구성할 때 authored 짝이
     // 이미 있어야 저자의 한국어가 곧바로 보인다 (영어가 스치듯 보이는 것 방지).
     //
@@ -396,7 +439,7 @@ export class ProService {
     }
     resolvePendingEditVariants(translations, reflectedHashes);
     // 반영 대기함 정리 — 성공한 문단의 대기 건 제거 + 끝 초고는 소비한 프리픽스만큼
-    // 잘라낸다 (실패 시엔 여기 도달하지 않아 대기함이 그대로 남는다 = 재시도 보장).
+    // 잘라낸다 (변환 실패/명령 거절은 여기 도달하지 않아 대기함이 그대로 남는다).
     clearPendingReflections(translations, reflectedHashes);
     const appendOp = sorted.find(
       (op) => op.from === baseline.length && op.to === baseline.length
@@ -408,50 +451,17 @@ export class ProService {
       if (rest === "") delete translations.proDraft;
       else translations.proDraft = rest;
     }
-    await this.plugin.store.saveSessionTranslations(sessionFile, translations, {
-      origin: opts?.origin,
-    });
-
-    // patch 는 뒤(from 큰 쪽)부터 — 앞선 patch 가 뒤 구간의 offset 을 바꾸지 않게.
-    const patches: Patch[] = [];
-    let hasReplace = false;
-    for (let i = sorted.length - 1; i >= 0; i--) {
-      const op = sorted[i];
-      const en = assemblies[i].englishText;
-      if (op.from === baseline.length && op.to === baseline.length) {
-        const prefix =
-          baseline.length === 0 || baseline.endsWith("\n") ? "" : "\n";
-        // 끝이 장면 전환(***)이면 문단 구분 줄바꿈 한 줄을 붙인다 — 뒤이을 생성/집필이
-        // 구분선에 한 문단으로 들러붙지 않고 새 문단으로 시작하게(끝 접합 전용).
-        // 일반 문단은 붙이지 않는다(대기영역이 이미 다음 줄이라, 붙이면 빈 줄만 생긴다).
-        const suffix = !en.endsWith("\n") && endsWithSceneBreak(en) ? "\n" : "";
-        patches.push({
-          op: "append",
-          spans: [{ author: "user", text: prefix + en + suffix }],
-        });
-      } else {
-        hasReplace = true;
-        patches.push({
-          op: "replace",
-          from: op.from,
-          to: op.to,
-          spans: [{ author: "user", text: en }],
-        });
-      }
+    // Both accepted in-memory documents must enter the retryable write queue even
+    // if the first save fails. This is not a two-file disk transaction.
+    try {
+      await this.plugin.store.saveSessionTranslations(sessionFile, translations, {
+        origin: opts?.origin,
+      });
+    } finally {
+      await this.plugin.store.saveSession(sessionFile, session, {
+        origin: opts?.origin,
+      });
     }
-    const kind: TurnKind = hasReplace ? "user-edit" : "user-write";
-    const node: SessionNode = {
-      id: uuidv4(),
-      parent: session.meta.activeLeafId,
-      kind,
-      patches,
-      createdAt: Date.now(),
-    };
-    session.nodes[node.id] = node;
-    session.meta.activeLeafId = node.id;
-    await this.plugin.store.saveSession(sessionFile, session, {
-      origin: opts?.origin,
-    });
     // 용어집 자동 수집 — 방금 늘어난 짝을 보고 주기가 찼으면 백그라운드로 스캔.
     void this.glossary.scanIfNeeded(sessionFile);
     return { ok: true, errors: [] };

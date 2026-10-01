@@ -267,6 +267,11 @@ for (const [filename, methods] of [
   }
 }
 
+{
+  const source = readFileSync(path.join(root, "src", "services", "pro-service.ts"), "utf8");
+  assert.match(source, /\.store\.applySessionEdit\(/);
+  assert.doesNotMatch(source, /session\.nodes\[[^\]]+\]\s*=|session\.meta\.activeLeafId\s*=/);
+}
 console.log("architecture rules harness passed");
 
 function walk(dir) {
