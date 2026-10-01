@@ -155,7 +155,9 @@ for (const [filename, methods] of [
   }
   assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|delete\s+this\.session\.nodes|this\.session\.meta\.(?:activeLeafId|variables|timingStates)\s*=/);
   assert.doesNotMatch(body, /appendPatch\.spans\[0\]\.text\s*=|node\.gen\.tokens(?:In|Out)\s*=/);
-  assert.match(body, /saved && !blank && !aborted/, "Completion hooks require persisted nonblank, nonaborted output");
+  assert.match(body, /await completeSessionGeneration\(/);
+  assert.match(body, /hasContent: !blank,/);
+  assert.match(body, /afterComplete:.*scheduleAutoChain/);
 }
 
 {
@@ -169,12 +171,23 @@ for (const [filename, methods] of [
   }
   assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|delete\s+this\.session\.nodes|this\.session\.meta\.(?:activeLeafId|variables|timingStates)\s*=/);
   assert.doesNotMatch(body, /append\.spans\[0\]\.text\s*=|node\.patches\.(?:push|splice)|node\.gen\.tokens(?:In|Out)\s*=/);
-  assert.match(body, /saved && !aborted && !emptyResponse && !blankGeneration/);
+  assert.match(body, /await completeSessionGeneration\(/);
+  assert.match(body, /hasContent: !blankGeneration,/);
+  assert.match(body, /\n          emptyResponse,/);
+  const titleStart = source.indexOf("  private async maybeGenerateSessionTitle(");
+  const titleEnd = source.indexOf("  private async generateSessionTitle(", titleStart);
+  const titleBody = source.slice(titleStart, titleEnd);
+  assert.match(titleBody, /await this.generateSessionTitle\(input\);\s+if \(!titleIsCurrent\(\)\) return;/);
+  assert.match(titleBody, /this.store.renameSession\(sessionFile, title\)/, "Never rename a newly selected session with an old title result");
+  assert.match(titleBody, /if \(!isCurrent\(\) \|\| this.session !== session/);
 }
 
 for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
   assert.match(source, /await postprocessGeneration\(/, "Both views must share output processing");
+  assert.match(source, /await completeSessionGeneration\(/, "Completion effects must share persistence gating");
+  assert.match(source, /isCurrent: completionIsCurrent/);
+  assert.match(source, /session.nodes\[completionLeaf\] === completionNode/);
   assert.match(source, /accumulateGenerationResponse\(/, "Both views must share response accumulation");
   assert.doesNotMatch(source, /accumulatedText\s*\+=\s*event\.delta|rawText\s*=.*event\.delta/, "Do not restore view-owned delta accumulation");
   assert.doesNotMatch(source, /trimIncompleteTail\(/, "Do not restore duplicated trim orchestration");

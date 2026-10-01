@@ -31,6 +31,7 @@ import { streamSessionGeneration } from "../session/generation-transport";
 import type { SessionWorkLease } from "../session/work-coordinator";
 import { prepareSessionGeneration } from "../session/generation-preparation";
 import { accumulateGenerationResponse } from "../session/generation-response";
+import { completeSessionGeneration } from "../session/generation-completion";
 import {
   isDefaultDatedSessionName,
   requestSessionTitle,
@@ -3402,28 +3403,28 @@ export class SessionView extends ItemView {
         this.scrollTailIfFollowing();
         this.followTail = false;
         window.requestAnimationFrame(() => this.saveAnchor());
-        const saved = await this.persistSession(
-          aborted ? "Partial generation save failed" : "AI generation save failed",
-          true
-        );
-        if (saved && !aborted && !emptyResponse && !blankGeneration) {
-          await this.maybeGenerateSessionTitle({
-            generatedText,
-            parentText,
-            profile,
-            scenarioName,
-            params: settings.params,
-          });
-          // 확장 생성-완료 훅 — 번역/삽화/요약 확장이 각자 자동 실행을 판정한다
-          // (서로 독립, 레지스트리가 병렬 실행). 결과는 store 이벤트로 이 뷰에 반영.
-          await this.plugin.extensions.runGenerationComplete({
-            sessionFile: this.sessionFile,
-            nodeId,
-            generatedText,
-            parentText,
-            profile,
-          });
-        }
+        const completionLeaf = session.meta.activeLeafId;
+        const completionNode = session.nodes[completionLeaf];
+        const completionIsCurrent = (): boolean =>
+          !this.closed && this.session === session && !!this.sessionFile &&
+          this.store.ownsSessionWork(session, work) &&
+          session.meta.activeLeafId === completionLeaf && session.nodes[completionLeaf] === completionNode;
+        const completion = await completeSessionGeneration({
+          isCurrent: completionIsCurrent,
+          save: () => this.persistSession(
+            aborted ? "Partial generation save failed" : "AI generation save failed", true
+          ),
+          hasContent: !blankGeneration,
+          aborted,
+          emptyResponse,
+          beforeComplete: () => this.maybeGenerateSessionTitle({
+            generatedText, parentText, profile, scenarioName, params: settings.params,
+          }, completionIsCurrent),
+          complete: () => this.plugin.extensions.runGenerationComplete({
+            sessionFile: this.sessionFile!, nodeId, generatedText, parentText, profile,
+          }),
+        });
+        if (completion.status === "stale" || !completionIsCurrent()) return;
         this.updateToolbar();
       }
     } finally {
@@ -3461,8 +3462,11 @@ export class SessionView extends ItemView {
     profile: GenerationProfileLite;
     scenarioName: string;
     params?: PromptPresetParams;
-  }): Promise<void> {
-    if (!this.session || !this.sessionFile) return;
+  }, isCurrent: () => boolean): Promise<void> {
+    if (!isCurrent() || !this.session || !this.sessionFile) return;
+    const session = this.session;
+    const sessionFile = this.sessionFile;
+    const titleIsCurrent = (): boolean => isCurrent() && this.session === session && this.sessionFile === sessionFile;
     if (this.plugin.data.settings?.autoGenerateSessionTitle !== true) return;
     if (this.session.meta.autoTitleGenerated) return;
     if (!isDefaultDatedSessionName(this.session.meta.name)) return;
@@ -3470,17 +3474,20 @@ export class SessionView extends ItemView {
     this.session.meta.autoTitleGenerated = true;
     try {
       const title = await this.generateSessionTitle(input);
+      if (!titleIsCurrent()) return;
       if (!title) {
         await this.persistSession("Session title flag save failed", true);
         return;
       }
-      const result = await this.store.renameSession(this.sessionFile, title);
+      const result = await this.store.renameSession(sessionFile, title);
+      if (!isCurrent() || this.session !== session ||
+          (this.sessionFile !== sessionFile && this.sessionFile !== result.newSessionFile)) return;
       this.sessionFile = result.newSessionFile;
       this.plugin.rememberActiveSessionFile(result.newSessionFile);
       this.refreshNativeTitle();
     } catch (err) {
       console.warn("[GGAI Stella] session title generation failed:", err);
-      await this.persistSession("Session title flag save failed", true);
+      if (titleIsCurrent()) await this.persistSession("Session title flag save failed", true);
     }
   }
 

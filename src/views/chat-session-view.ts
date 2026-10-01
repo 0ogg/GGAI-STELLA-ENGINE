@@ -54,6 +54,7 @@ import { streamSessionGeneration } from "../session/generation-transport";
 import type { SessionWorkLease } from "../session/work-coordinator";
 import { prepareSessionGeneration } from "../session/generation-preparation";
 import { accumulateGenerationResponse } from "../session/generation-response";
+import { completeSessionGeneration } from "../session/generation-completion";
 import {
   buildChatMessages,
   CHAT_MESSAGE_SEPARATOR,
@@ -3880,26 +3881,28 @@ export class ChatSessionView extends ItemView {
         if (!finished.ok) throw new Error("생성 대상이 변경되어 결과 확정을 중단했습니다.");
         if (blank && !aborted) new Notice("AI 응답이 비어 있어 저장하지 않았습니다.");
         this.generation = null;
-        const saved = await this.persistSession(
-          aborted ? "부분 생성 저장 실패" : "생성 결과 저장 실패",
-          true
-        );
-        this.renderMessages();
-        this.updateSendButton();
-
-        if (saved && !blank && !aborted) {
-          // 확장 생성-완료 훅 — 번역/삽화/요약 확장이 각자 자동 실행을 판정한다
-          // (서로 독립, 레지스트리가 병렬 실행). 결과는 store 이벤트로 이 뷰에 반영.
-          await this.plugin.extensions.runGenerationComplete({
-            sessionFile,
-            nodeId,
-            generatedText,
-            parentText,
-            profile,
-          });
-          // 그룹 챗 자동 연쇄 — 이 스텝이 성공했으면 다음 발화자를 예약한다.
-          if (opts?.chain) this.scheduleAutoChain();
-        }
+        const completionLeaf = session.meta.activeLeafId;
+        const completionNode = session.nodes[completionLeaf];
+        const completionIsCurrent = (): boolean =>
+          !this.closed && this.session === session && !!this.sessionFile &&
+          this.store.ownsSessionWork(session, work) &&
+          session.meta.activeLeafId === completionLeaf && session.nodes[completionLeaf] === completionNode;
+        await completeSessionGeneration({
+          isCurrent: completionIsCurrent,
+          save: () => this.persistSession(
+            aborted ? "부분 생성 저장 실패" : "생성 결과 저장 실패", true
+          ),
+          afterSave: () => {
+            this.renderMessages();
+            this.updateSendButton();
+          },
+          hasContent: !blank,
+          aborted,
+          complete: () => this.plugin.extensions.runGenerationComplete({
+            sessionFile: this.sessionFile!, nodeId, generatedText, parentText, profile,
+          }),
+          afterComplete: () => { if (opts?.chain) this.scheduleAutoChain(); },
+        });
       }
     } finally {
       this.store.releaseSessionGeneration(session, nodeId);
