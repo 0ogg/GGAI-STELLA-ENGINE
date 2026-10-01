@@ -3610,7 +3610,7 @@ export class ChatSessionView extends ItemView {
     if (messageText) {
       const attachments = hasImages ? await this.savePendingImages() : [];
       if (this.session !== session) return;
-      const flatLen = spansToText(buildSpans(this.session)).length;
+      const parentText = spansToText(buildSpans(this.session));
       const node: SessionNode = {
         id: uuidv4(),
         parent: this.session.meta.activeLeafId,
@@ -3621,7 +3621,7 @@ export class ChatSessionView extends ItemView {
             spans: [
               {
                 author: "user",
-                text: (flatLen > 0 ? CHAT_MESSAGE_SEPARATOR : "") + messageText,
+                text: (parentText.length > 0 ? CHAT_MESSAGE_SEPARATOR : "") + messageText,
               },
             ],
           },
@@ -3629,9 +3629,13 @@ export class ChatSessionView extends ItemView {
         createdAt: Date.now(),
         ...(attachments.length ? { attachments } : {}),
       };
-      this.session.nodes[node.id] = node;
-      this.session.meta.activeLeafId = node.id;
-      this.store.clearSessionHistory(this.session);
+      const accepted = this.store.appendSessionMessage(this.session, {
+        expectedLeafId: node.parent!, expectedText: parentText, node,
+      });
+      if (!accepted.ok) {
+        new Notice("메시지를 추가하지 못했습니다. 작성 중인 입력과 첨부는 그대로 남아 있습니다.");
+        return;
+      }
       if (this.inputEl) {
         this.inputEl.value = "";
         this.inputDraft = "";

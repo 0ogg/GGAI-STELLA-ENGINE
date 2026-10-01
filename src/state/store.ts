@@ -40,6 +40,7 @@ import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian
 import { BASE_FOLDER } from "../constants";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { appendSessionMessage, type AppendSessionMessage, type AppendSessionMessageResult } from "../session/message-command";
+import { setSessionNodeSpeaker, type SetSessionNodeSpeaker, type SetSessionNodeSpeakerResult } from "../session/message-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
 import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGeneration } from "../session/generation";
 import { SessionWorkCoordinator, type SessionWorkLease } from "../session/work-coordinator";
@@ -983,7 +984,15 @@ export class StellaStore extends Events {
     this.trigger("scenarios-changed");
   }
 
-  /** Completed QR/proactive messages share acceptance and history invalidation. */
+  /** Speaker metadata does not invalidate text navigation history. */
+  setSessionNodeSpeaker(session: StellaSession, command: SetSessionNodeSpeaker): SetSessionNodeSpeakerResult {
+    if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
+    const result = setSessionNodeSpeaker(session, command);
+    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    return result;
+  }
+
+  /** Completed messages share acceptance and history invalidation across all hosts. */
   appendSessionMessage(session: StellaSession, command: AppendSessionMessage): AppendSessionMessageResult {
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = appendSessionMessage(session, command);

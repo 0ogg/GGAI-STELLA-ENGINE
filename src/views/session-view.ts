@@ -2854,7 +2854,7 @@ export class SessionView extends ItemView {
     await this.commitPending({ force: true });
     if (!this.session) return;
 
-    const flatLen = spansToText(buildSpans(this.session)).length;
+    const parentText = spansToText(buildSpans(this.session));
     const node: SessionNode = {
       id: uuidv4(),
       parent: this.session.meta.activeLeafId,
@@ -2862,19 +2862,23 @@ export class SessionView extends ItemView {
       patches: [
         {
           op: "append",
-          spans: [{ author: "user", text: (flatLen > 0 ? "\n\n" : "") + body }],
+          spans: [{ author: "user", text: (parentText.length > 0 ? "\n\n" : "") + body }],
         },
       ],
       createdAt: Date.now(),
     };
-    this.session.nodes[node.id] = node;
-    this.session.meta.activeLeafId = node.id;
-    this.store.clearSessionHistory(this.session);
+    const accepted = this.store.appendSessionMessage(this.session, {
+      expectedLeafId: node.parent!, expectedText: parentText, node,
+    });
+    if (!accepted.ok) {
+      new Notice("세션이 변경되었거나 생성 중이어서 빠른 답장을 추가하지 못했습니다.");
+      return;
+    }
 
     this.baselineSpans = buildSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
 
-    await this.persistSession("빠른 답장 저장 실패");
+    const saved = await this.persistSession("빠른 답장 저장 실패");
     this.followTail = true;
     this.redrawBodyPreservingCaret();
     this.updateToolbar();
@@ -2885,6 +2889,7 @@ export class SessionView extends ItemView {
       ? `${this.pendingUserText}\n${body}`
       : body;
     this.pendingUserNodeId = node.id;
+    if (!saved) return;
     if (send) await this.handleContinue();
     else this.flushPendingUserText();
   }

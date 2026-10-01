@@ -11,6 +11,25 @@ export type AppendSessionMessageResult =
   | { ok: true; node: SessionNode }
   | { ok: false; reason: "busy" | "stale-document" | "duplicate-id" | "invalid-node" };
 
+export interface SetSessionNodeSpeaker {
+  nodeId: string;
+  expectedSpeaker: string | undefined;
+  speaker: string;
+}
+export type SetSessionNodeSpeakerResult =
+  | { ok: true }
+  | { ok: false; reason: "busy" | "stale-node" | "invalid-speaker" };
+
+/** Metadata-only mutation: preserve text, attachments, node identity and branch history. */
+export function setSessionNodeSpeaker(session: StellaSession, input: SetSessionNodeSpeaker): SetSessionNodeSpeakerResult {
+  const node = Object.prototype.hasOwnProperty.call(session.nodes, input.nodeId)
+    ? session.nodes[input.nodeId] : undefined;
+  if (!node || node.speaker !== input.expectedSpeaker) return { ok: false, reason: "stale-node" };
+  if (typeof input.speaker !== "string" || !input.speaker.trim()) return { ok: false, reason: "invalid-speaker" };
+  node.speaker = input.speaker;
+  return { ok: true };
+}
+
 /** Accept a completed message atomically; never rebuild existing nodes or unknown fields. */
 export function appendSessionMessage(session: StellaSession, input: AppendSessionMessage): AppendSessionMessageResult {
   const source = input.node;

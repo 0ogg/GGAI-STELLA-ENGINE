@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
-import { appendSessionMessage, type AppendSessionMessage } from "../src/session/message-command";
+import { appendSessionMessage, setSessionNodeSpeaker, type AppendSessionMessage } from "../src/session/message-command";
 import type { StellaSession } from "../src/types/session";
 import * as sessionText from "../src/util/session-text";
 
@@ -32,6 +32,16 @@ function load(relative: string, deps: Record<string, unknown>, extra = ""): any 
   return exports;
 }
 async function main() {
+  const speakerSession = fixture(), speakerNode = speakerSession.nodes.root;
+  const speakerBefore = JSON.stringify(speakerSession);
+  assert.equal(setSessionNodeSpeaker(speakerSession, { nodeId: "missing", expectedSpeaker: undefined, speaker: "member" }).ok, false);
+  assert.equal(setSessionNodeSpeaker(speakerSession, { nodeId: "root", expectedSpeaker: "other", speaker: "member" }).ok, false);
+  assert.equal(setSessionNodeSpeaker(speakerSession, { nodeId: "root", expectedSpeaker: undefined, speaker: "" }).ok, false);
+  assert.equal(JSON.stringify(speakerSession), speakerBefore);
+  assert.equal(setSessionNodeSpeaker(speakerSession, { nodeId: "root", expectedSpeaker: undefined, speaker: "member" }).ok, true);
+  assert.equal(speakerSession.nodes.root, speakerNode);
+  assert.equal(speakerSession.meta.activeLeafId, "root");
+  assert.equal(sessionText.spansToText(sessionText.buildSpans(speakerSession)), "원문");
   for (const mode of ["novel", "chat"]) {
     const s = fixture(mode), root = s.nodes.root, meta = s.meta, nodes = s.nodes;
     const input = command();
@@ -97,7 +107,7 @@ async function main() {
       meta: { scenarioName: "Guide" }, updatedVariables: { next: "yes" }, output: { updatedTimingStates: {} },
     }) },
   };
-  const qr = load("src/services/qr-runner.ts", deps, "\nexport { appendSessionMessage as testAppend };");
+  const qr = load("src/services/qr-runner.ts", deps, "\nexport { appendSessionMessage as testAppend, runSendAs as testSendAs };");
   for (const mode of ["chat", "novel"]) for (const author of ["ai", "user"]) {
     active = fixture(mode); events = [];
     const result = await qr.testAppend({ plugin }, "session.json", "RAW", author);
@@ -110,6 +120,77 @@ async function main() {
   active = fixture(); busy = true; events = [];
   await assert.rejects(qr.testAppend({ plugin }, "session.json", "RAW"), /QR 메시지/);
   assert.ok(!events.includes("save")); busy = false;
+
+  plugin.store.getGroupById = async () => ({ group: { members: [{ scenarioId: "member" }] } });
+  plugin.store.getScenarios = async () => [{ scenario: { data: { name: "Guide", extensions: { stella: { id: "member" } } } } }];
+  plugin.store.setSessionNodeSpeaker = (s: StellaSession, input: any) => {
+    events.push("speaker");
+    return busy ? { ok: false, reason: "busy" } : setSessionNodeSpeaker(s, input);
+  };
+  plugin.ai = { getProfileById: () => ({ id: "p" }) };
+  active = fixture(); active.meta.groupId = "group"; events = [];
+  await qr.testSendAs({ plugin, host: { sessionFile: () => "session.json" }, macro: {} }, "Guide", "RAW");
+  assert.equal(active.nodes[active.meta.activeLeafId].speaker, "member");
+  assert.deepEqual(events, ["flush", "regex", "command", "save", "speaker", "save", "complete"]);
+
+  // Execute native host methods in isolation: real method bodies, injected UI boundaries.
+  function hostMethod(file: string, name: string): Function {
+    const source = fs.readFileSync(path.join(process.cwd(), file), "utf8");
+    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const cls = ast.statements.find(ts.isClassDeclaration)!;
+    const method = cls.members.find(m => ts.isMethodDeclaration(m) && m.name.getText(ast) === name)!;
+    const output = ts.transpileModule("export class Host { " + method.getText(ast) + " }", {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    });
+    const exports: any = {};
+    vm.runInNewContext(output.outputText, { exports, ...sessionText,
+      uuidv4: () => "host-node", CHAT_MESSAGE_SEPARATOR: "\n\n", Notice: class {} });
+    return exports.Host.prototype[name];
+  }
+  const novelAppend = hostMethod("src/views/session-view.ts", "applyQuickReplyText");
+  const chatSend = hostMethod("src/views/chat-session-view.ts", "sendMessage");
+  for (const mode of ["novel", "chat"]) for (const rejected of [false, true]) for (const saved of [false, true]) {
+    const s = fixture(mode), calls: string[] = [];
+    const attachment = { kind: "image", path: "assets/p.png", mediaType: "image/png", caption: "그림" };
+    const host: any = {
+      session: s, sessionFile: "session.json", generation: null,
+      inputDraft: "입력", inputEl: { value: "입력" }, pendingImages: [attachment],
+      store: {
+        ownsSessionWork: () => true,
+        appendSessionMessage: (session: StellaSession, c: AppendSessionMessage) => {
+          calls.push("command");
+          return rejected ? { ok: false, reason: "busy" } : appendSessionMessage(session, c);
+        },
+      },
+      plugin: { extensions: { runUserText: () => { calls.push("user-hook"); } } },
+      commitPending: async () => {}, flushPendingEdits: async () => {}, bidirectional: () => false,
+      cancelAutoChain: () => {}, savePendingImages: async () => [attachment],
+      autosizeInput: () => {}, clearPendingImages: () => { host.pendingImages = []; },
+      persistSession: async () => { calls.push("save"); return saved; },
+      renderMessages: () => {}, redrawBodyPreservingCaret: () => {}, updateToolbar: () => {},
+      isGroupChat: () => false, chooseSpeakerForNext: () => undefined,
+      runGeneration: async () => { calls.push("generate"); },
+      handleContinue: async () => { calls.push("generate"); },
+      flushPendingUserText: () => { calls.push("user-hook"); },
+    };
+    if (mode === "novel") await novelAppend.call(host, "입력", true);
+    else await chatSend.call(host, {});
+    assert.equal(s.meta.activeLeafId, rejected ? "root" : "host-node");
+    assert.equal(calls.includes("save"), !rejected);
+    assert.equal(calls.includes("generate"), !rejected && saved);
+    if (rejected) {
+      assert.equal(host.inputDraft, "입력");
+      assert.equal(host.pendingImages.length, 1);
+      assert.ok(!calls.includes("user-hook"));
+    } else {
+      assert.equal(sessionText.spansToText(sessionText.buildSpans(s)), "원문\n\n입력");
+      if (mode === "chat") {
+        assert.deepEqual(s.nodes["host-node"].attachments, [attachment]);
+        assert.notEqual(s.nodes["host-node"].attachments![0], attachment);
+        assert.equal(calls.includes("user-hook"), saved);
+      }
+    }
+  }
 
   let mutateDuringAi = false;
   plugin.ai = { chat: async () => {

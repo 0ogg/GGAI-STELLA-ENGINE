@@ -241,6 +241,19 @@ for (const filename of ["qr-runner.ts", "proactive-service.ts"]) {
   assert.match(body, /if \(result.ok\)\s*\{\s*this.clearSessionHistory\(session\)/);
 }
 
+for (const [filename, method] of [["session-view.ts", "applyQuickReplyText"], ["chat-session-view.ts", "sendMessage"]]) {
+  const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
+  const start = source.indexOf("  private async " + method + "(");
+  const body = source.slice(start, source.indexOf("\n  }", start));
+  assert.match(body, /this\.store\.appendSessionMessage\(/);
+  assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|this\.session\.meta\.activeLeafId\s*=/);
+}
+{
+  const source = readFileSync(path.join(root, "src", "services", "qr-runner.ts"), "utf8");
+  assert.match(source, /\.store\.setSessionNodeSpeaker\(/);
+  assert.doesNotMatch(source, /session\.nodes\[[^\]]+\]\.speaker\s*=/);
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {

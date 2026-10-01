@@ -1110,9 +1110,13 @@ async function runSendAs(
   if (!appended) return text;
 
   const { session, nodeId } = appended;
+  const expectedSpeaker = session.nodes[nodeId]?.speaker;
   const speakerId = await resolveSpeakerId(state, session, name);
   if (speakerId) {
-    session.nodes[nodeId].speaker = speakerId;
+    const accepted = state.plugin.store.setSessionNodeSpeaker(session, {
+      nodeId, expectedSpeaker, speaker: speakerId,
+    });
+    if (!accepted.ok) throw new Error("QR 메시지의 발화자를 지정하지 못했습니다.");
     await state.plugin.store.saveSession(file, session);
   } else if (name && name !== (state.macro.char ?? "")) {
     await state.plugin.store.patchSessionNodeMeta(file, nodeId, {
