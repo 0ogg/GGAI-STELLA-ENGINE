@@ -2461,9 +2461,14 @@ export class ChatSessionView extends ItemView {
       patches: [{ op: "replace", from, to, spans: [{ author: "user", text }] }],
       createdAt: Date.now(),
     };
-    this.session.nodes[node.id] = node;
-    this.session.meta.activeLeafId = node.id;
-    this.store.clearSessionHistory(this.session);
+    const accepted = this.store.applySessionEdit(this.session, {
+      id: node.id, expectedLeafId: node.parent!, expectedText: flat,
+      kind: "user-edit", patches: node.patches, createdAt: node.createdAt,
+    });
+    if (!accepted.ok) {
+      new Notice("본문이 변경되었거나 생성 중이어서 적용할 수 없습니다.");
+      return false;
+    }
     await this.persistSession("문단 재생성 적용 실패");
     this.renderMessages();
     return true;

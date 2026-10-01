@@ -254,6 +254,19 @@ for (const [filename, method] of [["session-view.ts", "applyQuickReplyText"], ["
   assert.doesNotMatch(source, /session\.nodes\[[^\]]+\]\.speaker\s*=/);
 }
 
+for (const [filename, methods] of [
+  ["session-view.ts", ["applyParagraphRegen", "performTranslationStructuralDelete"]],
+  ["chat-session-view.ts", ["applyRangeReplace"]],
+]) {
+  const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
+  for (const method of methods) {
+    const start = source.indexOf("  private async " + method + "(");
+    const body = source.slice(start, source.indexOf("\n  }", start));
+    assert.match(body, /this\.store\.applySessionEdit\(/);
+    assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|this\.session\.meta\.activeLeafId\s*=/);
+  }
+}
+
 console.log("architecture rules harness passed");
 
 function walk(dir) {

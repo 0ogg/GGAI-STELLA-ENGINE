@@ -6,6 +6,8 @@ import ts from "typescript";
 import { appendSessionMessage, setSessionNodeSpeaker, type AppendSessionMessage } from "../src/session/message-command";
 import type { StellaSession } from "../src/types/session";
 import * as sessionText from "../src/util/session-text";
+import { applySessionEdit } from "../src/session/edit-command";
+import * as translationTools from "../src/util/translate-paragraphs";
 
 function fixture(mode = "chat"): StellaSession {
   return JSON.parse(JSON.stringify({
@@ -143,7 +145,7 @@ async function main() {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     });
     const exports: any = {};
-    vm.runInNewContext(output.outputText, { exports, ...sessionText,
+    vm.runInNewContext(output.outputText, { exports, ...sessionText, ...translationTools,
       uuidv4: () => "host-node", CHAT_MESSAGE_SEPARATOR: "\n\n", Notice: class {} });
     return exports.Host.prototype[name];
   }
@@ -189,6 +191,59 @@ async function main() {
         assert.notEqual(s.nodes["host-node"].attachments![0], attachment);
         assert.equal(calls.includes("user-hook"), saved);
       }
+    }
+  }
+
+  for (const rejected of [false, true]) {
+    function editHost() {
+      const s = fixture("novel");
+      const calls: string[] = [];
+      return {
+        session: s, sessionFile: "s", generation: null, baselineText: "원문",
+        baselineSpans: sessionText.buildSpans(s), calls,
+        store: { applySessionEdit: (session: StellaSession, c: any) =>
+          rejected ? { ok: false, reason: "busy" } : applySessionEdit(session, c) },
+        commitPending: async (options: any) => { assert.equal(options.force, true); },
+        persistSession: async () => { calls.push("save"); return true; },
+        refreshDisplayBaseline: () => {}, renderBodySpans: () => {},
+        preserveReadingPosition: (render: Function) => { calls.push("render"); render(); },
+        renderMessages: () => { calls.push("render"); }, updateToolbar: () => {},
+      };
+    }
+    for (const [file, method] of [["session-view.ts", "applyParagraphRegen"], ["chat-session-view.ts", "applyRangeReplace"]]) {
+      const host = editHost();
+      const result = await hostMethod("src/views/" + file, method).call(host, 0, 2, "원문", "새글");
+      assert.equal(result, !rejected);
+      assert.equal(sessionText.spansToText(sessionText.buildSpans(host.session)), rejected ? "원문" : "새글");
+      assert.equal(host.calls.includes("save"), !rejected);
+      assert.equal(host.calls.includes("render"), !rejected);
+    }
+    const host: any = editHost();
+    host.session.nodes.root.patches = [{ op: "append", spans: [{ author: "ai", text: "First\n\nSecond\n\nThird" }] }];
+    host.baselineSpans = sessionText.buildSpans(host.session);
+    host.baselineText = sessionText.spansToText(host.baselineSpans);
+    host.translations = { paragraphs: {}, pendingReflections: { second: { source: "Second", text: "둘" } } };
+    host.proPendingDraft = "초고"; host.proPendingEl = { textContent: "초고" };
+    host.rangeCoversElement = (_r: unknown, el: any) => el.full;
+    host.selectionOffsetsWithin = () => ({ start: 0, end: 1 });
+    host.bidirectionalWriting = () => true;
+    host.saveTranslationsSuppressed = async () => { host.calls.push("translations"); };
+    host.updateViewToggleBtn = () => {};
+    const blocks = [
+      { hash: "first", offset: 0, source: "First", baseline: "첫글", el: { textContent: "첫글", full: false } },
+      { hash: "second", offset: 7, source: "Second", baseline: "둘", el: { textContent: "둘", full: true } },
+    ];
+    const before = JSON.stringify(host.translations);
+    await hostMethod("src/views/session-view.ts", "performTranslationStructuralDelete").call(host, {}, blocks, true);
+    assert.equal(sessionText.spansToText(sessionText.buildSpans(host.session)), rejected ? host.baselineText : "First\n\nThird");
+    assert.equal(host.proPendingDraft, rejected ? "초고" : "고");
+    assert.equal(blocks[0].baseline, rejected ? "첫글" : "글");
+    if (rejected) {
+      assert.equal(JSON.stringify(host.translations), before);
+      assert.deepEqual(host.calls, []);
+    } else {
+      assert.ok(host.calls.includes("translations"));
+      assert.ok(!host.translations.pendingReflections.second);
     }
   }
 

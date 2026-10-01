@@ -5033,11 +5033,13 @@ export class SessionView extends ItemView {
       }
     }
 
+    // 원문 명령이 거절되면 번역·초고도 그대로 둔다. 승인 전에는 변경을 모으기만 한다.
+    const applyTranslationChanges: Array<() => void> = [];
     // 초고 영역 — 선택에 걸친 부분을 초고에서 잘라낸다.
     if (pendingHit && this.proPendingEl) {
       const draft = this.proPendingEl.textContent ?? this.proPendingDraft;
       const { start, end } = this.selectionOffsetsWithin(range, this.proPendingEl);
-      this.proPendingDraft = draft.slice(0, start) + draft.slice(end);
+      applyTranslationChanges.push(() => { this.proPendingDraft = draft.slice(0, start) + draft.slice(end); });
     }
 
     // 문단 분류: 전부 선택 = 구조 삭제 / 부분 선택(양끝) = 한국어 수정본으로.
@@ -5056,18 +5058,20 @@ export class SessionView extends ItemView {
       if (remain.trim() === "") {
         fullyCovered.push(b); // 남는 게 없으면 통째 삭제로 승격
       } else {
-        recordTranslationVariant(this.translations, {
-          hash: b.hash,
-          source: b.source,
-          text: remain,
-          kind: "user-edit",
+        applyTranslationChanges.push(() => {
+          recordTranslationVariant(this.translations!, {
+            hash: b.hash,
+            source: b.source,
+            text: remain,
+            kind: "user-edit",
+          });
+          // 부분 삭제로 생긴 수정본도 대기함에 실체로 — 반영 전 유실 방지.
+          // (대기함은 양방향 번역의 원장 반영 큐다. 꺼져 있으면 번역문 수정으로만 남는다.)
+          if (this.bidirectionalWriting()) {
+            upsertPendingReflection(this.translations!, b.hash, b.source, remain);
+          }
+          b.baseline = remain;
         });
-        // 부분 삭제로 생긴 수정본도 대기함에 실체로 — 반영 전 유실 방지.
-        // (대기함은 양방향 번역의 원장 반영 큐다. 꺼져 있으면 번역문 수정으로만 남는다.)
-        if (this.bidirectionalWriting()) {
-          upsertPendingReflection(this.translations, b.hash, b.source, remain);
-        }
-        b.baseline = remain;
         translationsChanged = true;
         if (!caretInBlock) caretInBlock = { hash: b.hash, offset: start };
       }
@@ -5077,10 +5081,10 @@ export class SessionView extends ItemView {
     if (fullyCovered.length > 0) {
       // 지워지는 문단의 반영 대기 건도 함께 정리 (유령 대기 방지).
       if (this.translations.pendingReflections) {
-        clearPendingReflections(
-          this.translations,
+        applyTranslationChanges.push(() => clearPendingReflections(
+          this.translations!,
           fullyCovered.map((b) => b.hash)
-        );
+        ));
         translationsChanged = true;
       }
       fullyCovered.sort((a, b) => a.offset - b.offset);
@@ -5116,11 +5120,17 @@ export class SessionView extends ItemView {
           .map((r) => ({ op: "delete" as const, from: r.from, to: r.to })),
         createdAt: Date.now(),
       };
-      this.session.nodes[node.id] = node;
-      this.session.meta.activeLeafId = node.id;
-      this.store.clearSessionHistory(this.session);
-      await this.persistSession("문단 삭제 저장 실패");
+      const accepted = this.store.applySessionEdit(this.session, {
+        id: node.id, expectedLeafId: node.parent!, expectedText: this.baselineText,
+        kind: "user-edit", patches: node.patches, createdAt: node.createdAt,
+      });
+      if (!accepted.ok) {
+        new Notice("본문이 변경되었거나 생성 중이어서 삭제를 취소했습니다.");
+        return;
+      }
     }
+    for (const apply of applyTranslationChanges) apply();
+    if (fullyCovered.length > 0) await this.persistSession("문단 삭제 저장 실패");
     if (translationsChanged) await this.saveTranslationsSuppressed();
 
     // 로컬 재구성 + 커서를 삭제 지점의 다음 문단 머리로.
@@ -6620,7 +6630,7 @@ export class SessionView extends ItemView {
       new Notice("생성 중에는 적용할 수 없습니다.");
       return false;
     }
-    await this.commitPending();
+    await this.commitPending({ force: true });
     // 패널이 열린 사이 본문이 바뀌었으면(외부 편집 등) 잘못된 구간을 지우지 않게 중단.
     if (this.baselineText.slice(from, to) !== expected) {
       new Notice("본문이 바뀌어 적용할 수 없습니다. 문단을 다시 선택해주세요.");
@@ -6639,9 +6649,14 @@ export class SessionView extends ItemView {
       patches: [patch],
       createdAt: Date.now(),
     };
-    this.session.nodes[node.id] = node;
-    this.session.meta.activeLeafId = node.id;
-    this.store.clearSessionHistory(this.session);
+    const accepted = this.store.applySessionEdit(this.session, {
+      id: node.id, expectedLeafId: node.parent!, expectedText: this.baselineText,
+      kind: "user-edit", patches: node.patches, createdAt: node.createdAt,
+    });
+    if (!accepted.ok) {
+      new Notice("본문이 변경되었거나 생성 중이어서 적용할 수 없습니다.");
+      return false;
+    }
     this.baselineSpans = applyPatch(this.baselineSpans, patch);
     this.baselineText = spansToText(this.baselineSpans);
     await this.persistSession("문단 재생성 적용 실패");
