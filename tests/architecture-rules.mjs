@@ -299,6 +299,20 @@ for (const [filename, methods] of [
   const tree = readFileSync(path.join(root, "src", "util", "session-tree.ts"), "utf8");
   assert.doesNotMatch(view + tree, /mergeTrailingUserWrites/, "Generation must preserve authored node identities and addon targets");
 }
+for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
+  const source = readFileSync(path.join(root, "src", "views", filename), "utf8");
+  assert.match(source, /this.store.patchSessionControls\(/);
+  assert.doesNotMatch(source, /this.session.meta.(translation|illustration|proactive|autoTitleGenerated)\s*=(?!=)/);
+}
+{
+  const source = readFileSync(path.join(root, "src", "state", "store.ts"), "utf8");
+  for (const method of ["patchSessionControls", "setSessionNodeFavorite"]) {
+    const start = source.indexOf("  " + method + "(");
+    const body = source.slice(start, source.indexOf("\n  }", start));
+    assert.match(body, /session.meta.modifiedAt/);
+    assert.doesNotMatch(body, /clearSessionHistory/);
+  }
+}
 console.log("architecture rules harness passed");
 
 function walk(dir) {

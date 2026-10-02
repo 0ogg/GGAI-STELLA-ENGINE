@@ -2050,7 +2050,7 @@ export class ChatSessionView extends ItemView {
     const current = this.session.meta.translation ?? {};
     if (current.enabled !== true) return;
     const translation = { ...current, auto: current.auto !== true };
-    this.session.meta.translation = translation;
+    this.store.patchSessionControls(this.session, { translation });
     this.updateToolbar();
     new Notice(translation.auto ? "자동 번역 켜짐" : "자동 번역 꺼짐");
     await this.plugin.patchActiveSettings({ translation }, this.sessionFile, {
@@ -2062,10 +2062,10 @@ export class ChatSessionView extends ItemView {
   private async toggleProactive(): Promise<void> {
     if (!this.session) return;
     const next = this.session.meta.proactive?.enabled !== true;
-    this.session.meta.proactive = {
+    this.store.patchSessionControls(this.session, { proactive: {
       ...(this.session.meta.proactive ?? {}),
       enabled: next,
-    };
+    } });
     this.updateToolbar();
     new Notice(
       next
@@ -2079,10 +2079,10 @@ export class ChatSessionView extends ItemView {
   private async toggleProactiveRealtime(): Promise<void> {
     if (!this.session) return;
     const next = this.session.meta.proactive?.realtime !== true;
-    this.session.meta.proactive = {
+    this.store.patchSessionControls(this.session, { proactive: {
       ...(this.session.meta.proactive ?? {}),
       realtime: next,
-    };
+    } });
     this.updateToolbar();
     new Notice(
       next
@@ -2098,7 +2098,7 @@ export class ChatSessionView extends ItemView {
     const current = this.session.meta.illustration ?? {};
     if (current.enabled !== true) return;
     const illustration = { ...current, auto: current.auto !== true };
-    this.session.meta.illustration = illustration;
+    this.store.patchSessionControls(this.session, { illustration });
     this.updateToolbar();
     new Notice(illustration.auto ? "자동 삽화 켜짐" : "자동 삽화 꺼짐");
     await this.plugin.patchActiveSettings({ illustration }, this.sessionFile, {

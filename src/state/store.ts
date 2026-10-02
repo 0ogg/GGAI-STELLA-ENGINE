@@ -41,6 +41,7 @@ import { BASE_FOLDER } from "../constants";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { appendSessionMessage, type AppendSessionMessage, type AppendSessionMessageResult } from "../session/message-command";
 import { seedSessionTail, type SeedSessionTail, type SeedSessionTailResult } from "../session/seed-command";
+import { patchSessionControls, setSessionNodeFavorite, type SessionControlPatch } from "../session/control-command";
 import { pruneSessionTree, type PruneSessionTree, type PruneSessionTreeResult } from "../session/tree-command";
 import { setSessionNodeSpeaker, type SetSessionNodeSpeaker, type SetSessionNodeSpeakerResult } from "../session/message-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
@@ -986,6 +987,18 @@ export class StellaStore extends Events {
     this.trigger("scenarios-changed");
   }
 
+  /** Synchronous control changes preserve optimistic UI and text undo history. */
+  patchSessionControls(session: StellaSession, patch: SessionControlPatch): void {
+    patchSessionControls(session, patch);
+    session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+  }
+
+  setSessionNodeFavorite(session: StellaSession, nodeId: string, favorite: boolean): boolean {
+    if (!setSessionNodeFavorite(session, nodeId, favorite)) return false;
+    session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    return true;
+  }
+
   /** Confirmation scope is revalidated before any destructive tree change. */
   pruneSessionTree(session: StellaSession, command: PruneSessionTree): PruneSessionTreeResult {
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
@@ -1871,7 +1884,7 @@ export class StellaStore extends Events {
     if (!session) return;
     const node = session.nodes[nodeId];
     if (!node) return;
-    node.favorite = !node.favorite;
+    this.setSessionNodeFavorite(session, nodeId, !node.favorite);
     await this.saveSession(file, session);
   }
 

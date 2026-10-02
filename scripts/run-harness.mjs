@@ -13,6 +13,7 @@ const testNames = [
   "session-pro-command",
   "session-seed-command",
   "session-tree-command",
+  "session-control-command",
   "session-presentation",
   "session-navigation",
   "session-generation",

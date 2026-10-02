@@ -3351,7 +3351,7 @@ export class SessionView extends ItemView {
     if (this.session.meta.autoTitleGenerated) return;
     if (!isDefaultDatedSessionName(this.session.meta.name)) return;
 
-    this.session.meta.autoTitleGenerated = true;
+    this.store.patchSessionControls(this.session, { autoTitleGenerated: true });
     try {
       const title = await this.generateSessionTitle(input);
       if (!titleIsCurrent()) return;
@@ -3488,7 +3488,7 @@ export class SessionView extends ItemView {
     if (!this.session || !this.sessionFile) return;
     const cur = this.session.nodes[this.session.meta.activeLeafId];
     if (!cur) return;
-    cur.favorite = !cur.favorite;
+    this.store.setSessionNodeFavorite(this.session, cur.id, !cur.favorite);
     await this.persistSession("Node favorite save failed");
     this.updateToolbar();
   }
@@ -5430,7 +5430,7 @@ export class SessionView extends ItemView {
     if (current.enabled !== true) return;
     const translation = { ...current, auto: current.auto !== true };
     // 낙관적 갱신 — 삽화 토글과 같은 이유(동기화 폴더 저장 지연으로 UI 를 막지 않는다).
-    this.session.meta.translation = translation;
+    this.store.patchSessionControls(this.session, { translation });
     this.updateToolbar();
     new Notice(translation.auto ? "자동 번역 켜짐" : "자동 번역 꺼짐");
     await this.plugin.patchActiveSettings({ translation }, this.sessionFile, {
@@ -5460,7 +5460,7 @@ export class SessionView extends ItemView {
     // 동기화 폴더에서 불규칙하게 느릴 수 있으므로 UI 를 막지 않고 백그라운드로 넘긴다.
     // this.session 은 store 캐시와 같은 객체라 patchActiveSettings 가 같은 patch 로
     // 다시 써도 정합성이 유지된다.
-    this.session.meta.illustration = illustration;
+    this.store.patchSessionControls(this.session, { illustration });
     this.updateToolbar();
     new Notice(illustration.auto ? "자동 삽화 켜짐" : "자동 삽화 꺼짐");
     await this.plugin.patchActiveSettings({ illustration }, this.sessionFile, {
