@@ -283,6 +283,17 @@ for (const [filename, methods] of [
   assert.match(body, /if \(result.ok\)/);
   assert.match(body, /clearSessionHistory/);
 }
+{
+  const source = readFileSync(path.join(root, "src", "views", "detail", "branch-section.ts"), "utf8");
+  assert.match(source, /\.store\.pruneSessionTree\(/);
+  assert.doesNotMatch(source, /delete session.nodes\[|session.meta.activeLeafId\s*=(?!=)/);
+  const dashboard = readFileSync(path.join(root, "src", "views", "dashboard-view.ts"), "utf8");
+  const start = dashboard.indexOf("  private async jumpToIllustrationBranch(");
+  const body = dashboard.slice(start, dashboard.indexOf("\n  }", start));
+  assert.match(body, /prepareSessionTreeChange/);
+  assert.match(body, /\.store.navigateSession\(/);
+  assert.doesNotMatch(body, /session.meta.activeLeafId\s*=(?!=)/);
+}
 console.log("architecture rules harness passed");
 
 function walk(dir) {

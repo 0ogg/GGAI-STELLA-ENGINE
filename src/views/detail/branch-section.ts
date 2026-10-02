@@ -1018,9 +1018,11 @@ export class BranchSection {
     if (!confirmed) return;
 
     try {
-      for (const id of deleteIds) delete session.nodes[id];
-      session.meta.activeLeafId = nodeId;
-      this.plugin.store.clearSessionHistory(session);
+      const accepted = this.plugin.store.pruneSessionTree(session, {
+        expectedLeafId: session.meta.activeLeafId, nodeId,
+        action: "delete-descendants", expectedDeleteIds: deleteIds,
+      });
+      if (!accepted.ok) { new Notice("분기 상태가 변경되었거나 생성 중이어서 삭제하지 않았습니다."); return; }
       this.expandedNodeId = nodeId;
       await this.plugin.store.saveSession(file, session);
       new Notice("\uD558\uC704 \uB178\uB4DC " + deleteIds.length + "\uAC1C\uB97C \uC0AD\uC81C\uD588\uC2B5\uB2C8\uB2E4.");
@@ -1053,9 +1055,11 @@ export class BranchSection {
     if (!confirmed) return;
 
     try {
-      for (const id of deleteIds) delete session.nodes[id];
-      session.meta.activeLeafId = nodeId;
-      this.plugin.store.clearSessionHistory(session);
+      const accepted = this.plugin.store.pruneSessionTree(session, {
+        expectedLeafId: session.meta.activeLeafId, nodeId,
+        action: "keep-line", expectedDeleteIds: deleteIds,
+      });
+      if (!accepted.ok) { new Notice("분기 상태가 변경되었거나 생성 중이어서 삭제하지 않았습니다."); return; }
       this.expandedNodeId = nodeId;
       await this.plugin.store.saveSession(file, session);
       new Notice("\uC774 \uB77C\uC778\uB9CC \uB0A8\uAE30\uACE0 " + deleteIds.length + "\uAC1C \uB178\uB4DC\uB97C \uC0AD\uC81C\uD588\uC2B5\uB2C8\uB2E4.");

@@ -41,6 +41,7 @@ import { BASE_FOLDER } from "../constants";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { appendSessionMessage, type AppendSessionMessage, type AppendSessionMessageResult } from "../session/message-command";
 import { seedSessionTail, type SeedSessionTail, type SeedSessionTailResult } from "../session/seed-command";
+import { pruneSessionTree, type PruneSessionTree, type PruneSessionTreeResult } from "../session/tree-command";
 import { setSessionNodeSpeaker, type SetSessionNodeSpeaker, type SetSessionNodeSpeakerResult } from "../session/message-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
 import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGeneration } from "../session/generation";
@@ -983,6 +984,17 @@ export class StellaStore extends Events {
     }
     this.trigger("session-deleted", sessionFile);
     this.trigger("scenarios-changed");
+  }
+
+  /** Confirmation scope is revalidated before any destructive tree change. */
+  pruneSessionTree(session: StellaSession, command: PruneSessionTree): PruneSessionTreeResult {
+    if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
+    const result = pruneSessionTree(session, command);
+    if (result.ok) {
+      this.clearSessionHistory(session);
+      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    }
+    return result;
   }
 
   /** Newly created episode body is accepted as one chain, not incremental writes. */

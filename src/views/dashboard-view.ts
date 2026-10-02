@@ -34,7 +34,6 @@ import {
   removeIllustrationVariant,
   toggleIllustrationFavorite,
 } from "../util/illustrations";
-import { getDeepestLatestDescendant } from "../util/session-tree";
 import {
   IllustrationGalleryModal,
   illustrationCaption,
@@ -2283,12 +2282,14 @@ export class DashboardView extends ItemView {
     nodeId: string
   ): Promise<void> {
     try {
-      const session = await this.store.getSession(sessionFile);
+      const session = await this.plugin.prepareSessionTreeChange(sessionFile);
       if (session && session.nodes[nodeId]) {
-        const leaf =
-          getDeepestLatestDescendant(session, nodeId) ?? session.nodes[nodeId];
-        if (session.meta.activeLeafId !== leaf.id) {
-          session.meta.activeLeafId = leaf.id;
+        const accepted = this.store.navigateSession(session, {
+          expectedLeafId: session.meta.activeLeafId,
+          action: "select", nodeId, latestDescendant: true,
+        });
+        if (!accepted.ok) { new Notice("현재 분기로 이동할 수 없습니다."); return; }
+        if (accepted.from !== accepted.to) {
           await this.store.saveSession(sessionFile, session);
         }
       }
