@@ -110,7 +110,7 @@ export class VariablesService {
     // 저장 직전에 세션을 다시 읽는다 — 기록을 쓰는 동안 바뀌었을 수 있다.
     const fresh = await this.plugin.store.getSession(sessionFile).catch(() => null);
     if (!fresh) return;
-    fresh.meta.variables = this.resolveFor(fresh, log);
+    this.plugin.store.patchSessionMetadata(fresh, { variables: this.resolveFor(fresh, log) });
     await this.plugin.store.saveSession(sessionFile, fresh, {
       kinds: ["settings"],
     });

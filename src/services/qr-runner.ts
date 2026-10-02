@@ -178,7 +178,7 @@ export async function runQuickReplyScript(
         // 저장 직전에 다시 읽는다 — 실행 중(모달 대기 / AI 생성) 세션이 바뀌었을 수 있다.
         const fresh = await plugin.store.getSession(sessionFile).catch(() => null);
         if (fresh) {
-          fresh.meta.variables = state.vars;
+          plugin.store.patchSessionMetadata(fresh, { variables: state.vars });
           await plugin.store.saveSession(sessionFile, fresh, { kinds: ["settings"] });
         }
       }

@@ -524,11 +524,9 @@ export class ScenarioSection {
       await this.guard.runSave(async () => {
         const session = await this.plugin.store.getSession(file);
         if (!session) return;
-        if (id) session.meta.authorNoteTemplateId = id;
-        else delete session.meta.authorNoteTemplateId;
-        if (this.session) {
-          if (id) this.session.meta.authorNoteTemplateId = id;
-          else delete this.session.meta.authorNoteTemplateId;
+        this.plugin.store.patchSessionMetadata(session, { authorNoteTemplateId: id || undefined });
+        if (this.session && this.session !== session) {
+          this.plugin.store.patchSessionMetadata(this.session, { authorNoteTemplateId: id || undefined });
         }
         await this.plugin.store.saveSession(file, session);
       });
@@ -844,8 +842,8 @@ export class ScenarioSection {
       // on = 활성 = disabled 에서 제거. off = 비활성 = disabled 에 추가.
       if (on) set.delete(id);
       else set.add(id);
-      session.meta.disabledScenarioLorebookIds =
-        set.size > 0 ? Array.from(set) : undefined;
+      this.plugin.store.patchSessionMetadata(session, { disabledScenarioLorebookIds:
+        set.size > 0 ? Array.from(set) : undefined });
       await this.plugin.store.saveSession(file, session);
       this.session = session;
     } catch (err) {
@@ -860,7 +858,7 @@ export class ScenarioSection {
     try {
       const session = await this.plugin.store.getSession(file);
       if (!session) return;
-      session.meta.extraLorebookIds = ids.length > 0 ? ids : undefined;
+      this.plugin.store.patchSessionMetadata(session, { extraLorebookIds: ids.length > 0 ? ids : undefined });
       await this.plugin.store.saveSession(file, session);
       this.session = session;
       this.renderSessionLorebookArea(); // 버튼 카운트 갱신
@@ -1104,8 +1102,8 @@ export class ScenarioSection {
       await this.guard.runSave(async () => {
         const session = await this.plugin.store.getSession(file);
         if (!session) return;
-        if (patch.memory !== undefined) session.meta.memory = patch.memory;
-        if (patch.authorNote !== undefined) session.meta.authorNote = patch.authorNote;
+        if (patch.memory !== undefined) this.plugin.store.patchSessionMetadata(session, { memory: patch.memory });
+        if (patch.authorNote !== undefined) this.plugin.store.patchSessionMetadata(session, { authorNote: patch.authorNote });
         await this.plugin.store.saveSession(file, session);
       });
     } catch (err) {

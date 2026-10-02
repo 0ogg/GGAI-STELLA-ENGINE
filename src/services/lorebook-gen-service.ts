@@ -85,10 +85,10 @@ export class LorebookGenService {
     };
     await this.plugin.store.saveLorebook(created.lorebookFile, book);
 
-    session.meta.autoLorebookId = book.meta.id;
+    this.plugin.store.patchSessionMetadata(session, { autoLorebookId: book.meta.id });
     const extra = session.meta.extraLorebookIds ?? [];
     if (!extra.includes(book.meta.id)) {
-      session.meta.extraLorebookIds = [...extra, book.meta.id];
+      this.plugin.store.patchSessionMetadata(session, { extraLorebookIds: [...extra, book.meta.id] });
     }
     await this.plugin.store.saveSession(sessionFile, session, {
       kinds: ["settings"],
@@ -262,7 +262,7 @@ export class LorebookGenService {
       (id) => !!session.nodes[id]
     );
     if (!kept.includes(nodeId)) kept.push(nodeId);
-    session.meta.lorebookGenAnchors = kept;
+    this.plugin.store.patchSessionMetadata(session, { lorebookGenAnchors: kept });
   }
 
   private async scenarioOf(

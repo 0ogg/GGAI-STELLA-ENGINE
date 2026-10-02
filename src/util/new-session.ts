@@ -14,6 +14,7 @@ import {
   splitTextByBudget,
 } from "./split-passage";
 import { uuidv4 } from "./uuid";
+import { patchSessionMetadata, type SessionMetadataPatch } from "../session/metadata-command";
 
 /**
  * 임포트 진행분 씨드 — 문단(스팬 목록) 단위로 저자(ai/user) 정보를 보존한다.
@@ -27,9 +28,7 @@ export interface StorySeed {
 export type SessionSeed = string | string[] | StorySeed;
 
 /** 세션 파일을 처음 만들 때부터 함께 기록해야 하는 연결 메타데이터. */
-export type SessionCreationMeta = Partial<
-  Pick<SessionMeta, "groupId" | "personaFile" | "personaIds">
->;
+export type SessionCreationMeta = SessionMetadataPatch;
 
 function isStorySeed(seed: SessionSeed): seed is StorySeed {
   return (
@@ -98,6 +97,7 @@ export function createBlankSession(
     },
     nodes,
   };
+  if (creationMeta) patchSessionMetadata(session, creationMeta);
   return session;
 }
 

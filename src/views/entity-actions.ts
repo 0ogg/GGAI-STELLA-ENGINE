@@ -23,7 +23,6 @@ import {
 } from "../import/parse-sillytavern-chat";
 import { buildChatImportSession } from "../util/build-chat-import";
 import type { SessionSeed } from "../util/new-session";
-import { rememberSessionPersona } from "../util/session-persona";
 import {
   buildChatEpisodeTailNodes,
   buildEpisodeTailNodes,
@@ -125,21 +124,22 @@ export async function createAndOpenSession(
       new Notice("시나리오 ID 를 결정할 수 없습니다.");
       return;
     }
+    const activePersona = await plugin.resolveActiveUserProfile();
     const result = await plugin.store.createSession(
       item.folder,
       scenarioId,
       name,
       opts?.seed ?? firstMessageBranches(item),
       plugin.data.current,
-      mode
+      mode,
+      undefined,
+      {
+        personaFile: activePersona.userFile,
+        personaIds: activePersona.profile.id ? [activePersona.profile.id] : undefined,
+        ...(opts?.memory ? { memory: opts.memory } : {}),
+        ...(opts?.authorNote ? { authorNote: opts.authorNote } : {}),
+      }
     );
-    // 새 세션은 시작 시점의 활성 페르소나를 기억한다(없으면 기본 페르소나로 resolve).
-    const activePersona = await plugin.resolveActiveUserProfile();
-    result.session.meta.personaFile = activePersona.userFile;
-    rememberSessionPersona(result.session.meta, activePersona.profile.id);
-    if (opts?.memory) result.session.meta.memory = opts.memory;
-    if (opts?.authorNote) result.session.meta.authorNote = opts.authorNote;
-    await plugin.store.saveSession(result.sessionFile, result.session);
     await openSessionByPath(plugin, result.sessionFile);
     new Notice(`세션 생성: ${name}`);
     // "새 세션을 시작할 때" 자동 실행 QR — 세션창이 열린 뒤에 돈다(기다리지 않는다).
@@ -356,7 +356,7 @@ export async function startNextEpisode(
     if (!seriesId) {
       step = "1화 승격 저장";
       seriesId = uuidv4();
-      prev.meta.series = { id: seriesId, name: seriesName, index: 1 };
+      plugin.store.patchSessionMetadata(prev, { series: { id: seriesId, name: seriesName, index: 1 } });
       await plugin.store.saveSession(sessionFile, prev);
     }
 
@@ -400,30 +400,23 @@ export async function startNextEpisode(
     });
     if (!accepted.ok) throw new Error("새 화의 본문 인계를 승인하지 못했습니다.");
 
-    // 나머지 물려받기 (전부).
-    ns.meta.memory = prev.meta.memory;
-    ns.meta.authorNote = prev.meta.authorNote;
-    ns.meta.disabledScenarioLorebookIds = prev.meta.disabledScenarioLorebookIds
-      ? [...prev.meta.disabledScenarioLorebookIds]
-      : undefined;
-    ns.meta.extraLorebookIds = prev.meta.extraLorebookIds
-      ? [...prev.meta.extraLorebookIds]
-      : undefined;
-    ns.meta.variables = prev.meta.variables ? { ...prev.meta.variables } : undefined;
-    ns.meta.personaFile = prev.meta.personaFile;
-    ns.meta.personaIds = prev.meta.personaIds ? [...prev.meta.personaIds] : undefined;
-    ns.meta.enabledAgents = prev.meta.enabledAgents
-      ? [...prev.meta.enabledAgents]
-      : undefined;
+    // 기존 인계 대상 설정을 복사한다. 노드별 미디어/발화자 인계는 별도 계약이다.
+    plugin.store.patchSessionMetadata(ns, {
+      memory: prev.meta.memory, authorNote: prev.meta.authorNote,
+      disabledScenarioLorebookIds: prev.meta.disabledScenarioLorebookIds,
+      extraLorebookIds: prev.meta.extraLorebookIds, variables: prev.meta.variables,
+      personaFile: prev.meta.personaFile, personaIds: prev.meta.personaIds,
+      enabledAgents: prev.meta.enabledAgents,
+    });
     // prevId = 만든 화의 세션 id — 루트 분기 시 어느 루트인지 식별.
-    ns.meta.series = {
+    plugin.store.patchSessionMetadata(ns, { series: {
       id: seriesId,
       name: seriesName,
       index: newIndex,
       prevId: prev.meta.id,
-    };
+    } });
     // 자동 제목 생성이 "n화" 이름을 덮어쓰지 않게.
-    ns.meta.autoTitleGenerated = true;
+    plugin.store.patchSessionMetadata(ns, { autoTitleGenerated: true });
     await plugin.store.saveSession(result.sessionFile, ns);
 
     // 상속 요약을 새 화 root 앵커로 심는다 (tail 은 root 자식이라 새 화에서 정상 요약됨).
@@ -758,7 +751,7 @@ export async function inviteScenarioToSession(
         session.meta.scenarioId,
         invitedId,
       ]);
-      session.meta.groupId = created.group.id;
+      plugin.store.patchSessionMetadata(session, { groupId: created.group.id });
       await plugin.store.saveSession(sessionFile, session, {
         kinds: ["settings"],
       });

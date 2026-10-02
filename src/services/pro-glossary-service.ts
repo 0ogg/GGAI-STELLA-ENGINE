@@ -173,7 +173,7 @@ export class ProGlossaryService {
       }
 
       // 성공 = 결과가 비어도 scanAt 전진 — 같은 짝을 매번 다시 보내지 않는다.
-      session.meta.glossaryScanAt = scan.lastAt;
+      this.plugin.store.patchSessionMetadata(session, { glossaryScanAt: scan.lastAt });
       await this.plugin.store.saveSession(sessionFile, session, {
         kinds: ["settings"],
       });

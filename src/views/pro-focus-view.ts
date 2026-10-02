@@ -533,9 +533,9 @@ export class ProFocusView extends ItemView {
       .runSave(async () => {
         const session = await this.plugin.store.getSession(file);
         if (!session) return;
-        if (patch.memory !== undefined) session.meta.memory = patch.memory;
+        if (patch.memory !== undefined) this.plugin.store.patchSessionMetadata(session, { memory: patch.memory });
         if (patch.authorNote !== undefined)
-          session.meta.authorNote = patch.authorNote;
+          this.plugin.store.patchSessionMetadata(session, { authorNote: patch.authorNote });
         await this.plugin.store.saveSession(file, session, {
           kinds: ["settings"],
           origin: this.storeOrigin,

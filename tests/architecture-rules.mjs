@@ -313,6 +313,18 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
     assert.doesNotMatch(body, /clearSessionHistory/);
   }
 }
+for (const file of [
+  path.join(root, "src", "main.ts"),
+  ...walk(path.join(root, "src", "views")).filter(p => p.endsWith(".ts")),
+  ...walk(path.join(root, "src", "services")).filter(p => p.endsWith(".ts")),
+  ...walk(path.join(root, "src", "extensions")).filter(p => p.endsWith(".ts")),
+]) {
+  const source = readFileSync(file, "utf8");
+  assert.doesNotMatch(source, /\b(?:session|fresh|prev|ns)\.meta\.\w+\s*=(?!=)|delete\s+(?:this\.)?(?:session|fresh|prev|ns)\.meta\./,
+    file + ": session metadata changes belong to store commands");
+  assert.doesNotMatch(source, /applyActiveSettingsPatch\(session.meta|rememberSessionPersona\([^,]*\.meta/,
+    file + ": do not bypass metadata commands through mutable helpers");
+}
 console.log("architecture rules harness passed");
 
 function walk(dir) {

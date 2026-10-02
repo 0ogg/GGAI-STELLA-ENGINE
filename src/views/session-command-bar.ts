@@ -235,7 +235,7 @@ export function openAuthorNoteQuickInput(
     try {
       const session = await plugin.store.getSession(sessionFile);
       if (!session) return;
-      session.meta.authorNote = next;
+      plugin.store.patchSessionMetadata(session, { authorNote: next });
       await plugin.store.saveSession(sessionFile, session, {
         kinds: ["settings"],
       });

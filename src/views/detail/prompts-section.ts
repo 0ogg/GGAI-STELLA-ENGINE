@@ -1069,10 +1069,10 @@ export class PromptsSection {
     }
     const session = await this.plugin.store.getSession(this.activeSessionFile);
     if (!session) return;
-    session.meta.choiceValues = {
+    this.plugin.store.patchSessionMetadata(session, { choiceValues: {
       ...(session.meta.choiceValues ?? {}),
       [blockId]: selectedIds,
-    };
+    } });
     this.choiceValues = { ...session.meta.choiceValues };
     await this.plugin.store.saveSession(this.activeSessionFile, session);
   }

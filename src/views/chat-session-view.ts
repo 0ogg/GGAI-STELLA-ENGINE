@@ -2323,7 +2323,7 @@ export class ChatSessionView extends ItemView {
     if (!this.session) return;
     const cur = this.session.nodes[this.session.meta.activeLeafId];
     if (!cur) return;
-    cur.favorite = !cur.favorite;
+    this.store.setSessionNodeFavorite(this.session, cur.id, !cur.favorite);
     await this.persistSession("노드 즐겨찾기 저장 실패");
     this.updateToolbar();
   }

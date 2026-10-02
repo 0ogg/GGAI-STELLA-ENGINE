@@ -186,7 +186,7 @@ export async function toggleProactiveSetting(
     const session = await plugin.store.getSession(s.sessionFile);
     if (!session) throw new Error("세션을 불러올 수 없습니다.");
     const next = session.meta.proactive?.[key] !== true;
-    session.meta.proactive = { ...(session.meta.proactive ?? {}), [key]: next };
+    plugin.store.patchSessionMetadata(session, { proactive: { ...(session.meta.proactive ?? {}), [key]: next } });
     await plugin.store.saveSession(s.sessionFile, session);
     new Notice(
       key === "enabled"

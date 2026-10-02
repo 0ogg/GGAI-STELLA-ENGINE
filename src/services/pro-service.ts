@@ -168,8 +168,7 @@ export class ProService {
       new Notice("집필 프로는 소설 세션 전용입니다.");
       return false;
     }
-    if (on) session.meta.proWriting = true;
-    else delete session.meta.proWriting;
+    this.plugin.store.patchSessionMetadata(session, { proWriting: on ? true : undefined });
     if (on) {
       const translations =
         await this.plugin.store.getSessionTranslations(sessionFile);

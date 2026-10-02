@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import { patchSessionMetadata, selectSessionPersona, activeSessionSettingsPatch } from "../src/session/metadata-command";
+import { createBlankSession } from "../src/util/new-session";
+import { seedSessionTail } from "../src/session/seed-command";
+import * as newSession from "../src/util/new-session";
+import * as sessionText from "../src/util/session-text";
+
+const session = createBlankSession("s", "scenario", "", undefined, "novel", {
+  personaFile: "p", personaIds: ["old"], memory: "memory", authorNote: "note", groupId: "group",
+});
+const meta = session.meta, nodes = session.nodes;
+(meta as any).future = { opaque: [1] };
+assert.equal(meta.memory, "memory"); assert.equal(meta.authorNote, "note");
+assert.equal(selectSessionPersona(session, "q", "new"), true);
+assert.deepEqual(meta.personaIds, ["old", "new"]);
+assert.equal(selectSessionPersona(session, "q", "new"), false);
+patchSessionMetadata(session, { memory: "", authorNoteTemplateId: "t" });
+patchSessionMetadata(session, { authorNoteTemplateId: undefined });
+assert.equal(meta.memory, ""); assert.equal(meta.authorNote, "note");
+assert.ok(!Object.prototype.hasOwnProperty.call(meta, "authorNoteTemplateId"));
+const variables = { score: "1" }, ids = ["book"];
+patchSessionMetadata(session, { variables, extraLorebookIds: ids, series: { id: "series", name: "n", index: 2, prevId: "previous" } });
+variables.score = "2"; ids.push("other");
+assert.equal(meta.variables!.score, "1"); assert.deepEqual(meta.extraLorebookIds, ["book"]);
+assert.equal(session.meta, meta); assert.equal(session.nodes, nodes);
+assert.deepEqual((meta as any).future, { opaque: [1] });
+for (const key of ["id", "name", "rootId", "activeLeafId", "scenarioId", "mode", "modifiedAt", "__proto__"]) {
+  const before = JSON.stringify(session);
+  const patch = JSON.parse('{"' + key + '":"bad","memory":"changed"}');
+  assert.throws(() => patchSessionMetadata(session, patch));
+  assert.equal(JSON.stringify(session), before);
+}
+patchSessionMetadata(session, activeSessionSettingsPatch({ modelProfileId: undefined, params: { temperature: 0 } }));
+assert.equal(meta.params!.temperature, 0);
+assert.deepEqual(activeSessionSettingsPatch({ quickReply: { setIds: ["unused"] } } as any), {},
+  "Retain the legacy active-settings whitelist rather than silently widening preset behavior");
+
+// Run the real next-episode workflow with file/UI boundaries replaced.
+const source = fs.readFileSync("src/views/entity-actions.ts", "utf8");
+const exported: any = {};
+const previous = createBlankSession("story", "scenario", "hello", undefined, "novel", {
+  personaFile: "p", personaIds: ["old"], memory: "keep", variables: { score: "1" },
+  series: { id: "series", name: "story", index: 1 },
+});
+let next: any, opened = false;
+const deps: Record<string, unknown> = {
+  obsidian: { Notice: class {}, Platform: {} },
+  "../util/new-session": newSession, "../util/session-text": sessionText,
+  "../util/uuid": { uuidv4: () => "series" },
+  "../util/scenario-list-helpers": { defaultSessionName: () => "created" },
+  "./session-host": { runAutoQuickRepliesFor: async () => {} },
+};
+// Test exported orchestration with unchanged selection/building logic; UI opener is replaced in-memory.
+const code = ts.transpileModule(source + "\nopenSessionByPath = async () => { testOpened(); };", {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText;
+vm.runInNewContext(code, { exports: exported, console, testOpened: () => { opened = true; },
+  require: (name: string) => deps[name] ?? {} });
+
+async function main() {
+  const plugin: any = {
+    flushSessionEdits: async () => {}, resolveActiveSettings: async () => ({}),
+    store: {
+      getSession: async () => previous, getSessionSummaries: async () => ({}), getSessions: async () => [],
+      patchSessionMetadata, seedSessionTail,
+      createSession: async (_folder: string, scenario: string, name: string, seed: string, settings: any, mode: any) => {
+        next = createBlankSession(name, scenario, seed, settings, mode);
+        return { session: next, sessionFile: "new" };
+      },
+      saveSession: async () => {},
+    },
+  };
+  assert.equal(await exported.startNextEpisode(plugin, "story/SESSIONS/old/session.json", 3), true);
+  assert.equal(opened, true);
+  assert.equal(next.meta.memory, "keep");
+  assert.equal(next.meta.series.prevId, previous.meta.id);
+  assert.equal(next.meta.series.index, 2);
+  assert.equal(next.meta.autoTitleGenerated, true);
+  assert.notEqual(next.meta.variables, previous.meta.variables);
+  next.meta.variables.score = "9";
+  assert.equal(previous.meta.variables!.score, "1");
+  assert.deepEqual(Array.from(next.meta.personaIds), ["old"]);
+  let firstWrite: any;
+  plugin.app = { workspace: {} };
+  plugin.data = { current: {} };
+  plugin.resolveActiveUserProfile = async () => ({ userFile: "persona.json", profile: { id: "persona" } });
+  plugin.store.ensureScenarioId = async () => "scenario";
+  plugin.store.createSession = async (_folder: string, scenario: string, name: string, seed: string,
+    settings: any, mode: any, _prefill: any, creationMeta: any) => {
+    const created = createBlankSession(name, scenario, seed, settings, mode, creationMeta);
+    firstWrite = JSON.parse(JSON.stringify(created));
+    return { session: created, sessionFile: "created" };
+  };
+  plugin.store.saveSession = async () => { throw new Error("initial metadata must not require a second write"); };
+  await exported.createAndOpenSession(plugin, { folder: "folder", scenarioFile: "scenario.json" }, {
+    seed: "seed", mode: "chat", memory: "initial memory", authorNote: "initial note",
+  });
+  assert.equal(firstWrite.meta.personaFile, "persona.json");
+  assert.deepEqual(firstWrite.meta.personaIds, ["persona"]);
+  assert.equal(firstWrite.meta.memory, "initial memory");
+  assert.equal(firstWrite.meta.authorNote, "initial note");
+  assert.equal(firstWrite.meta.mode, "chat");
+  console.log("session-metadata-command: field removal, identity guards, persona history and actual episode inheritance passed");
+}
+void main().catch(error => { console.error(error); process.exitCode = 1; });

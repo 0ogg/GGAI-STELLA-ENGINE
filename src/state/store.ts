@@ -41,6 +41,8 @@ import { BASE_FOLDER } from "../constants";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { appendSessionMessage, type AppendSessionMessage, type AppendSessionMessageResult } from "../session/message-command";
 import { seedSessionTail, type SeedSessionTail, type SeedSessionTailResult } from "../session/seed-command";
+import { patchSessionMetadata, selectSessionPersona, activeSessionSettingsPatch, type SessionMetadataPatch } from "../session/metadata-command";
+import type { ActiveSettings } from "../types/preset";
 import { patchSessionControls, setSessionNodeFavorite, type SessionControlPatch } from "../session/control-command";
 import { pruneSessionTree, type PruneSessionTree, type PruneSessionTreeResult } from "../session/tree-command";
 import { setSessionNodeSpeaker, type SetSessionNodeSpeaker, type SetSessionNodeSpeakerResult } from "../session/message-command";
@@ -985,6 +987,21 @@ export class StellaStore extends Events {
     }
     this.trigger("session-deleted", sessionFile);
     this.trigger("scenarios-changed");
+  }
+
+  patchSessionMetadata(session: StellaSession, patch: SessionMetadataPatch): void {
+    patchSessionMetadata(session, patch);
+    session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+  }
+
+  selectSessionPersona(session: StellaSession, file: string | undefined, id?: string): boolean {
+    const changed = selectSessionPersona(session, file, id);
+    if (changed) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    return changed;
+  }
+
+  patchSessionActiveSettings(session: StellaSession, patch: Partial<ActiveSettings>): void {
+    this.patchSessionMetadata(session, activeSessionSettingsPatch(patch));
   }
 
   /** Synchronous control changes preserve optimistic UI and text undo history. */
