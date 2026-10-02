@@ -316,6 +316,18 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   const touch = source.slice(start, source.indexOf("\n  }", start));
   assert.match(touch, /session.meta.modifiedAt = Math.max/);
   assert.match(touch, /this.sessionRuntime.changed\(session\)/);
+  for (const method of ["beginSessionGeneration", "updateSessionGeneration", "finishSessionGeneration",
+    "finalizeSessionContinuation", "navigateSession", "patchSessionMetadata", "selectSessionPersona",
+    "patchSessionControls", "setSessionNodeFavorite", "pruneSessionTree", "seedSessionTail",
+    "setSessionNodeSpeaker", "appendSessionMessage", "applySessionEdit"]) {
+    const offset = source.indexOf("  " + method + "(");
+    const body = source.slice(offset, source.indexOf("\n  }", offset));
+    assert.match(body, /this.sessionRuntime.assertAvailable\(session\)/, method + ": terminal session guard");
+    assert.match(body, /this.touchSession\(session\)/, method + ": accepted mutations must advance revision");
+  }
+  assert.equal((source.match(/await diskSaveSession\(/g) ?? []).length, 0, "writes must use the tracked persistence closure");
+  assert.equal((source.match(/diskSaveSession\(this.vault/g) ?? []).length, 1);
+  assert.equal((source.match(/this.sessionByFile.delete\(/g) ?? []).length, 2, "only terminal forget and retarget may remove identity");
 }
 for (const file of [
   path.join(root, "src", "main.ts"),

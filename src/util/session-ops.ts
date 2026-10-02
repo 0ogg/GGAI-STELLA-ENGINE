@@ -72,7 +72,7 @@ export async function saveSession(
   sessionFile: string,
   session: StellaSession
 ): Promise<void> {
-  session.meta.modifiedAt = Date.now();
+  session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt);
   const text = JSON.stringify(session, null, 2);
   const file = vault.getAbstractFileByPath(sessionFile);
   if (file instanceof TFile) {

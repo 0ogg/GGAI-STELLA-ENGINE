@@ -209,6 +209,58 @@ export class StellaStore extends Events {
   private readonly sessionGenerations = new SessionGenerations();
   private readonly sessionWork = new SessionWorkCoordinator();
   private readonly sessionRuntime = new SessionRuntime();
+  private sessionFileOperation: Promise<unknown> | null = null;
+  private readonly sessionTopologyPaths = new Set<string>();
+  private readonly invalidatedSessions = new Set<string>();
+  private readonly sessionReadEpoch = new Map<string, number>();
+
+  /** Rare topology operations serialize with each other; ordinary writes keep their per-file queue. */
+  private runSessionFileOperation<T>(work: () => Promise<T>): Promise<T> {
+    const previous = this.sessionFileOperation;
+    const run = Promise.resolve(previous).catch(() => undefined).then(async () => {
+      try { return await work(); }
+      finally { this.sessionTopologyPaths.clear(); }
+    });
+    this.sessionFileOperation = run;
+    void run.finally(() => {
+      if (this.sessionFileOperation === run) this.sessionFileOperation = null;
+    }).catch(() => undefined);
+    return run;
+  }
+
+  private markTopologyPath(path: string): void {
+    this.sessionTopologyPaths.add(path);
+    this.markSelfWrite(path);
+  }
+
+  private async waitForSessionFileOperations(): Promise<void> {
+    while (this.sessionFileOperation) await this.sessionFileOperation.catch(() => undefined);
+  }
+
+  private forgetSession(file: string): void {
+    const session = this.sessionByFile.get(file);
+    if (session) {
+      this.sessionRuntime.deleted(session);
+      this.clearSessionHistory(session);
+    }
+    this.sessionReadEpoch.set(file, (this.sessionReadEpoch.get(file) ?? 0) + 1);
+    this.invalidatedSessions.delete(file);
+    this.sessionByFile.delete(file);
+  }
+
+  private retargetSession(oldFile: string, newFile: string): void {
+    const session = this.sessionByFile.get(oldFile);
+    this.sessionReadEpoch.set(oldFile, (this.sessionReadEpoch.get(oldFile) ?? 0) + 1);
+    this.invalidatedSessions.delete(oldFile);
+    this.sessionByFile.delete(oldFile);
+    if (session) this.cacheSession(newFile, session);
+    const translations = this.translationsBySessionFile.get(oldFile);
+    this.translationsBySessionFile.delete(oldFile);
+    if (translations) this.cacheTranslations(newFile, translations);
+    const summaries = this.summariesBySessionFile.get(oldFile);
+    this.summariesBySessionFile.delete(oldFile);
+    if (summaries) this.summariesBySessionFile.set(newFile, summaries);
+  }
 
   getSessionRuntimeState(session: StellaSession): SessionRuntimeState {
     return this.sessionRuntime.read(session);
@@ -223,11 +275,13 @@ export class StellaStore extends Events {
   }
 
   private touchSession(session: StellaSession): void {
+    this.sessionRuntime.assertAvailable(session);
     session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
     this.sessionRuntime.changed(session);
   }
 
   acquireSessionWork(session: StellaSession): SessionWorkLease | null {
+    if (this.sessionRuntime.read(session).deleted) return null;
     if (this.sessionGenerations.isActive(session)) return null;
     return this.sessionWork.acquire(session);
   }
@@ -237,6 +291,7 @@ export class StellaStore extends Events {
   }
 
   beginSessionGeneration(session: StellaSession, input: BeginSessionGeneration, lease?: SessionWorkLease) {
+    this.sessionRuntime.assertAvailable(session);
     if (!this.sessionWork.permits(session, lease)) return { ok: false, reason: "busy" } as const;
     const result = this.sessionGenerations.begin(session, input);
     if (result.ok) {
@@ -247,18 +302,21 @@ export class StellaStore extends Events {
   }
 
   updateSessionGeneration(session: StellaSession, nodeId: string, text: string) {
+    this.sessionRuntime.assertAvailable(session);
     const result = this.sessionGenerations.update(session, nodeId, text);
     if (result.ok) this.touchSession(session);
     return result;
   }
 
   finishSessionGeneration(session: StellaSession, nodeId: string, input: FinishSessionGeneration) {
+    this.sessionRuntime.assertAvailable(session);
     const result = this.sessionGenerations.finish(session, nodeId, input);
     if (result.ok) this.touchSession(session);
     return result;
   }
 
   finalizeSessionContinuation(session: StellaSession, nodeId: string, anchor: string, rawText: string) {
+    this.sessionRuntime.assertAvailable(session);
     const result = this.sessionGenerations.finalizeContinuation(session, nodeId, anchor, rawText);
     if (result.ok) this.touchSession(session);
     return result;
@@ -277,6 +335,7 @@ export class StellaStore extends Events {
   }
 
   navigateSession(session: StellaSession, command: SessionNavigationCommand): SessionNavigationResult {
+    this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = this.sessionNavigation.apply(session, command);
     if (result.ok) this.touchSession(session);
@@ -285,7 +344,10 @@ export class StellaStore extends Events {
   private readonly sessionFiles = new WeakMap<StellaSession, string>();
   private readonly translationFiles = new WeakMap<SessionTranslations, string>();
 
-  private cacheSession(file: string, session: StellaSession): void {
+  private cacheSession(file: string, session: StellaSession, persisted = true): void {
+    const existing = this.sessionByFile.get(file);
+    if (existing && existing !== session) throw new Error("같은 파일의 다른 세션 객체로 덮어쓸 수 없습니다.");
+    this.sessionRuntime.attach(session, file, persisted);
     this.sessionByFile.set(file, session);
     this.sessionFiles.set(session, file);
   }
@@ -429,20 +491,32 @@ export class StellaStore extends Events {
   }
 
   async deleteScenario(folder: string): Promise<void> {
+    return this.runSessionFileOperation(() => this.deleteScenarioInner(folder));
+  }
+
+  private async deleteScenarioInner(folder: string): Promise<void> {
     const deletedSessionFiles = (await scanSessions(this.vault, folder)).map(
       (item) => item.sessionFile
     );
+    for (const file of this.sessionByFile.keys()) {
+      if (file.startsWith(folder + "/SESSIONS/") && !deletedSessionFiles.includes(file)) deletedSessionFiles.push(file);
+    }
+    for (const file of deletedSessionFiles) {
+      await this.retrySessionWrites(file);
+      this.markTopologyPath(file);
+    }
+    this.markTopologyPath(folder);
     await diskTrashScenario(this.vault, folder);
     this.scenariosCache = null;
     this.sessionsByFolder.delete(folder);
     for (const file of Array.from(this.sessionByFile.keys())) {
       if (file.startsWith(`${folder}/SESSIONS/`)) {
-        this.sessionByFile.delete(file);
+        this.forgetSession(file);
         if (!deletedSessionFiles.includes(file)) deletedSessionFiles.push(file);
       }
     }
     for (const file of deletedSessionFiles) {
-      this.sessionByFile.delete(file);
+      this.forgetSession(file);
       this.translationsBySessionFile.delete(file);
       this.summariesBySessionFile.delete(file);
       this.trigger("session-deleted", file);
@@ -525,6 +599,19 @@ export class StellaStore extends Events {
     newScenarioFile: string;
     sessionPathMap: Array<{ oldFile: string; newFile: string }>;
   }> {
+    return this.runSessionFileOperation(() => this.renameScenarioInner(scenarioFile, name));
+  }
+
+  private async renameScenarioInner(
+    scenarioFile: string,
+    name: string
+  ): Promise<{
+    oldFolder: string;
+    newFolder: string;
+    oldScenarioFile: string;
+    newScenarioFile: string;
+    sessionPathMap: Array<{ oldFile: string; newFile: string }>;
+  }> {
     const cleanName = name.trim();
     if (!cleanName) throw new Error("Scenario name is empty");
 
@@ -553,17 +640,18 @@ export class StellaStore extends Events {
       await this.getSessions(item.folder),
       Array.from(this.sessionByFile.keys())
     );
-    this.markSelfWrite(oldScenarioFile);
-    this.markSelfWrite(newScenarioFile);
+    for (const file of oldSessionFiles) await this.retrySessionWrites(file);
+    this.markTopologyPath(oldScenarioFile);
+    this.markTopologyPath(newScenarioFile);
     await diskSaveScenario(this.vault, oldScenarioFile, scenario);
 
     if (newFolder !== oldFolder) {
-      this.markSelfWrite(oldFolder);
-      this.markSelfWrite(newFolder);
+      this.markTopologyPath(oldFolder);
+      this.markTopologyPath(newFolder);
       for (const oldFile of oldSessionFiles) {
         const newFile = oldFile.replace(`${oldFolder}/`, `${newFolder}/`);
-        this.markSelfWrite(oldFile);
-        this.markSelfWrite(newFile);
+        this.markTopologyPath(oldFile);
+        this.markTopologyPath(newFile);
       }
       await this.vault.rename(folderObj, newFolder);
     }
@@ -577,11 +665,7 @@ export class StellaStore extends Events {
     this.sessionsByFolder.delete(oldFolder);
     this.sessionsByFolder.delete(newFolder);
     for (const { oldFile, newFile } of sessionPathMap) {
-      const cached = this.sessionByFile.get(oldFile);
-      if (cached) {
-        this.sessionByFile.delete(oldFile);
-        this.cacheSession(newFile, cached);
-      }
+      this.retargetSession(oldFile, newFile);
     }
     this.trigger("scenarios-changed");
     this.trigger("sessions-changed", oldFolder);
@@ -776,6 +860,7 @@ export class StellaStore extends Events {
     const now = Date.now();
     const session = await this.getSession(sessionFile);
     if (session) {
+      this.sessionRuntime.assertAvailable(session);
       session.meta.lastPlayedAt = now;
       await this.saveSession(sessionFile, session);
     }
@@ -862,13 +947,10 @@ export class StellaStore extends Events {
   async getSessions(scenarioFolder: string): Promise<SessionListItem[]> {
     let list = this.sessionsByFolder.get(scenarioFolder);
     if (list) return list;
+    const epochs = new Map(this.sessionReadEpoch);
     list = await scanSessions(this.vault, scenarioFolder);
     // 세션 객체도 file-cache 에 채워두되, 이미 있는 건 덮어쓰지 않는다 (다른 view 가 들고 있는 참조 보호).
-    for (const item of list) {
-      if (!this.sessionByFile.has(item.sessionFile)) {
-        this.cacheSession(item.sessionFile, item.session);
-      }
-    }
+    list = this.acceptSessionList(list, epochs);
     this.sessionsByFolder.set(scenarioFolder, list);
     return list;
   }
@@ -886,29 +968,38 @@ export class StellaStore extends Events {
    * 아래 루프가 하던 것과 동일하다.
    */
   async refreshSessions(scenarioFolder: string): Promise<SessionListItem[]> {
-    const list = await scanSessions(this.vault, scenarioFolder, {
+    const epochs = new Map(this.sessionReadEpoch);
+    let list = await scanSessions(this.vault, scenarioFolder, {
       reuse: (file) => this.sessionByFile.get(file),
     });
-    for (const item of list) {
-      const existing = this.sessionByFile.get(item.sessionFile);
-      if (existing) {
-        item.session = existing;
-      } else {
-        this.cacheSession(item.sessionFile, item.session);
-      }
-    }
+    list = this.acceptSessionList(list, epochs);
     this.sessionsByFolder.set(scenarioFolder, list);
     return list;
   }
 
+  private acceptSessionList(list: SessionListItem[], epochs: Map<string, number>): SessionListItem[] {
+    return list.filter((item) => {
+      const existing = this.sessionByFile.get(item.sessionFile);
+      if (existing) { item.session = existing; return true; }
+      if ((this.sessionReadEpoch.get(item.sessionFile) ?? 0) !== (epochs.get(item.sessionFile) ?? 0) ||
+        !(this.vault.getAbstractFileByPath(item.sessionFile) instanceof TFile)) return false;
+      this.cacheSession(item.sessionFile, item.session);
+      return true;
+    });
+  }
+
   async getSession(file: string): Promise<StellaSession | null> {
     const cached = this.sessionByFile.get(file);
-    if (cached) return cached;
+    if (cached) return this.invalidatedSessions.has(file) ? this.refreshSession(file) : cached;
     const f = this.vault.getAbstractFileByPath(file);
     if (!(f instanceof TFile)) return null;
+    const epoch = this.sessionReadEpoch.get(file) ?? 0;
     try {
       const text = await this.vault.read(f);
-      const session = JSON.parse(text) as StellaSession;
+      const session = parseSessionDocument(text);
+      if ((this.sessionReadEpoch.get(file) ?? 0) !== epoch) return this.sessionByFile.get(file) ?? null;
+      const shared = this.sessionByFile.get(file);
+      if (shared) return shared;
       this.cacheSession(file, session);
       return session;
     } catch (err) {
@@ -918,42 +1009,36 @@ export class StellaStore extends Events {
   }
 
   async refreshSession(file: string): Promise<StellaSession | null> {
-    // 방금 이 앱이 저장한 세션이면 캐시가 디스크와 같거나 더 최신이다. 동기화 폴더/
-    // 느린 디스크에서는 vault.modify 가 아직 디스크에 안 내려갔을 수 있어, 창 포커스
-    // 복귀(handleExternalChange) 등으로 이 시점에 디스크를 다시 읽으면 방금 받은
-    // 생성 노드를 '외부 변경'으로 오인해 오래된 내용으로 덮어써 사라진다. 자기 write
-    // grace 내에는 캐시를 진실로 삼아 디스크 재읽기를 건너뛴다(onVaultChange 와 동일 규칙).
-    const cachedSelf = this.sessionByFile.get(file);
-    if (cachedSelf && (this.hasPendingSessionWrites(file) || this.isRecentSelfWrite(file))) return cachedSelf;
-
+    const cached = this.sessionByFile.get(file);
+    const state = cached ? this.sessionRuntime.read(cached) : null;
+    if (cached && (this.hasPendingSessionWrites(file) || this.isRecentSelfWrite(file) ||
+      state?.persistence === "dirty" || state?.persistence === "saving" || state?.persistence === "failed")) return cached;
     const f = this.vault.getAbstractFileByPath(file);
     if (!(f instanceof TFile)) return null;
+    const epoch = this.sessionReadEpoch.get(file) ?? 0;
     try {
-      const text = await this.vault.read(f);
-      const fresh = JSON.parse(text) as StellaSession;
+      const fresh = parseSessionDocument(await this.vault.read(f));
+      // Recheck AFTER the await: a command, save, move, delete or another read may have won.
       const existing = this.sessionByFile.get(file);
+      if ((this.sessionReadEpoch.get(file) ?? 0) !== epoch) return existing ?? null;
+      if (existing !== cached) return existing ?? null;
       if (existing) {
-        // 불변식: 메모리가 디스크와 같거나 더 새로우면 덮어쓰지 않는다.
-        // 생성 중에는 새 노드가 메모리에만 있고 저장은 종료 후라, 그 사이의
-        // 디스크 재읽기(디테일 뷰 로드/창 포커스 복귀 등 어떤 경로든)가 이
-        // 객체를 옛 디스크본으로 덮으면 진행 중 생성이 통째로 사라진다.
-        // 이때 메모리 modifiedAt == 디스크 modifiedAt(마지막 저장)이므로 아래
-        // 비교가 막아준다. 진짜 외부 변경(다른 기기 동기화 등)은 디스크가
-        // 엄격히 더 새로워 정상 반영되고, 외부 편집으로 파일이 바뀐 경우는
-        // onVaultChange 가 캐시를 지워 어차피 fresh 경로를 탄다.
-        const diskAt = fresh.meta?.modifiedAt ?? 0;
-        const memAt = existing.meta?.modifiedAt ?? 0;
-        if (diskAt <= memAt) return existing;
-        // 디스크가 더 새로움 = 외부 변경 — 제자리 갱신 (SessionView 등이 들고
-        // 있는 참조가 고아가 되지 않게 같은 객체에 덮어쓴다).
+        if (this.sessionRuntime.read(existing) !== state || this.hasPendingSessionWrites(file) ||
+          this.isRecentSelfWrite(file)) return existing;
+        if (!this.invalidatedSessions.has(file) &&
+          (fresh.meta?.modifiedAt ?? 0) <= (existing.meta?.modifiedAt ?? 0)) return existing;
         assignSessionInPlace(existing, fresh);
+        this.clearSessionHistory(existing);
+        this.sessionRuntime.reloaded(existing);
+        this.invalidatedSessions.delete(file);
         return existing;
       }
       this.cacheSession(file, fresh);
+      this.invalidatedSessions.delete(file);
       return fresh;
     } catch (err) {
       console.error("[GGAI Stella] session 로드 실패:", err);
-      return null;
+      return cached ?? null;
     }
   }
 
@@ -991,11 +1076,17 @@ export class StellaStore extends Events {
   }
 
   async deleteSession(folder: string): Promise<void> {
+    return this.runSessionFileOperation(() => this.deleteSessionInner(folder));
+  }
+
+  private async deleteSessionInner(folder: string): Promise<void> {
     const sessionFile = `${folder}/session.json`;
     // 저장 실패나 진행 중 쓰기를 휴지통 이동과 경합시키지 않는다. 실패하면 삭제도 멈춘다.
     await this.retrySessionWrites(sessionFile);
+    this.markTopologyPath(sessionFile);
+    this.markTopologyPath(folder);
     await diskTrashSession(this.vault, folder);
-    this.sessionByFile.delete(sessionFile);
+    this.forgetSession(sessionFile);
     this.translationsBySessionFile.delete(sessionFile);
     this.summariesBySessionFile.delete(sessionFile);
     const scenarioFolder = scenarioFolderOfSessionFolder(folder);
@@ -1009,11 +1100,13 @@ export class StellaStore extends Events {
   }
 
   patchSessionMetadata(session: StellaSession, patch: SessionMetadataPatch): void {
+    this.sessionRuntime.assertAvailable(session);
     patchSessionMetadata(session, patch);
     this.touchSession(session);
   }
 
   selectSessionPersona(session: StellaSession, file: string | undefined, id?: string): boolean {
+    this.sessionRuntime.assertAvailable(session);
     const changed = selectSessionPersona(session, file, id);
     if (changed) this.touchSession(session);
     return changed;
@@ -1025,11 +1118,13 @@ export class StellaStore extends Events {
 
   /** Synchronous control changes preserve optimistic UI and text undo history. */
   patchSessionControls(session: StellaSession, patch: SessionControlPatch): void {
+    this.sessionRuntime.assertAvailable(session);
     patchSessionControls(session, patch);
     this.touchSession(session);
   }
 
   setSessionNodeFavorite(session: StellaSession, nodeId: string, favorite: boolean): boolean {
+    this.sessionRuntime.assertAvailable(session);
     if (!setSessionNodeFavorite(session, nodeId, favorite)) return false;
     this.touchSession(session);
     return true;
@@ -1037,6 +1132,7 @@ export class StellaStore extends Events {
 
   /** Confirmation scope is revalidated before any destructive tree change. */
   pruneSessionTree(session: StellaSession, command: PruneSessionTree): PruneSessionTreeResult {
+    this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = pruneSessionTree(session, command);
     if (result.ok) {
@@ -1048,6 +1144,7 @@ export class StellaStore extends Events {
 
   /** Newly created episode body is accepted as one chain, not incremental writes. */
   seedSessionTail(session: StellaSession, command: SeedSessionTail): SeedSessionTailResult {
+    this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = seedSessionTail(session, command);
     if (result.ok) {
@@ -1059,6 +1156,7 @@ export class StellaStore extends Events {
 
   /** Speaker metadata does not invalidate text navigation history. */
   setSessionNodeSpeaker(session: StellaSession, command: SetSessionNodeSpeaker): SetSessionNodeSpeakerResult {
+    this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = setSessionNodeSpeaker(session, command);
     if (result.ok) this.touchSession(session);
@@ -1067,6 +1165,7 @@ export class StellaStore extends Events {
 
   /** Completed messages share acceptance and history invalidation across all hosts. */
   appendSessionMessage(session: StellaSession, command: AppendSessionMessage): AppendSessionMessageResult {
+    this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = appendSessionMessage(session, command);
     if (result.ok) {
@@ -1078,6 +1177,7 @@ export class StellaStore extends Events {
 
   /** Synchronous acceptance lets editors update their baseline before save events fire. */
   applySessionEdit(session: StellaSession, command: SessionEditCommand): SessionEditResult {
+    this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = applySessionEdit(session, command);
     if (result.ok) {
@@ -1092,14 +1192,17 @@ export class StellaStore extends Events {
     session: StellaSession,
     detail?: SessionChangeDetail
   ): Promise<void> {
-    const rename = this.sessionRenames.get(file);
-    if (rename) file = (await rename).newSessionFile;
-    file = this.sessionFiles.get(session) ?? file;
-    // Legacy store writers also enter the revision boundary when requesting a save.
-    // This is conservative invalidation, not proof that every raw-object writer is migrated.
+    // Invalidate immediately, even when a path operation delays the physical write.
     this.touchSession(session);
+    await this.waitForSessionFileOperations();
+    file = this.sessionFiles.get(session) ?? file;
+    return this.persistSession(file, session, detail);
+  }
+
+  private async persistSession(file: string, session: StellaSession, detail?: SessionChangeDetail): Promise<void> {
+    this.sessionRuntime.assertAvailable(session);
     this.markSelfWrite(file);
-    this.cacheSession(file, session);
+    this.cacheSession(file, session, false);
     await this.sessionWrites.run(file, async () => {
       this.markSelfWrite(file);
       await this.sessionRuntime.write(session, () => diskSaveSession(this.vault, file, session));
@@ -1143,7 +1246,7 @@ export class StellaStore extends Events {
   }> {
     const existing = this.sessionRenames.get(sessionFile);
     if (existing) return existing;
-    const run = this.renameSessionInner(sessionFile, name);
+    const run = this.runSessionFileOperation(() => this.renameSessionInner(sessionFile, name));
     this.sessionRenames.set(sessionFile, run);
     try {
       return await run;
@@ -1182,26 +1285,20 @@ export class StellaStore extends Events {
       targetBase === oldFolder ? oldFolder : await uniquePath(this.vault, targetBase);
     const newSessionFile = `${newFolder}/session.json`;
 
+    this.sessionRuntime.assertAvailable(session);
     session.meta.name = cleanName;
-    session.meta.modifiedAt = Date.now();
-    this.markSelfWrite(sessionFile);
-    this.markSelfWrite(newSessionFile);
-    await diskSaveSession(this.vault, sessionFile, session);
+    this.touchSession(session);
+    this.markTopologyPath(sessionFile);
+    this.markTopologyPath(newSessionFile);
+    await this.persistSession(sessionFile, session);
 
     if (newFolder !== oldFolder) {
-      this.markSelfWrite(oldFolder);
-      this.markSelfWrite(newFolder);
+      this.markTopologyPath(oldFolder);
+      this.markTopologyPath(newFolder);
       await this.vault.rename(folderObj, newFolder);
     }
 
-    this.sessionByFile.delete(sessionFile);
-    this.cacheSession(newSessionFile, session);
-    const cachedTranslations = this.translationsBySessionFile.get(sessionFile);
-    this.translationsBySessionFile.delete(sessionFile);
-    if (cachedTranslations) this.cacheTranslations(newSessionFile, cachedTranslations);
-    const cachedSummaries = this.summariesBySessionFile.get(sessionFile);
-    this.summariesBySessionFile.delete(sessionFile);
-    if (cachedSummaries) this.summariesBySessionFile.set(newSessionFile, cachedSummaries);
+    this.retargetSession(sessionFile, newSessionFile);
     const scenarioFolder = scenarioFolderOfSessionFile(sessionFile);
     if (scenarioFolder) {
       this.sessionsByFolder.delete(scenarioFolder);
@@ -1296,8 +1393,7 @@ export class StellaStore extends Events {
     translations: SessionTranslations,
     detail?: SessionChangeDetail
   ): Promise<void> {
-    const rename = this.sessionRenames.get(sessionFile);
-    if (rename) sessionFile = (await rename).newSessionFile;
+    await this.waitForSessionFileOperations();
     sessionFile = this.translationFiles.get(translations) ?? sessionFile;
     const path = translationsFileOfSessionFile(sessionFile);
     if (!path) throw new Error("Invalid session path");
@@ -1912,6 +2008,7 @@ export class StellaStore extends Events {
   async toggleSessionFavorite(file: string): Promise<void> {
     const session = await this.getSession(file);
     if (!session) return;
+    this.sessionRuntime.assertAvailable(session);
     session.meta.favorite = !session.meta.favorite;
     await this.saveSession(file, session);
   }
@@ -2675,6 +2772,19 @@ export class StellaStore extends Events {
     oldSessionFile: string;
     newSessionFile: string;
   }> {
+    return this.runSessionFileOperation(() => this.copyScenarioForSessionInner(sourceScenarioFile, sessionFile));
+  }
+
+  private async copyScenarioForSessionInner(
+    sourceScenarioFile: string,
+    sessionFile: string
+  ): Promise<{
+    newFolder: string;
+    newScenarioFile: string;
+    oldSessionFile: string;
+    newSessionFile: string;
+  }> {
+    await this.retrySessionWrites(sessionFile);
     const scenarios = await this.getScenarios();
     const item = scenarios.find((s) => s.scenarioFile === sourceScenarioFile);
     if (!item) throw new Error("원본 시나리오를 찾을 수 없습니다.");
@@ -2708,7 +2818,7 @@ export class StellaStore extends Events {
     };
 
     const newScenarioFile = `${newFolder}/scenario.json`;
-    this.markSelfWrite(newScenarioFile);
+    this.markTopologyPath(newScenarioFile);
     await this.vault.create(newScenarioFile, JSON.stringify(cloned, null, 2));
 
     if (typeof previousThumb === "string" && previousThumb) {
@@ -2716,7 +2826,7 @@ export class StellaStore extends Events {
       const srcFile = this.vault.getAbstractFileByPath(src);
       if (srcFile instanceof TFile) {
         const target = `${newFolder}/${previousThumb}`;
-        this.markSelfWrite(target);
+        this.markTopologyPath(target);
         await this.vault.copy(srcFile, target);
       }
     }
@@ -2724,17 +2834,18 @@ export class StellaStore extends Events {
     const sessionFolderName = sessionFolder.split("/").pop()!;
     const newSessionFolder = `${newFolder}/SESSIONS/${sessionFolderName}`;
     const newSessionFile = `${newSessionFolder}/session.json`;
+    this.markTopologyPath(sessionFile);
+    this.markTopologyPath(newSessionFile);
+    this.markTopologyPath(sessionFolder);
+    this.markTopologyPath(newSessionFolder);
     await this.vault.rename(sessionFolderObj, newSessionFolder);
 
-    this.sessionByFile.delete(sessionFile);
-    const movedTranslations = this.translationsBySessionFile.get(sessionFile);
-    this.translationsBySessionFile.delete(sessionFile);
-    if (movedTranslations) this.cacheTranslations(newSessionFile, movedTranslations);
-    const movedSummaries = this.summariesBySessionFile.get(sessionFile);
-    this.summariesBySessionFile.delete(sessionFile);
-    if (movedSummaries) this.summariesBySessionFile.set(newSessionFile, movedSummaries);
+    this.retargetSession(sessionFile, newSessionFile);
+    this.trigger("session-renamed", sessionFile, newSessionFile);
+    this.sessionRuntime.assertAvailable(session);
     session.meta.scenarioId = newScenarioId;
-    await this.saveSession(newSessionFile, session);
+    this.touchSession(session);
+    await this.persistSession(newSessionFile, session);
 
     this.scenariosCache = null;
     const oldScenarioFolder = scenarioFolderOfSessionFile(sessionFile);
@@ -2760,7 +2871,23 @@ export class StellaStore extends Events {
     path: string,
     kind: "create" | "delete" | "modify"
   ): void {
-    if ((kind !== "delete" && this.sessionWrites.hasPending(path)) || this.isRecentSelfWrite(path)) return;
+    // External deletion is terminal even inside the self-write grace period.
+    // Our own topology operations mark paths before moving/deleting them.
+    if (kind === "delete") {
+      if (this.sessionTopologyPaths.has(path)) return;
+      for (const file of [...this.sessionByFile.keys()]) {
+        if (file.startsWith(path + "/")) {
+          this.forgetSession(file);
+          this.trigger("session-deleted", file);
+          const scenarioFolder = scenarioFolderOfSessionFile(file);
+          if (scenarioFolder) {
+            this.sessionsByFolder.delete(scenarioFolder);
+            this.trigger("sessions-changed", scenarioFolder);
+          }
+          this.scenariosCache = null;
+        }
+      }
+    } else if (this.sessionWrites.hasPending(path) || this.isRecentSelfWrite(path)) return;
 
     // 시나리오 공용 캐릭터 에셋. 세션 assets/와 구분해 해당 시나리오 화면만 갱신한다.
     const assetsAt = path.lastIndexOf("/assets/");
@@ -2818,7 +2945,13 @@ export class StellaStore extends Events {
     }
     // session.json 변경
     if (path.endsWith("/session.json")) {
-      this.sessionByFile.delete(path);
+      if (kind === "delete") this.forgetSession(path);
+      else {
+        this.invalidatedSessions.add(path);
+        this.sessionReadEpoch.set(path, (this.sessionReadEpoch.get(path) ?? 0) + 1);
+        // Preserve identity even if no native view is open to request a refresh.
+        void this.refreshSession(path);
+      }
       this.scenariosCache = null;
       this.trigger(kind === "delete" ? "session-deleted" : "session-changed", path);
       const scenarioFolder = scenarioFolderOfSessionFile(path);
@@ -3237,9 +3370,24 @@ function normalizeUserProfile(raw: Partial<StellaUserProfile>): StellaUserProfil
  * 뷰가 들고 있는 참조가 고아가 되면 그 뷰의 다음 저장이 옛 사본을 디스크에
  * 덮어쓴다 — 목록 재스캔/파일 재읽기 경로는 반드시 이 함수를 쓴다.
  */
+function parseSessionDocument(text: string): StellaSession {
+  const value = JSON.parse(text);
+  if (!value || value.schemaVersion !== 1 || !value.meta || !value.nodes ||
+    Array.isArray(value.nodes) || typeof value.nodes !== "object" ||
+    typeof value.meta.id !== "string" || typeof value.meta.rootId !== "string" ||
+    typeof value.meta.activeLeafId !== "string" ||
+    !Object.prototype.hasOwnProperty.call(value.nodes, value.meta.rootId) ||
+    !Object.prototype.hasOwnProperty.call(value.nodes, value.meta.activeLeafId)) {
+    throw new Error("유효한 세션 문서가 아니므로 현재 내용을 유지합니다.");
+  }
+  return value as StellaSession;
+}
+
 function assignSessionInPlace(target: StellaSession, fresh: StellaSession): void {
   for (const key of Object.keys(target)) {
     delete (target as unknown as Record<string, unknown>)[key];
   }
-  Object.assign(target, fresh);
+  for (const [key, value] of Object.entries(fresh)) {
+    Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+  }
 }

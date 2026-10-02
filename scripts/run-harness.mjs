@@ -16,6 +16,7 @@ const testNames = [
   "session-control-command",
   "session-metadata-command",
   "session-runtime",
+  "session-runtime-lifecycle",
   "session-presentation",
   "session-navigation",
   "session-generation",
