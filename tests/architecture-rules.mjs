@@ -294,6 +294,11 @@ for (const [filename, methods] of [
   assert.match(body, /\.store.navigateSession\(/);
   assert.doesNotMatch(body, /session.meta.activeLeafId\s*=(?!=)/);
 }
+{
+  const view = readFileSync(path.join(root, "src", "views", "session-view.ts"), "utf8");
+  const tree = readFileSync(path.join(root, "src", "util", "session-tree.ts"), "utf8");
+  assert.doesNotMatch(view + tree, /mergeTrailingUserWrites/, "Generation must preserve authored node identities and addon targets");
+}
 console.log("architecture rules harness passed");
 
 function walk(dir) {

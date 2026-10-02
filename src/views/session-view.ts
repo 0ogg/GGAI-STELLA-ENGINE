@@ -144,7 +144,6 @@ import {
   getDeepestLatestDescendant,
   getSiblings,
   isAINode,
-  mergeTrailingUserWrites,
 } from "../util/session-tree";
 import { uuidv4 } from "../util/uuid";
 
@@ -3094,12 +3093,9 @@ export class SessionView extends ItemView {
       // (중복 토스트 금지) 초고는 대기 상태로 남는다.
       if (this.bidirectionalWriting() && !(await this.runProConvert())) return;
       if (this.session !== session) return;
-      // 타이핑을 멈출 때마다 잘게 쌓인 유저 작성 노드를 생성 직전 하나로 합친다
-      // (본문은 동일, 분기 트리만 정리). 합쳤으면 저장.
-      if (mergeTrailingUserWrites(this.session)) {
-        this.store.clearSessionHistory(this.session);
-        await this.persistSession("유저 입력 노드 병합");
-      }
+      // Keep authored node identities: attachments and external addons can target
+      // any intermediate node. Document caching, not destructive merging, owns
+      // the cost of replaying a long edit history.
       // 사용자가 이번 턴에 쓴 내용을 확장 훅으로 (폰 키워드/방송 자동 감지).
       this.flushPendingUserText();
       await this.runGeneration(this.session.meta.activeLeafId, "ai-continue", work);

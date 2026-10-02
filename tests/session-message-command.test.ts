@@ -146,6 +146,7 @@ async function main() {
     });
     const exports: any = {};
     vm.runInNewContext(output.outputText, { exports, ...sessionText, ...translationTools,
+      isSessionGenerating: () => false, reportSessionFailure: () => {},
       uuidv4: () => "host-node", CHAT_MESSAGE_SEPARATOR: "\n\n", Notice: class {} });
     return exports.Host.prototype[name];
   }
@@ -245,6 +246,39 @@ async function main() {
       assert.ok(host.calls.includes("translations"));
       assert.ok(!host.translations.pendingReflections.second);
     }
+  }
+
+  // Starting generation must not compact away authored nodes or external addon targets.
+  for (const failFlush of [false, true]) {
+    const s = fixture("novel");
+    s.nodes.a = { id: "a", parent: "root", kind: "user-write", createdAt: 2,
+      patches: [{ op: "append", spans: [{ author: "user", text: "첫" }] }] };
+    s.nodes.b = { id: "b", parent: "a", kind: "user-write", createdAt: 3,
+      patches: [{ op: "append", spans: [{ author: "user", text: "둘" }] }] };
+    (s.nodes.a as any).future = { addon: "payload" };
+    (s.nodes.b as any).attachments = [{ path: "assets/p.png" }];
+    s.meta.activeLeafId = "b";
+    const before = JSON.stringify(s), a = s.nodes.a, b = s.nodes.b;
+    const events: string[] = [];
+    const host: any = {
+      session: s, sessionFile: "s", app: { workspace: {} }, plugin: {},
+      store: { acquireSessionWork: () => ({ release: () => events.push("release") }) },
+      updateToolbar: () => {},
+      flushPendingEdits: async () => { if (failFlush) throw new Error("flush"); },
+      bidirectionalWriting: () => false,
+      flushPendingUserText: () => events.push("user"),
+      runGeneration: async (parent: string) => {
+        assert.equal(parent, "b");
+        assert.equal(s.nodes.a, a); assert.equal(s.nodes.b, b);
+        assert.equal(JSON.stringify(s), before);
+        events.push("generate");
+      },
+    };
+    await hostMethod("src/views/session-view.ts", "handleContinue").call(host);
+    assert.equal(JSON.stringify(s), before);
+    assert.equal(events.includes("generate"), !failFlush);
+    assert.equal(events[events.length - 1], "release");
+    assert.equal(host.preparing, false);
   }
 
   let mutateDuringAi = false;

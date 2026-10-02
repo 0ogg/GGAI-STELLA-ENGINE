@@ -70,47 +70,6 @@ export function getDeepestLatestDescendant(
   }
 }
 
-/**
- * 생성 직전, 활성 리프까지 이어지는 **연속된 유저 작성(user-write) 노드 사슬**을
- * 노드 하나로 합친다. 타이핑을 멈출 때마다(1.5s idle) 커밋되어 자잘하게 쌓인 노드를
- * 정리한다. 결과 본문은 패치를 순서대로 이어붙이므로 바이트 단위로 동일하다.
- *
- * 안전 규칙 (분기·세이브포인트 보존):
- *  - `user-write` 가 아닌 노드(AI 노드/직접수정 user-edit/root)를 만나면 거기서 멈춘다.
- *  - 사슬 중간 노드가 두 개 이상의 자식을 가지면(다른 분기가 갈림) 합치지 않는다.
- *  - 사슬에 즐겨찾기(세이브포인트)된 노드가 하나라도 있으면 통째로 건드리지 않는다.
- *
- * 합칠 게 없으면(사슬 길이 < 2) session 을 건드리지 않고 false 를 반환한다.
- * 합쳤으면 맨 위 노드에 나머지 패치를 이어붙이고 아래 노드들을 제거한 뒤,
- * `meta.activeLeafId` 를 그 노드로 옮기고 true 를 반환한다.
- */
-export function mergeTrailingUserWrites(session: StellaSession): boolean {
-  const nodes = session.nodes;
-  // leaf → 위로 올라가며 연속된 user-write 수집. 세이브포인트가 끼면 합치지 않는다.
-  const chain: SessionNode[] = [];
-  let cur: SessionNode | undefined = nodes[session.meta.activeLeafId];
-  while (cur && cur.kind === "user-write") {
-    if (cur.favorite) return false;
-    chain.push(cur); // leaf-first
-    cur = cur.parent ? nodes[cur.parent] : undefined;
-  }
-  chain.reverse(); // root-first [u1 … uk]
-  if (chain.length < 2) return false;
-
-  // 사슬이 순수 선형인지 검증 — 중간 노드가 정확히 다음 노드 하나만 자식으로 가져야 한다.
-  for (let i = 0; i < chain.length - 1; i++) {
-    const kids = getChildren(session, chain[i].id);
-    if (kids.length !== 1 || kids[0].id !== chain[i + 1].id) return false;
-  }
-
-  const top = chain[0];
-  for (let i = 1; i < chain.length; i++) {
-    top.patches.push(...chain[i].patches);
-    delete nodes[chain[i].id];
-  }
-  session.meta.activeLeafId = top.id;
-  return true;
-}
 
 // --- B3 임시 AI 생성기 ---
 
