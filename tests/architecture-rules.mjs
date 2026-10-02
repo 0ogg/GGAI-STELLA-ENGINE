@@ -309,9 +309,13 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   for (const method of ["patchSessionControls", "setSessionNodeFavorite"]) {
     const start = source.indexOf("  " + method + "(");
     const body = source.slice(start, source.indexOf("\n  }", start));
-    assert.match(body, /session.meta.modifiedAt/);
+    assert.match(body, /this.touchSession\(session\)/);
     assert.doesNotMatch(body, /clearSessionHistory/);
   }
+  const start = source.indexOf("  private touchSession(");
+  const touch = source.slice(start, source.indexOf("\n  }", start));
+  assert.match(touch, /session.meta.modifiedAt = Math.max/);
+  assert.match(touch, /this.sessionRuntime.changed\(session\)/);
 }
 for (const file of [
   path.join(root, "src", "main.ts"),

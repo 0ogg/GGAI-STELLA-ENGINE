@@ -49,6 +49,7 @@ import { setSessionNodeSpeaker, type SetSessionNodeSpeaker, type SetSessionNodeS
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
 import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGeneration } from "../session/generation";
 import { SessionWorkCoordinator, type SessionWorkLease } from "../session/work-coordinator";
+import { SessionRuntime, type SessionRuntimeState } from "../session/runtime";
 import {
   importFile as importVaultFile,
   type ImportResult,
@@ -207,6 +208,24 @@ export class StellaStore extends Events {
   private readonly sessionNavigation = new SessionNavigation();
   private readonly sessionGenerations = new SessionGenerations();
   private readonly sessionWork = new SessionWorkCoordinator();
+  private readonly sessionRuntime = new SessionRuntime();
+
+  getSessionRuntimeState(session: StellaSession): SessionRuntimeState {
+    return this.sessionRuntime.read(session);
+  }
+
+  getSessionSnapshot(session: StellaSession) {
+    return this.sessionRuntime.snapshot(session);
+  }
+
+  subscribeSession(session: StellaSession, listener: (state: SessionRuntimeState) => void): () => void {
+    return this.sessionRuntime.subscribe(session, listener);
+  }
+
+  private touchSession(session: StellaSession): void {
+    session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    this.sessionRuntime.changed(session);
+  }
 
   acquireSessionWork(session: StellaSession): SessionWorkLease | null {
     if (this.sessionGenerations.isActive(session)) return null;
@@ -222,26 +241,26 @@ export class StellaStore extends Events {
     const result = this.sessionGenerations.begin(session, input);
     if (result.ok) {
       this.clearSessionHistory(session);
-      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+      this.touchSession(session);
     }
     return result;
   }
 
   updateSessionGeneration(session: StellaSession, nodeId: string, text: string) {
     const result = this.sessionGenerations.update(session, nodeId, text);
-    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    if (result.ok) this.touchSession(session);
     return result;
   }
 
   finishSessionGeneration(session: StellaSession, nodeId: string, input: FinishSessionGeneration) {
     const result = this.sessionGenerations.finish(session, nodeId, input);
-    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    if (result.ok) this.touchSession(session);
     return result;
   }
 
   finalizeSessionContinuation(session: StellaSession, nodeId: string, anchor: string, rawText: string) {
     const result = this.sessionGenerations.finalizeContinuation(session, nodeId, anchor, rawText);
-    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    if (result.ok) this.touchSession(session);
     return result;
   }
 
@@ -260,7 +279,7 @@ export class StellaStore extends Events {
   navigateSession(session: StellaSession, command: SessionNavigationCommand): SessionNavigationResult {
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = this.sessionNavigation.apply(session, command);
-    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    if (result.ok) this.touchSession(session);
     return result;
   }
   private readonly sessionFiles = new WeakMap<StellaSession, string>();
@@ -991,12 +1010,12 @@ export class StellaStore extends Events {
 
   patchSessionMetadata(session: StellaSession, patch: SessionMetadataPatch): void {
     patchSessionMetadata(session, patch);
-    session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    this.touchSession(session);
   }
 
   selectSessionPersona(session: StellaSession, file: string | undefined, id?: string): boolean {
     const changed = selectSessionPersona(session, file, id);
-    if (changed) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    if (changed) this.touchSession(session);
     return changed;
   }
 
@@ -1007,12 +1026,12 @@ export class StellaStore extends Events {
   /** Synchronous control changes preserve optimistic UI and text undo history. */
   patchSessionControls(session: StellaSession, patch: SessionControlPatch): void {
     patchSessionControls(session, patch);
-    session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    this.touchSession(session);
   }
 
   setSessionNodeFavorite(session: StellaSession, nodeId: string, favorite: boolean): boolean {
     if (!setSessionNodeFavorite(session, nodeId, favorite)) return false;
-    session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    this.touchSession(session);
     return true;
   }
 
@@ -1022,7 +1041,7 @@ export class StellaStore extends Events {
     const result = pruneSessionTree(session, command);
     if (result.ok) {
       this.clearSessionHistory(session);
-      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+      this.touchSession(session);
     }
     return result;
   }
@@ -1033,7 +1052,7 @@ export class StellaStore extends Events {
     const result = seedSessionTail(session, command);
     if (result.ok) {
       this.clearSessionHistory(session);
-      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+      this.touchSession(session);
     }
     return result;
   }
@@ -1042,7 +1061,7 @@ export class StellaStore extends Events {
   setSessionNodeSpeaker(session: StellaSession, command: SetSessionNodeSpeaker): SetSessionNodeSpeakerResult {
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
     const result = setSessionNodeSpeaker(session, command);
-    if (result.ok) session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    if (result.ok) this.touchSession(session);
     return result;
   }
 
@@ -1052,7 +1071,7 @@ export class StellaStore extends Events {
     const result = appendSessionMessage(session, command);
     if (result.ok) {
       this.clearSessionHistory(session);
-      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+      this.touchSession(session);
     }
     return result;
   }
@@ -1063,7 +1082,7 @@ export class StellaStore extends Events {
     const result = applySessionEdit(session, command);
     if (result.ok) {
       this.clearSessionHistory(session);
-      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+      this.touchSession(session);
     }
     return result;
   }
@@ -1076,13 +1095,14 @@ export class StellaStore extends Events {
     const rename = this.sessionRenames.get(file);
     if (rename) file = (await rename).newSessionFile;
     file = this.sessionFiles.get(session) ?? file;
-    // 호출 즉시 수정 시각을 올려 느린 디스크 재읽기로부터 공유 객체를 보호한다.
-    session.meta.modifiedAt = Date.now();
+    // Legacy store writers also enter the revision boundary when requesting a save.
+    // This is conservative invalidation, not proof that every raw-object writer is migrated.
+    this.touchSession(session);
     this.markSelfWrite(file);
     this.cacheSession(file, session);
     await this.sessionWrites.run(file, async () => {
       this.markSelfWrite(file);
-      await diskSaveSession(this.vault, file, session);
+      await this.sessionRuntime.write(session, () => diskSaveSession(this.vault, file, session));
       this.markSelfWrite(file);
       this.trigger("session-changed", file, detail);
     }).catch((err) => {
