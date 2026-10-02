@@ -395,8 +395,10 @@ export async function startNextEpisode(
     const tailBuilt = chatPlan
       ? buildChatEpisodeTailNodes(rootId, chatPlan.messages, now)
       : buildEpisodeTailNodes(rootId, tail, now);
-    Object.assign(ns.nodes, tailBuilt.nodes);
-    ns.meta.activeLeafId = tailBuilt.leafId;
+    const accepted = plugin.store.seedSessionTail(ns, {
+      expectedRootId: rootId, nodes: tailBuilt.nodes, leafId: tailBuilt.leafId,
+    });
+    if (!accepted.ok) throw new Error("새 화의 본문 인계를 승인하지 못했습니다.");
 
     // 나머지 물려받기 (전부).
     ns.meta.memory = prev.meta.memory;

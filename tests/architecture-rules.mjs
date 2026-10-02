@@ -272,6 +272,17 @@ for (const [filename, methods] of [
   assert.match(source, /\.store\.applySessionEdit\(/);
   assert.doesNotMatch(source, /session\.nodes\[[^\]]+\]\s*=|session\.meta\.activeLeafId\s*=/);
 }
+{
+  const source = readFileSync(path.join(root, "src", "views", "entity-actions.ts"), "utf8");
+  assert.match(source, /\.store\.seedSessionTail\(/);
+  assert.doesNotMatch(source, /Object.assign\(ns.nodes|ns.meta.activeLeafId\s*=/);
+  const store = readFileSync(path.join(root, "src", "state", "store.ts"), "utf8");
+  const start = store.indexOf("  seedSessionTail(");
+  const body = store.slice(start, store.indexOf("\n  }", start));
+  assert.match(body, /sessionGenerations.isActive/);
+  assert.match(body, /if \(result.ok\)/);
+  assert.match(body, /clearSessionHistory/);
+}
 console.log("architecture rules harness passed");
 
 function walk(dir) {

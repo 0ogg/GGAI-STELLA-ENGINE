@@ -40,6 +40,7 @@ import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian
 import { BASE_FOLDER } from "../constants";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { appendSessionMessage, type AppendSessionMessage, type AppendSessionMessageResult } from "../session/message-command";
+import { seedSessionTail, type SeedSessionTail, type SeedSessionTailResult } from "../session/seed-command";
 import { setSessionNodeSpeaker, type SetSessionNodeSpeaker, type SetSessionNodeSpeakerResult } from "../session/message-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
 import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGeneration } from "../session/generation";
@@ -982,6 +983,17 @@ export class StellaStore extends Events {
     }
     this.trigger("session-deleted", sessionFile);
     this.trigger("scenarios-changed");
+  }
+
+  /** Newly created episode body is accepted as one chain, not incremental writes. */
+  seedSessionTail(session: StellaSession, command: SeedSessionTail): SeedSessionTailResult {
+    if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
+    const result = seedSessionTail(session, command);
+    if (result.ok) {
+      this.clearSessionHistory(session);
+      session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
+    }
+    return result;
   }
 
   /** Speaker metadata does not invalidate text navigation history. */
