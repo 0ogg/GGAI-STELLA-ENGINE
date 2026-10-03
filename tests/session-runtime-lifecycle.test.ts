@@ -3,6 +3,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { SessionRuntime } from "../src/session/runtime";
+import { SessionDocumentCache } from "../src/session/document-cache";
 import { SessionNavigation } from "../src/session/navigation";
 import { SessionGenerations } from "../src/session/generation";
 import { SessionWorkCoordinator } from "../src/session/work-coordinator";
@@ -79,6 +80,7 @@ const disk = moduleAt("src/util/session-ops.ts", { obsidian, "./new-session": ne
 let uid = 0;
 const { StellaStore } = moduleAt("src/state/store.ts", {
   obsidian, "../session/runtime": { SessionRuntime }, "../session/navigation": { SessionNavigation },
+  "../session/document-cache": { SessionDocumentCache },
   "../session/generation": { SessionGenerations }, "../session/work-coordinator": { SessionWorkCoordinator },
   "./write-queue": { WriteQueue }, "../session/metadata-command": metadata, "../session/edit-command": editing,
   "../util/session-ops": disk, "../util/uuid": { uuidv4: () => "copy-" + ++uid },

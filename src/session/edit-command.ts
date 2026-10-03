@@ -1,4 +1,4 @@
-import type { Patch, SessionNode, StellaSession } from "../types/session";
+import type { Patch, SessionNode, Span, StellaSession } from "../types/session";
 import { applyPatch, buildSpans, pathToLeaf, spansLength, spansToText } from "../util/session-text";
 
 /** UI-independent command. All positions are source UTF-16 offsets. */
@@ -16,7 +16,11 @@ export type SessionEditResult =
   | { ok: false; reason: "stale-document" | "invalid-patch" | "duplicate-id" | "busy" };
 
 /** Validate completely before mutation; only the store calls this in production. */
-export function applySessionEdit(session: StellaSession, command: SessionEditCommand): SessionEditResult {
+export function applySessionEdit(
+  session: StellaSession,
+  command: SessionEditCommand,
+  readSpans: () => Span[] = () => buildSpans(session)
+): SessionEditResult {
   if (Object.prototype.hasOwnProperty.call(session.nodes, command.id)) {
     return { ok: false, reason: "duplicate-id" };
   }
@@ -25,7 +29,7 @@ export function applySessionEdit(session: StellaSession, command: SessionEditCom
   }
   const path = pathToLeaf(session, command.expectedLeafId);
   if (!path.length || path[0].id !== session.meta.rootId) return { ok: false, reason: "stale-document" };
-  let spans = buildSpans(session);
+  let spans = readSpans();
   if (spansToText(spans) !== command.expectedText) return { ok: false, reason: "stale-document" };
   if (!command.id || !command.patches.length || !Number.isFinite(command.createdAt) ||
       (command.kind !== "user-write" && command.kind !== "user-edit")) {

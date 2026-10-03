@@ -3,6 +3,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { SessionRuntime } from "../src/session/runtime";
+import { SessionDocumentCache } from "../src/session/document-cache";
 import { createBlankSession } from "../src/util/new-session";
 import { SessionNavigation } from "../src/session/navigation";
 import { SessionGenerations } from "../src/session/generation";
@@ -32,6 +33,7 @@ function moduleAt(file: string, deps: Record<string, unknown>): any {
 const disk = moduleAt("src/util/session-ops.ts", { obsidian });
 const { StellaStore } = moduleAt("src/state/store.ts", {
   obsidian, "../session/runtime": { SessionRuntime },
+  "../session/document-cache": { SessionDocumentCache },
   "../session/navigation": { SessionNavigation }, "../session/generation": { SessionGenerations },
   "../session/work-coordinator": { SessionWorkCoordinator }, "./write-queue": { WriteQueue },
   "../session/metadata-command": metadata, "../session/edit-command": editing,
@@ -99,6 +101,15 @@ async function main() {
   });
   assert.equal(rejected.ok, false);
   assert.equal(store.getSessionRuntimeState(live), before, "rejected commands do not notify");
+  const document = store.getSessionDocument(live);
+  assert.equal(store.getSessionDocument(live), document);
+  const accepted = store.applySessionEdit(live, {
+    id: "edited", kind: "user-edit", expectedLeafId: live.meta.activeLeafId,
+    expectedText: "", patches: [{ op: "append", spans: [{ author: "user", text: "cached" }] }], createdAt: 2,
+  });
+  assert.equal(accepted.ok, true);
+  assert.equal(store.getSessionDocument(live).text, "cached");
+  assert.equal(document.text, "", "published previous documents are stable");
   gate = deferred(); entered = deferred();
   const writing = store.saveSession("session.json", live);
   await entered.promise;

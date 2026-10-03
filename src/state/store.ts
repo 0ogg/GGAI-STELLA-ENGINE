@@ -50,6 +50,7 @@ import { SessionNavigation, type SessionNavigationCommand, type SessionNavigatio
 import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGeneration } from "../session/generation";
 import { SessionWorkCoordinator, type SessionWorkLease } from "../session/work-coordinator";
 import { SessionRuntime, type SessionRuntimeState } from "../session/runtime";
+import { SessionDocumentCache } from "../session/document-cache";
 import {
   importFile as importVaultFile,
   type ImportResult,
@@ -209,6 +210,7 @@ export class StellaStore extends Events {
   private readonly sessionGenerations = new SessionGenerations();
   private readonly sessionWork = new SessionWorkCoordinator();
   private readonly sessionRuntime = new SessionRuntime();
+  private readonly sessionDocuments = new SessionDocumentCache();
   private sessionFileOperation: Promise<unknown> | null = null;
   private readonly sessionTopologyPaths = new Set<string>();
   private readonly invalidatedSessions = new Set<string>();
@@ -264,6 +266,11 @@ export class StellaStore extends Events {
 
   getSessionRuntimeState(session: StellaSession): SessionRuntimeState {
     return this.sessionRuntime.read(session);
+  }
+
+  getSessionDocument(session: StellaSession) {
+    this.sessionRuntime.assertAvailable(session);
+    return this.sessionDocuments.read(session, this.sessionRuntime.read(session).revision);
   }
 
   getSessionSnapshot(session: StellaSession) {
@@ -1179,10 +1186,13 @@ export class StellaStore extends Events {
   applySessionEdit(session: StellaSession, command: SessionEditCommand): SessionEditResult {
     this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
-    const result = applySessionEdit(session, command);
+    const previousRevision = this.sessionRuntime.read(session).revision;
+    const result = applySessionEdit(session, command,
+      () => this.getSessionDocument(session).spans.map(span => ({ ...span })));
     if (result.ok) {
       this.clearSessionHistory(session);
       this.touchSession(session);
+      this.sessionDocuments.advance(session, previousRevision, this.sessionRuntime.read(session).revision, result.node);
     }
     return result;
   }
