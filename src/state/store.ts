@@ -51,6 +51,7 @@ import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGene
 import { SessionWorkCoordinator, type SessionWorkLease } from "../session/work-coordinator";
 import { SessionRuntime, type SessionRuntimeState } from "../session/runtime";
 import { SessionDocumentCache, type DocumentChange } from "../session/document-cache";
+import { SessionRangeSources, type SessionRangeSource } from "../session/range-anchor";
 import {
   importFile as importVaultFile,
   type ImportResult,
@@ -211,6 +212,7 @@ export class StellaStore extends Events {
   private readonly sessionWork = new SessionWorkCoordinator();
   private readonly sessionRuntime = new SessionRuntime();
   private readonly sessionDocuments = new SessionDocumentCache();
+  private readonly sessionRanges = new SessionRangeSources();
   private sessionFileOperation: Promise<unknown> | null = null;
   private readonly sessionTopologyPaths = new Set<string>();
   private readonly invalidatedSessions = new Set<string>();
@@ -283,6 +285,20 @@ export class StellaStore extends Events {
 
   getSessionSnapshot(session: StellaSession) {
     return this.sessionRuntime.snapshot(session);
+  }
+
+  captureSessionRangeSource(session: StellaSession, expectedText: string): SessionRangeSource | null {
+    this.sessionRuntime.assertAvailable(session);
+    if (this.sessionGenerations.isActive(session)) return null;
+    const document = this.getSessionDocument(session);
+    if (document.text !== expectedText) return null;
+    return this.sessionRanges.capture(session, document);
+  }
+
+  resolveSessionRange(session: StellaSession, source: SessionRangeSource, from: number, to: number, expected: string) {
+    this.sessionRuntime.assertAvailable(session);
+    if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" } as const;
+    return this.sessionRanges.resolve(session, source, from, to, expected, leaf => this.getSessionDocument(session, leaf));
   }
 
   subscribeSession(session: StellaSession, listener: (state: SessionRuntimeState) => void): () => void {

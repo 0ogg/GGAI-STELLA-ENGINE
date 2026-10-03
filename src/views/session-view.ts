@@ -84,6 +84,7 @@ import {
 } from "./gallery-modal";
 import { IllustrationRegenModal } from "./illustration-regen-modal";
 import { ParagraphRegenModal } from "./paragraph-regen-modal";
+import type { SessionRangeSource } from "../session/range-anchor";
 import { ViewStylePopover } from "./view-style-popover";
 import { clampSessionViewStyle, type SessionViewStyle } from "../util/view-style";
 import {
@@ -6525,13 +6526,15 @@ export class SessionView extends ItemView {
   }
 
   private openParagraphRegen(anchorIndex: number): void {
-    if (!this.sessionFile) return;
+    if (!this.session || !this.sessionFile) return;
+    const source = this.store.captureSessionRangeSource(this.session, this.baselineText);
+    if (!source) { new Notice("본문이 변경되었거나 생성 중입니다. 문단을 다시 선택해주세요."); return; }
     new ParagraphRegenModal(this.plugin, {
       sessionFile: this.sessionFile,
       baselineText: this.baselineText,
       anchorIndex,
       onApply: (from, to, expected, text) =>
-        this.applyParagraphRegen(from, to, expected, text),
+        this.applyParagraphRegen(from, to, expected, text, source),
       translationEnabled: this.session?.meta.translation?.enabled === true,
       onRetranslate: (from, to, hashes) =>
         this.retranslateFromPanel(from, to, hashes),
@@ -6618,7 +6621,8 @@ export class SessionView extends ItemView {
     from: number,
     to: number,
     expected: string,
-    text: string
+    text: string,
+    source: SessionRangeSource
   ): Promise<boolean> {
     if (!this.session || !this.sessionFile) return false;
     if (this.generation) {
@@ -6626,11 +6630,13 @@ export class SessionView extends ItemView {
       return false;
     }
     await this.commitPending({ force: true });
-    // 패널이 열린 사이 본문이 바뀌었으면(외부 편집 등) 잘못된 구간을 지우지 않게 중단.
-    if (this.baselineText.slice(from, to) !== expected) {
+    if (!this.session || !this.sessionFile) return false;
+    const resolved = this.store.resolveSessionRange(this.session, source, from, to, expected);
+    if (!resolved.ok) {
       new Notice("본문이 바뀌어 적용할 수 없습니다. 문단을 다시 선택해주세요.");
       return false;
     }
+    ({ from, to } = resolved);
     const patch: Patch = {
       op: "replace",
       from,
@@ -6645,14 +6651,14 @@ export class SessionView extends ItemView {
       createdAt: Date.now(),
     };
     const accepted = this.store.applySessionEdit(this.session, {
-      id: node.id, expectedLeafId: node.parent!, expectedText: this.baselineText,
+      id: node.id, expectedLeafId: resolved.projection.leafId, expectedText: resolved.projection.text,
       kind: "user-edit", patches: node.patches, createdAt: node.createdAt,
     });
     if (!accepted.ok) {
       new Notice("본문이 변경되었거나 생성 중이어서 적용할 수 없습니다.");
       return false;
     }
-    this.baselineSpans = applyPatch(this.baselineSpans, patch);
+    this.baselineSpans = this.store.getSessionSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
     await this.persistSession("문단 재생성 적용 실패");
     this.refreshDisplayBaseline();

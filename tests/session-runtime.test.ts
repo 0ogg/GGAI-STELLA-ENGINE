@@ -4,6 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { SessionRuntime } from "../src/session/runtime";
 import { SessionDocumentCache } from "../src/session/document-cache";
+import { SessionRangeSources } from "../src/session/range-anchor";
 import { createBlankSession } from "../src/util/new-session";
 import { SessionNavigation } from "../src/session/navigation";
 import { SessionGenerations } from "../src/session/generation";
@@ -35,6 +36,7 @@ const disk = moduleAt("src/util/session-ops.ts", { obsidian });
 const { StellaStore } = moduleAt("src/state/store.ts", {
   obsidian, "../session/runtime": { SessionRuntime },
   "../session/document-cache": { SessionDocumentCache },
+  "../session/range-anchor": { SessionRangeSources },
   "../session/navigation": { SessionNavigation }, "../session/generation": { SessionGenerations },
   "../session/work-coordinator": { SessionWorkCoordinator }, "./write-queue": { WriteQueue },
   "../session/metadata-command": metadata, "../session/edit-command": editing,
@@ -181,6 +183,25 @@ async function main() {
   await assert.rejects(store.retrySessionWrites("session.json"));
   assert.equal(store.getSessionRuntimeState(live).persistence, "failed");
   assert.equal(live.meta.memory, "latest", "missing file is not recreated");
+  const ranged = createBlankSession("anchored", "scenario", "first\nsecond");
+  const source = store.captureSessionRangeSource(ranged, "first\nsecond");
+  assert.ok(source);
+  assert.equal(store.captureSessionRangeSource(ranged, "outdated"), null);
+  store.patchSessionMetadata(ranged, { memory: "settings do not invalidate ranges" });
+  assert.equal(store.applySessionEdit(ranged, { id: "prefix", expectedLeafId: ranged.meta.activeLeafId,
+    expectedText: "first\nsecond", kind: "user-edit", createdAt: 4,
+    patches: [{ op: "replace", from: 0, to: 0, spans: [{ author: "user", text: "new\n" }] }] }).ok, true);
+  const shifted = store.resolveSessionRange(ranged, source, 6, 12, "second");
+  assert.ok(shifted.ok); assert.equal(shifted.from, 10);
+  assert.equal(store.beginSessionGeneration(ranged, {
+    expectedLeafId: ranged.meta.activeLeafId, expectedParentText: store.getSessionText(ranged),
+    node: { id: "active", parent: ranged.meta.activeLeafId, kind: "ai-continue", createdAt: 5,
+      patches: [{ op: "append", spans: [{ author: "ai", text: "" }] }] },
+  }).ok, true);
+  assert.equal(store.captureSessionRangeSource(ranged, store.getSessionText(ranged)), null);
+  assert.equal(store.resolveSessionRange(ranged, source, 6, 12, "second").reason, "busy");
+  store.finishSessionGeneration(ranged, "active", { ...finish, keep: false });
+  assert.ok(store.resolveSessionRange(ranged, source, 6, 12, "second").ok);
   console.log("session-runtime: revision, coalesced subscription, detached snapshot, real store save/race/retry passed");
 }
 void main().catch((error) => { console.error(error); process.exitCode = 1; });

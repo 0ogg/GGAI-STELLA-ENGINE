@@ -7,6 +7,8 @@ import { appendSessionMessage, setSessionNodeSpeaker, type AppendSessionMessage 
 import type { StellaSession } from "../src/types/session";
 import * as sessionText from "../src/util/session-text";
 import { applySessionEdit } from "../src/session/edit-command";
+import { SessionDocumentCache } from "../src/session/document-cache";
+import { SessionRangeSources } from "../src/session/range-anchor";
 import * as translationTools from "../src/util/translate-paragraphs";
 
 function fixture(mode = "chat"): StellaSession {
@@ -201,14 +203,20 @@ async function main() {
     function editHost() {
       const s = fixture("novel");
       const calls: string[] = [];
+      const sources = new SessionRangeSources();
+      const read = (s: StellaSession, leaf?: string) => new SessionDocumentCache().read(s, 0, leaf);
       return {
         session: s, sessionFile: "s", generation: null, baselineText: "원문",
+        source: sources.capture(s, read(s)),
         baselineSpans: sessionText.buildSpans(s), calls,
         store: { getSessionText: (s: StellaSession, leaf?: string) => sessionText.spansToText(sessionText.buildSpans(s, leaf)),
+          resolveSessionRange: (s: StellaSession, source: any, from: number, to: number, expected: string) =>
+            sources.resolve(s, source, from, to, expected, leaf => read(s, leaf)),
           getSessionSpans: (s: StellaSession, leaf?: string) => sessionText.buildSpans(s, leaf),
           applySessionEdit: (session: StellaSession, c: any) =>
           rejected ? { ok: false, reason: "busy" } : applySessionEdit(session, c) },
         commitPending: async (options: any) => { assert.equal(options.force, true); },
+        flushPendingEdits: async () => {},
         persistSession: async () => { calls.push("save"); return true; },
         refreshDisplayBaseline: () => {}, renderBodySpans: () => {},
         preserveReadingPosition: (render: Function) => { calls.push("render"); render(); },
@@ -217,11 +225,34 @@ async function main() {
     }
     for (const [file, method] of [["session-view.ts", "applyParagraphRegen"], ["chat-session-view.ts", "applyRangeReplace"]]) {
       const host = editHost();
-      const result = await hostMethod("src/views/" + file, method).call(host, 0, 2, "원문", "새글");
+      const result = await hostMethod("src/views/" + file, method).call(host, 0, 2, "원문", "새글", host.source);
       assert.equal(result, !rejected);
       assert.equal(sessionText.spansToText(sessionText.buildSpans(host.session)), rejected ? "원문" : "새글");
       assert.equal(host.calls.includes("save"), !rejected);
       assert.equal(host.calls.includes("render"), !rejected);
+    }
+    for (const [file, method] of [["session-view.ts", "applyParagraphRegen"], ["chat-session-view.ts", "applyRangeReplace"]]) {
+      const host = editHost();
+      assert.equal(applySessionEdit(host.session, { id: "prefix", kind: "user-edit",
+        expectedLeafId: "root", expectedText: "원문", createdAt: 2,
+        patches: [{ op: "replace", from: 0, to: 0, spans: [{ author: "user", text: "앞😀" }] }] }).ok, true);
+      const result = await hostMethod("src/views/" + file, method).call(host, 0, 2, "원문", "새글", host.source);
+      assert.equal(result, !rejected);
+      assert.equal(sessionText.spansToText(sessionText.buildSpans(host.session)), rejected ? "앞😀원문" : "앞😀새글",
+        "real native method maps old selection and preserves intervening edits even if UI baseline is old");
+      for (const changed of ["overlap", "session", "forged"] as const) {
+        const stale = editHost();
+        let token: any = stale.source;
+        if (changed === "overlap") applySessionEdit(stale.session, { id: "overlap", kind: "user-edit",
+          expectedLeafId: "root", expectedText: "원문", createdAt: 2,
+          patches: [{ op: "replace", from: 0, to: 2, spans: [{ author: "user", text: "원문" }] }] });
+        if (changed === "session") stale.session = fixture("novel");
+        if (changed === "forged") token = JSON.parse(JSON.stringify(token));
+        const before = JSON.stringify(stale.session);
+        assert.equal(await hostMethod("src/views/" + file, method).call(stale, 0, 2, "원문", "새글", token), false);
+        assert.equal(JSON.stringify(stale.session), before);
+        assert.deepEqual(stale.calls, [], "conflict neither persists nor redraws");
+      }
     }
     const host: any = editHost();
     host.session.nodes.root.patches = [{ op: "append", spans: [{ author: "ai", text: "First\n\nSecond\n\nThird" }] }];

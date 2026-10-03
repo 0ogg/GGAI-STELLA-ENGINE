@@ -342,6 +342,8 @@ for (const file of ["src/views/session-view.ts", "src/views/chat-session-view.ts
   const source = readFileSync(path.join(root, file), "utf8");
   assert.doesNotMatch(source, /\bbuildSpans\(/, "native raw body reads use the store document cache");
   assert.match(source, /this.store.getSessionText\(/);
+  assert.match(source, /this.store.captureSessionRangeSource\(/);
+  assert.match(source, /this.store.resolveSessionRange\(/);
 }
 {
   const source = readFileSync(path.join(root, "src/util/build-session-context.ts"), "utf8");

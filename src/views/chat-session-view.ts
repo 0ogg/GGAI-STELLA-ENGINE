@@ -128,6 +128,7 @@ import {
 } from "../types/node-meta";
 import { IllustrationRegenModal } from "./illustration-regen-modal";
 import { ParagraphRegenModal } from "./paragraph-regen-modal";
+import type { SessionRangeSource } from "../session/range-anchor";
 import { ViewStylePopover } from "./view-style-popover";
 import { buildSessionMenu, sessionListItemOf } from "./session-menu";
 import { removeGroupMember, setGroupMemberMuted } from "./entity-actions";
@@ -2425,9 +2426,12 @@ export class ChatSessionView extends ItemView {
   /** 문단 재생성 — 선택 모드에서 탭한 문단을 앵커로 모달 오픈 (범위는 ▲ 로 위로 확장). */
   private openParagraphRegen(anchorIndex: number): void {
     if (!this.session || !this.sessionFile || this.generation) return;
+    const session = this.session;
     void this.flushPendingEdits().then(() => {
-      if (!this.session || !this.sessionFile) return;
+      if (this.session !== session || !this.sessionFile) return;
       const baselineText = this.store.getSessionText(this.session);
+      const source = this.store.captureSessionRangeSource(this.session, baselineText);
+      if (!source) { new Notice("본문이 변경되었거나 생성 중입니다. 문단을 다시 선택해주세요."); return; }
       const ranges = listParagraphRanges(baselineText);
       if (ranges.length === 0) return;
       new ParagraphRegenModal(this.plugin, {
@@ -2435,7 +2439,7 @@ export class ChatSessionView extends ItemView {
         baselineText,
         anchorIndex: Math.max(0, Math.min(anchorIndex, ranges.length - 1)),
         onApply: (from, to, expected, text) =>
-          this.applyRangeReplace(from, to, expected, text),
+          this.applyRangeReplace(from, to, expected, text, source),
       }).open();
     });
   }
@@ -2445,14 +2449,18 @@ export class ChatSessionView extends ItemView {
     from: number,
     to: number,
     expected: string,
-    text: string
+    text: string,
+    source: SessionRangeSource
   ): Promise<boolean> {
     if (!this.session || !this.sessionFile) return false;
-    const flat = this.store.getSessionText(this.session);
-    if (flat.slice(from, to) !== expected) {
+    await this.flushPendingEdits();
+    if (!this.session || !this.sessionFile) return false;
+    const resolved = this.store.resolveSessionRange(this.session, source, from, to, expected);
+    if (!resolved.ok) {
       new Notice("본문이 바뀌어 적용할 수 없습니다. 다시 열어주세요.");
       return false;
     }
+    ({ from, to } = resolved);
     const node: SessionNode = {
       id: uuidv4(),
       parent: this.session.meta.activeLeafId,
@@ -2461,7 +2469,7 @@ export class ChatSessionView extends ItemView {
       createdAt: Date.now(),
     };
     const accepted = this.store.applySessionEdit(this.session, {
-      id: node.id, expectedLeafId: node.parent!, expectedText: flat,
+      id: node.id, expectedLeafId: resolved.projection.leafId, expectedText: resolved.projection.text,
       kind: "user-edit", patches: node.patches, createdAt: node.createdAt,
     });
     if (!accepted.ok) {

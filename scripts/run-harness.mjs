@@ -18,6 +18,7 @@ const testNames = [
   "session-runtime",
   "session-runtime-lifecycle",
   "session-document-cache",
+  "session-range-anchor",
   "session-presentation",
   "session-navigation",
   "session-generation",
