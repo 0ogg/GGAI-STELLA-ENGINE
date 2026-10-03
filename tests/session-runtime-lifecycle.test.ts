@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { SessionRuntime } from "../src/session/runtime";
 import { SessionDocumentCache } from "../src/session/document-cache";
-import { SessionRangeSources } from "../src/session/range-anchor";
+import { SessionRangeSources, createRangeAnchor, resolveRangeAnchor } from "../src/session/range-anchor";
 import { SessionNavigation } from "../src/session/navigation";
 import { SessionGenerations } from "../src/session/generation";
 import { SessionWorkCoordinator } from "../src/session/work-coordinator";
@@ -82,7 +82,7 @@ let uid = 0;
 const { StellaStore } = moduleAt("src/state/store.ts", {
   obsidian, "../session/runtime": { SessionRuntime }, "../session/navigation": { SessionNavigation },
   "../session/document-cache": { SessionDocumentCache },
-  "../session/range-anchor": { SessionRangeSources },
+  "../session/range-anchor": { SessionRangeSources, createRangeAnchor, resolveRangeAnchor },
   "../session/generation": { SessionGenerations }, "../session/work-coordinator": { SessionWorkCoordinator },
   "./write-queue": { WriteQueue }, "../session/metadata-command": metadata, "../session/edit-command": editing,
   "../util/session-ops": disk, "../util/uuid": { uuidv4: () => "copy-" + ++uid },
@@ -125,6 +125,7 @@ async function main() {
   const external = JSON.parse(vault.texts.get(path)!);
   const oldDocument = store.getSessionDocument(session);
   const oldBody = oldDocument.text;
+  const oldAnchor = store.createSessionRangeAnchor(session, 0, 0);
   external.nodes[external.meta.activeLeafId].patches.push({ op: "append", spans: [{ author: "ai", text: " external body" }] });
   external.meta.memory = "external"; // Same timestamp still counts for a real modify event.
   external.future.keep.push(2);
@@ -135,6 +136,9 @@ async function main() {
   assert.equal(session.meta.memory, "external");
   assert.equal(store.getSessionText(session), oldBody + " external body", "external reload replaces cached trees");
   assert.equal(oldDocument.text, oldBody, "external reload cannot mutate published projection");
+  assert.equal(store.resolveSessionRangeAnchor(session, oldAnchor).ok, false, "in-place external history changes invalidate old anchor");
+  const movableAnchor = JSON.parse(JSON.stringify(store.createSessionRangeAnchor(session, 0, 0)));
+  const stableParagraphs = JSON.stringify(store.getSessionDocument(session).paragraphs);
   const bodyStats = store.sessionDocuments.inspect(session);
   assert.deepEqual(Array.from(session.future.keep), [1, 2]);
   assert.ok(observed > 0);
@@ -183,13 +187,17 @@ async function main() {
   assert.equal(store.getSessionText(session), oldBody + " external body");
   assert.equal(store.sessionDocuments.inspect(session).replayedNodes, bodyStats.replayedNodes, "save/rename/retarget do not replay body");
   assert.equal(store.sessionDocuments.inspect(session).materializations, bodyStats.materializations);
+  assert.equal(store.resolveSessionRangeAnchor(session, movableAnchor).ok, true, "own rename and save failures preserve range identity");
+  assert.equal(JSON.stringify(store.getSessionDocument(session).paragraphs), stableParagraphs);
   const copied = await store.copySession(renamed.newSessionFile);
   assert.notEqual(copied.session, session);
   assert.equal(store.getSessionRuntimeState(copied.session).revision, 0);
   assert.equal(store.getSessionRuntimeState(copied.session).persistence, "saved");
+  assert.equal(store.resolveSessionRangeAnchor(copied.session, movableAnchor).ok, false, "copy is a different session scope");
   await store.deleteSession(renamed.newFolder);
   assert.equal(store.getSessionRuntimeState(session).deleted, true);
   assert.throws(() => store.getSessionDocument(session), "terminal session cannot publish cached content");
+  assert.throws(() => store.resolveSessionRangeAnchor(session, movableAnchor));
   assert.equal(store.getSessionRuntimeState(session).persistence, "failed");
   const deletedJson = JSON.stringify(session);
   assert.throws(() => store.patchSessionMetadata(session, { memory: "lost" }));

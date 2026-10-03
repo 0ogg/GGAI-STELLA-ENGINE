@@ -317,6 +317,12 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   assert.match(touch, /session.meta.modifiedAt = Math.max/);
   assert.match(touch, /this.sessionRuntime.changed\(session\)/);
   assert.match(touch, /this.sessionDocuments.transition\(/);
+  for (const method of ["createSessionRangeAnchor", "resolveSessionRangeAnchor"]) {
+    const start = source.indexOf("  " + method + "(");
+    const body = source.slice(start, source.indexOf("\n  }", start));
+    assert.match(body, /this.sessionRuntime.assertAvailable\(session\)/);
+    assert.match(body, /this.sessionGenerations.isActive\(session\)/);
+  }
   for (const method of ["beginSessionGeneration", "updateSessionGeneration", "finishSessionGeneration",
     "finalizeSessionContinuation", "navigateSession", "patchSessionMetadata", "selectSessionPersona",
     "patchSessionControls", "setSessionNodeFavorite", "pruneSessionTree", "seedSessionTail",

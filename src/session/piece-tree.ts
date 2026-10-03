@@ -3,18 +3,20 @@ import { normalize } from "../util/session-text";
 
 type Tree = Leaf | Branch;
 interface Base { readonly length: number; readonly breaks: number; readonly height: number }
-interface Leaf extends Base { readonly span: Readonly<Span> }
+export interface PieceMark { readonly offset: number; readonly id: string }
+interface Leaf extends Base { readonly span: Readonly<Span>; readonly marks: readonly PieceMark[] }
 interface Branch extends Base { readonly left: Tree; readonly right: Tree }
 export type PieceTree = Tree | null;
 const CHUNK = 1024;
 const length = (tree: PieceTree) => tree?.length ?? 0;
 const height = (tree: PieceTree) => tree?.height ?? 0;
 
-function leaf(author: Span["author"], text: string): PieceTree {
+function leaf(author: Span["author"], text: string, marks: readonly PieceMark[] = []): PieceTree {
   if (!text) return null;
   let breaks = 0;
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) breaks++;
-  return Object.freeze({ span: Object.freeze({ author, text }), length: text.length, breaks, height: 1 });
+  return Object.freeze({ span: Object.freeze({ author, text }), marks: Object.freeze(marks.map(m => Object.freeze({ ...m }))),
+    length: text.length, breaks, height: 1 });
 }
 function branch(left: Tree, right: Tree): Tree {
   return Object.freeze({ left, right, length: left.length + right.length,
@@ -44,10 +46,19 @@ export function concatPieces(left: PieceTree, right: PieceTree): PieceTree {
   }
   return branch(left, right);
 }
-export function piecesFromSpans(spans: readonly Readonly<Span>[]): PieceTree {
+export function piecesFromSpans(spans: readonly Readonly<Span>[], marks: readonly PieceMark[] = []): PieceTree {
   const pieces: Tree[] = [];
-  for (const span of spans) for (let i = 0; i < span.text.length; i += CHUNK) {
-    pieces.push(leaf(span.author, span.text.slice(i, i + CHUNK))!);
+  let offset = 0, markIndex = 0;
+  for (const span of spans) {
+    for (let i = 0; i < span.text.length; i += CHUNK) {
+      const text = span.text.slice(i, i + CHUNK), local: PieceMark[] = [];
+      while (markIndex < marks.length && marks[markIndex].offset < offset + text.length) {
+        const mark = marks[markIndex++];
+        if (mark.offset >= offset) local.push({ id: mark.id, offset: mark.offset - offset });
+      }
+      pieces.push(leaf(span.author, text, local)!);
+      offset += text.length;
+    }
   }
   const join = (from: number, to: number): PieceTree => {
     if (from === to) return null;
@@ -61,7 +72,10 @@ export function splitPieces(tree: PieceTree, at: number): [PieceTree, PieceTree]
   if (!tree) return [null, null];
   if (at <= 0) return [null, tree];
   if (at >= tree.length) return [tree, null];
-  if ("span" in tree) return [leaf(tree.span.author, tree.span.text.slice(0, at)), leaf(tree.span.author, tree.span.text.slice(at))];
+  if ("span" in tree) return [
+    leaf(tree.span.author, tree.span.text.slice(0, at), tree.marks.filter(m => m.offset < at)),
+    leaf(tree.span.author, tree.span.text.slice(at), tree.marks.filter(m => m.offset >= at).map(m => ({ id: m.id, offset: m.offset - at }))),
+  ];
   if (at < tree.left.length) {
     const [a, b] = splitPieces(tree.left, at);
     return [a, concatPieces(b, tree.right)];
@@ -85,6 +99,20 @@ export function pieceSpans(tree: PieceTree): Span[] {
   };
   visit(tree);
   return normalize(spans);
+}
+
+/** Marks shift with persistent pieces; only visited range contributes output. */
+export function pieceMarks(tree: PieceTree, from = 0, to = length(tree)): PieceMark[] {
+  const out: PieceMark[] = [];
+  const visit = (part: PieceTree, start: number): void => {
+    if (!part || start >= to || start + part.length <= from) return;
+    if ("span" in part) {
+      for (const mark of part.marks) if (start + mark.offset >= from && start + mark.offset < to)
+        out.push({ id: mark.id, offset: start + mark.offset });
+    } else { visit(part.left, start); visit(part.right, start + part.left.length); }
+  };
+  visit(tree, 0);
+  return out;
 }
 export function pieceText(tree: PieceTree, from = 0, to = length(tree)): string {
   const parts: string[] = [];

@@ -1,10 +1,14 @@
 import type { SessionNode, Span, StellaSession } from "../types/session";
-import { piecesFromSpans, patchPieces, pieceSpans, pieceText, pieceLineAt, pieceLineStart, concatPieces, type PieceTree } from "./piece-tree";
+import { pieceSpans, pieceText, pieceLineAt, pieceLineStart, type PieceTree } from "./piece-tree";
+import { paragraphProjection, patchParagraphPieces, type SessionParagraph } from "./paragraph-index";
+import { sourceFingerprint } from "./fingerprint";
 
 export interface SessionDocument {
   readonly revision: number;
   readonly rootId: string;
   readonly leafId: string;
+  readonly checkpoint: string;
+  readonly paragraphs: readonly SessionParagraph[];
   readonly length: number;
   readonly lineCount: number;
   readonly text: string;
@@ -17,6 +21,8 @@ export type DocumentChange = "retain" | "reset" | "node" | "drop";
 interface CachedNode {
   tree: PieceTree;
   node: SessionNode;
+  checkpoint: string;
+  parentCheckpoint: string;
   append?: { author: Span["author"]; text: string };
 }
 interface Entry {
@@ -25,9 +31,10 @@ interface Entry {
   revision: number;
   trees: Map<string, CachedNode>;
   projection?: SessionDocument;
-  content?: { tree: PieceTree; text?: string; spans?: readonly Readonly<Span>[] };
+  content?: { tree: PieceTree; text?: string; spans?: readonly Readonly<Span>[]; paragraphs?: readonly SessionParagraph[] };
   replayedNodes: number;
   materializations: number;
+  paragraphMaterializations: number;
 }
 const LIMIT = 16;
 
@@ -40,17 +47,24 @@ export class SessionDocumentCache {
   read(session: StellaSession, revision: number, leafId = session.meta.activeLeafId): SessionDocument {
     let entry = this.entries.get(session);
     if (!entry || entry.nodes !== session.nodes || entry.rootId !== session.meta.rootId || entry.revision !== revision) {
-      entry = { nodes: session.nodes, rootId: session.meta.rootId, revision, trees: new Map(), replayedNodes: 0, materializations: 0 };
+      entry = { nodes: session.nodes, rootId: session.meta.rootId, revision, trees: new Map(), replayedNodes: 0, materializations: 0, paragraphMaterializations: 0 };
       this.entries.set(session, entry);
     }
     if (entry.projection?.leafId === leafId) return entry.projection;
-    const tree = this.resolve(session, entry, leafId);
+    const resolved = this.resolve(session, entry, leafId);
+    const tree = resolved?.tree ?? null;
     const content = entry.content?.tree === tree ? entry.content : { tree };
     entry.content = content;
     const state = entry;
     const integer = (n: number) => { if (!Number.isFinite(n)) throw new RangeError("유효한 본문 위치가 아닙니다."); return Math.trunc(n); };
     const projection: SessionDocument = Object.freeze({
-      revision, rootId: session.meta.rootId, leafId, length: tree?.length ?? 0, lineCount: (tree?.breaks ?? 0) + 1,
+      revision, rootId: session.meta.rootId, leafId,
+      get checkpoint() { return resolved?.checkpoint ?? "invalid"; },
+      length: tree?.length ?? 0, lineCount: (tree?.breaks ?? 0) + 1,
+      get paragraphs() {
+        if (!content.paragraphs) { content.paragraphs = paragraphProjection(tree); state.paragraphMaterializations++; }
+        return content.paragraphs;
+      },
       get text() { if (content.text === undefined) { content.text = pieceText(tree); state.materializations++; } return content.text; },
       get spans() {
         if (!content.spans) { content.spans = Object.freeze(pieceSpans(tree).map(span => Object.freeze(span))); state.materializations++; }
@@ -80,17 +94,20 @@ export class SessionDocumentCache {
     const parent = node?.parent ? entry.trees.get(node.parent) : undefined;
     // Only the immutable parent can survive arbitrary edits to this live node.
     entry.trees.clear();
-    if (parent) this.remember(entry, parent.node, parent.tree);
+    if (parent) entry.trees.set(parent.node.id, parent);
     const append = this.appendValue(node);
     if (old?.node === node && old.append && append && append.author === old.append.author && append.text.startsWith(old.append.text)) {
-      this.remember(entry, node, concatPieces(old.tree, piecesFromSpans([{ author: append.author, text: append.text.slice(old.append.text.length) }])));
+      const tree = patchParagraphPieces(old.tree,
+        { op: "append", spans: [{ author: append.author, text: append.text.slice(old.append.text.length) }] },
+        node.id, 0, old.append.text.length);
+      this.remember(entry, node, tree, old.parentCheckpoint);
     }
   }
 
   inspect(session: StellaSession) {
     const entry = this.entries.get(session);
     return { cachedRoots: entry?.trees.size ?? 0, replayedNodes: entry?.replayedNodes ?? 0,
-      materializations: entry?.materializations ?? 0, limit: LIMIT };
+      materializations: entry?.materializations ?? 0, paragraphMaterializations: entry?.paragraphMaterializations ?? 0, limit: LIMIT };
   }
 
   private appendValue(node: SessionNode | undefined) {
@@ -99,36 +116,43 @@ export class SessionDocumentCache {
       ? { author: patch.spans[0].author, text: patch.spans[0].text } : undefined;
   }
 
-  private remember(entry: Entry, node: SessionNode | undefined, tree: PieceTree): void {
-    if (!node) return;
+  private remember(entry: Entry, node: SessionNode, tree: PieceTree, parentCheckpoint: string): CachedNode {
+    // Capture strings/scalars, not the live mutable patch objects. Hash only on demand.
+    const witness = [parentCheckpoint, node.id, node.parent, node.patches.map(p => p.op === "delete"
+      ? [p.op, p.from, p.to] : [p.op, p.op === "append" ? null : p.from, p.op === "append" ? null : p.to,
+        p.spans.map(s => [s.author, s.text])])];
+    let checkpoint: string | undefined;
+    const cached = { tree, node, append: this.appendValue(node), parentCheckpoint,
+      get checkpoint() { return checkpoint ??= sourceFingerprint(JSON.stringify(witness)); } };
     entry.trees.delete(node.id);
-    entry.trees.set(node.id, { tree, node, append: this.appendValue(node) });
+    entry.trees.set(node.id, cached);
     while (entry.trees.size > LIMIT) entry.trees.delete(entry.trees.keys().next().value!);
+    return cached;
   }
 
-  private resolve(session: StellaSession, entry: Entry, leafId: string): PieceTree {
+  private resolve(session: StellaSession, entry: Entry, leafId: string): CachedNode | undefined {
     const path: SessionNode[] = [];
     const seen = new Set<string>();
     let node: SessionNode | undefined = session.nodes[leafId];
     let tree: PieceTree = null;
-    if (!node) return null;
+    let result: CachedNode | undefined;
+    if (!node) return undefined;
     while (node) {
-      if (seen.has(node.id)) return null;
+      if (seen.has(node.id)) return undefined;
       seen.add(node.id);
       const cached = entry.trees.get(node.id);
-      if (cached && cached.node === node) { tree = cached.tree; break; }
+      if (cached && cached.node === node) { result = cached; tree = cached.tree; break; }
       path.push(node);
       if (node.parent == null) break;
       node = session.nodes[node.parent];
-      if (!node) return null;
+      if (!node) return undefined;
     }
     for (let i = path.length - 1; i >= 0; i--) {
-      for (const patch of path[i].patches) tree = patchPieces(tree, patch);
+      for (let p = 0; p < path[i].patches.length; p++) tree = patchParagraphPieces(tree, path[i].patches[p], path[i].id, p);
       entry.replayedNodes++;
-      this.remember(entry, path[i], tree);
+      result = this.remember(entry, path[i], tree, result?.checkpoint ?? "root");
     }
-    const leaf = session.nodes[leafId];
-    this.remember(entry, leaf, tree);
-    return tree;
+    if (result) { entry.trees.delete(leafId); entry.trees.set(leafId, result); }
+    return result;
   }
 }

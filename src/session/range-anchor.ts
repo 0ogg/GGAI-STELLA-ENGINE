@@ -15,6 +15,83 @@ export type SessionRangeResult =
   | { ok: true; from: number; to: number; projection: SessionDocument }
   | { ok: false; reason: "unknown-source" | "stale-source" | "different-branch" | "invalid-range" | "range-changed" };
 
+/** JSON contract. No runtime revision, file path, object reference or mutable media payload. */
+export interface SessionRangeAnchor {
+  readonly version: 1;
+  readonly sessionId: string;
+  readonly rootId: string;
+  readonly leafId: string;
+  readonly checkpoint: string;
+  readonly from: number;
+  readonly to: number;
+  readonly expected: string;
+  readonly affinity: "before" | "after";
+  readonly paragraphIds: readonly string[];
+}
+
+function paragraphIdsAt(projection: SessionDocument, from: number, to: number): string[] {
+  return projection.paragraphs.filter(p => from === to ? p.from <= from && from <= p.to : p.from < to && p.to > from).map(p => p.id);
+}
+
+export function createRangeAnchor(session: StellaSession, projection: SessionDocument, from: number, to: number,
+  affinity: "before" | "after" = "after"): SessionRangeAnchor | null {
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > projection.length ||
+      projection.checkpoint === "invalid" || (affinity !== "before" && affinity !== "after")) return null;
+  return Object.freeze({ version: 1, sessionId: session.meta.id, rootId: projection.rootId, leafId: projection.leafId,
+    checkpoint: projection.checkpoint, from, to, expected: projection.textRange(from, to), affinity,
+    paragraphIds: Object.freeze(paragraphIdsAt(projection, from, to)) });
+}
+
+function validAnchor(value: unknown): value is SessionRangeAnchor {
+  if (!value || typeof value !== "object") return false;
+  const a = value as SessionRangeAnchor;
+  return a.version === 1 && [a.sessionId, a.rootId, a.leafId, a.checkpoint, a.expected].every(v => typeof v === "string") &&
+    Number.isInteger(a.from) && Number.isInteger(a.to) && a.from >= 0 && a.to >= a.from &&
+    a.expected.length === a.to - a.from && (a.affinity === "before" || a.affinity === "after") &&
+    Array.isArray(a.paragraphIds) && a.paragraphIds.every(id => typeof id === "string");
+}
+
+/** Resolve unchanged ranges; do not guess across deleted checkpoints or sibling branches.
+ * IDs/checksum are integrity witnesses, not authorization for a write.
+ */
+export function resolveRangeAnchor(session: StellaSession, value: unknown,
+  read: (leafId: string) => SessionDocument): SessionRangeResult {
+  if (!validAnchor(value)) return { ok: false, reason: "invalid-range" };
+  const anchor = value;
+  if (anchor.sessionId !== session.meta.id || anchor.rootId !== session.meta.rootId) return { ok: false, reason: "stale-source" };
+  const path = pathToLeaf(session, session.meta.activeLeafId);
+  const index = path.findIndex(node => node.id === anchor.leafId);
+  if (index < 0 || path[0]?.id !== anchor.rootId) return { ok: false, reason: "different-branch" };
+  const base = read(anchor.leafId);
+  if (base.checkpoint !== anchor.checkpoint || anchor.to > base.length ||
+      base.textRange(anchor.from, anchor.to) !== anchor.expected ||
+      JSON.stringify(paragraphIdsAt(base, anchor.from, anchor.to)) !== JSON.stringify(anchor.paragraphIds)) {
+    return { ok: false, reason: "stale-source" };
+  }
+  let { from, to } = anchor;
+  let length = base.length;
+  for (let i = index + 1; i < path.length; i++) for (const patch of path[i].patches) {
+    if (from === to) {
+      const a = patch.op === "append" ? length : patch.from;
+      const b = patch.op === "append" ? length : patch.to;
+      const inserted = patch.op === "delete" ? 0 : spansLength(patch.spans);
+      if (a < from && from < b) return { ok: false, reason: "range-changed" };
+      if (from > b || (from === b && a < b)) from += inserted - (b - a);
+      else if (from === a && anchor.affinity === "after") from = a + inserted;
+      to = from;
+    } else {
+      const mapped = mapUnchangedRange(from, to, patch);
+      if (!mapped) return { ok: false, reason: "range-changed" };
+      ({ from, to } = mapped);
+    }
+    if (patch.op !== "append") length -= patch.to - patch.from;
+    if (patch.op !== "delete") length += spansLength(patch.spans);
+  }
+  const projection = read(session.meta.activeLeafId);
+  if (from < 0 || to > projection.length || projection.textRange(from, to) !== anchor.expected) return { ok: false, reason: "range-changed" };
+  return { ok: true, from, to, projection };
+}
+
 /** Nonempty half-open ranges exclude insertions at either boundary.
  * Never search for matching text: identical passages have different ancestry/offsets.
  */
@@ -57,20 +134,7 @@ export class SessionRangeSources {
     if (captured.nodes !== session.nodes || source.sessionId !== session.meta.id || source.rootId !== session.meta.rootId) {
       return { ok: false, reason: "stale-source" };
     }
-    const path = pathToLeaf(session, session.meta.activeLeafId);
-    const index = path.findIndex(node => node.id === source.leafId);
-    if (index < 0 || path[0]?.id !== source.rootId) return { ok: false, reason: "different-branch" };
-    // A live node or externally changed ancestor must not masquerade as an unchanged checkpoint.
-    if (read(source.leafId).text !== captured.projection.text) return { ok: false, reason: "stale-source" };
-    for (let i = index + 1; i < path.length; i++) {
-      for (const patch of path[i].patches) {
-        const mapped = mapUnchangedRange(from, to, patch);
-        if (!mapped) return { ok: false, reason: "range-changed" };
-        ({ from, to } = mapped);
-      }
-    }
-    const projection = read(session.meta.activeLeafId);
-    if (projection.textRange(from, to) !== expected) return { ok: false, reason: "range-changed" };
-    return { ok: true, from, to, projection };
+    const anchor = createRangeAnchor(session, captured.projection, from, to);
+    return resolveRangeAnchor(session, anchor, read);
   }
 }

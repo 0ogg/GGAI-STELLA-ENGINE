@@ -51,7 +51,7 @@ import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGene
 import { SessionWorkCoordinator, type SessionWorkLease } from "../session/work-coordinator";
 import { SessionRuntime, type SessionRuntimeState } from "../session/runtime";
 import { SessionDocumentCache, type DocumentChange } from "../session/document-cache";
-import { SessionRangeSources, type SessionRangeSource } from "../session/range-anchor";
+import { SessionRangeSources, createRangeAnchor, resolveRangeAnchor, type SessionRangeSource } from "../session/range-anchor";
 import {
   importFile as importVaultFile,
   type ImportResult,
@@ -293,6 +293,18 @@ export class StellaStore extends Events {
     const document = this.getSessionDocument(session);
     if (document.text !== expectedText) return null;
     return this.sessionRanges.capture(session, document);
+  }
+
+  createSessionRangeAnchor(session: StellaSession, from: number, to: number, affinity: "before" | "after" = "after") {
+    this.sessionRuntime.assertAvailable(session);
+    if (this.sessionGenerations.isActive(session)) return null;
+    return createRangeAnchor(session, this.getSessionDocument(session), from, to, affinity);
+  }
+
+  resolveSessionRangeAnchor(session: StellaSession, anchor: unknown) {
+    this.sessionRuntime.assertAvailable(session);
+    if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" } as const;
+    return resolveRangeAnchor(session, anchor, leaf => this.getSessionDocument(session, leaf));
   }
 
   resolveSessionRange(session: StellaSession, source: SessionRangeSource, from: number, to: number, expected: string) {
