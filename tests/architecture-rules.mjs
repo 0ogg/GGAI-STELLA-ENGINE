@@ -316,6 +316,7 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
   const touch = source.slice(start, source.indexOf("\n  }", start));
   assert.match(touch, /session.meta.modifiedAt = Math.max/);
   assert.match(touch, /this.sessionRuntime.changed\(session\)/);
+  assert.match(touch, /this.sessionDocuments.transition\(/);
   for (const method of ["beginSessionGeneration", "updateSessionGeneration", "finishSessionGeneration",
     "finalizeSessionContinuation", "navigateSession", "patchSessionMetadata", "selectSessionPersona",
     "patchSessionControls", "setSessionNodeFavorite", "pruneSessionTree", "seedSessionTail",
@@ -323,11 +324,29 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
     const offset = source.indexOf("  " + method + "(");
     const body = source.slice(offset, source.indexOf("\n  }", offset));
     assert.match(body, /this.sessionRuntime.assertAvailable\(session\)/, method + ": terminal session guard");
-    assert.match(body, /this.touchSession\(session\)/, method + ": accepted mutations must advance revision");
+    assert.match(body, /this.touchSession\(session(?:,|\))/, method + ": accepted mutations must advance revision");
   }
   assert.equal((source.match(/await diskSaveSession\(/g) ?? []).length, 0, "writes must use the tracked persistence closure");
   assert.equal((source.match(/diskSaveSession\(this.vault/g) ?? []).length, 1);
   assert.equal((source.match(/this.sessionByFile.delete\(/g) ?? []).length, 2, "only terminal forget and retarget may remove identity");
+  for (const method of ["updateSessionGeneration", "finalizeSessionContinuation"]) {
+    const start = source.indexOf("  " + method + "(");
+    assert.match(source.slice(start, source.indexOf("\n  }", start)), /touchSession\(session, "node", nodeId\)/);
+  }
+  for (const method of ["pruneSessionTree", "seedSessionTail"]) {
+    const start = source.indexOf("  " + method + "(");
+    assert.match(source.slice(start, source.indexOf("\n  }", start)), /touchSession\(session, "reset"\)/);
+  }
+}
+for (const file of ["src/views/session-view.ts", "src/views/chat-session-view.ts"]) {
+  const source = readFileSync(path.join(root, file), "utf8");
+  assert.doesNotMatch(source, /\bbuildSpans\(/, "native raw body reads use the store document cache");
+  assert.match(source, /this.store.getSessionText\(/);
+}
+{
+  const source = readFileSync(path.join(root, "src/util/build-session-context.ts"), "utf8");
+  assert.match(source, /hiddenIds.size > 0\s*\? spansExcludingNodes\(session, leafId, hiddenIds\)\s*: plugin.store.getSessionSpans\(session, leafId\)/,
+    "only unfiltered body may use the raw document cache; hidden-node prompt policy remains intact");
 }
 for (const file of [
   path.join(root, "src", "main.ts"),

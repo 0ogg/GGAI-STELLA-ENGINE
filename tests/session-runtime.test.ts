@@ -11,6 +11,7 @@ import { SessionWorkCoordinator } from "../src/session/work-coordinator";
 import { WriteQueue } from "../src/state/write-queue";
 import * as metadata from "../src/session/metadata-command";
 import * as editing from "../src/session/edit-command";
+import { buildSpans, spansToText } from "../src/util/session-text";
 
 function deferred() {
   let resolve!: () => void;
@@ -110,6 +111,10 @@ async function main() {
   assert.equal(accepted.ok, true);
   assert.equal(store.getSessionDocument(live).text, "cached");
   assert.equal(document.text, "", "published previous documents are stable");
+  const bodyStats = store.sessionDocuments.inspect(live);
+  const detachedSpans = store.getSessionSpans(live);
+  detachedSpans[0].text = "caller mutation";
+  assert.equal(store.getSessionText(live), "cached");
   gate = deferred(); entered = deferred();
   const writing = store.saveSession("session.json", live);
   await entered.promise;
@@ -133,6 +138,40 @@ async function main() {
   assert.equal(store.getSessionRuntimeState(live).persistence, "saved");
   assert.equal(store.getSessionRuntimeState(live).savedRevision, store.getSessionRuntimeState(live).revision);
   assert.equal(store.hasPendingSessionWrites("session.json"), false);
+  assert.equal(store.getSessionText(live), "cached", "saving, failure and retry preserve cached body");
+  assert.equal(store.sessionDocuments.inspect(live).replayedNodes, bodyStats.replayedNodes);
+  assert.equal(store.sessionDocuments.inspect(live).materializations, bodyStats.materializations + 1, "only explicit span read materializes");
+  const parent = live.meta.activeLeafId;
+  const finish = { keep: true, tokensIn: 0, tokensOut: 0, variables: undefined, timingStates: undefined };
+  const begin = (id: string) => store.beginSessionGeneration(live, {
+    expectedLeafId: live.meta.activeLeafId, expectedParentText: store.getSessionText(live),
+    node: { id, parent: live.meta.activeLeafId, kind: "ai-continue", createdAt: 3,
+      patches: [{ op: "append", spans: [{ author: "ai", text: "" }] }] },
+  });
+  assert.equal(begin("stream").ok, true);
+  const frozenStream = store.getSessionDocument(live);
+  const streamStats = store.sessionDocuments.inspect(live);
+  let generated = "";
+  for (let i = 0; i < 200; i++) {
+    generated += "한😀\n";
+    assert.equal(store.updateSessionGeneration(live, "stream", generated).ok, true);
+    assert.equal(store.getSessionText(live), "cached" + generated);
+    assert.deepEqual(JSON.parse(JSON.stringify(store.getSessionSpans(live))), buildSpans(live));
+  }
+  assert.equal(store.sessionDocuments.inspect(live).replayedNodes, streamStats.replayedNodes, "stream suffixes reuse tree without replaying parent/live node");
+  assert.equal(frozenStream.text, "cached");
+  assert.equal(store.updateSessionGeneration(live, "stream", "trimmed").ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(store.getSessionSpans(live))), buildSpans(live), "shortened output invalidates live node");
+  assert.equal(store.finalizeSessionContinuation(live, "stream", "cached", "cached next").ok, true);
+  assert.equal(store.getSessionText(live), spansToText(buildSpans(live)), "seam normalization rebuilds only live node");
+  assert.equal(store.finishSessionGeneration(live, "stream", finish).ok, true);
+  assert.equal(begin("cancelled").ok, true);
+  store.updateSessionGeneration(live, "cancelled", "discard");
+  store.getSessionText(live);
+  assert.equal(store.finishSessionGeneration(live, "cancelled", { ...finish, keep: false }).ok, true);
+  assert.equal(live.meta.activeLeafId, "stream");
+  assert.deepEqual(JSON.parse(JSON.stringify(store.getSessionSpans(live))), buildSpans(live), "cancel removes live cached root");
+  assert.equal(store.getSessionText(live, parent), "cached", "historical leaf is independently readable");
   assert.ok(events.includes("session-save-failed")); assert.ok(events.includes("session-save-recovered"));
   const detached = store.getSessionSnapshot(live);
   detached.session.meta.memory = "wrong";

@@ -160,7 +160,7 @@ import { scanPrompts } from "./scan-prompts";
 import { buildSessionLog } from "./session-view-logic";
 import { renderLorebookTemplates } from "./lorebook-template";
 import { stripGlobalScope, withGlobalScope } from "./variables";
-import { buildSpans, spansToText } from "./session-text";
+import { spansToText } from "./session-text";
 import {
   applyChatTurnNames,
   buildNaiFormatSegments,
@@ -313,7 +313,7 @@ export async function planSessionRequest(
   const parentSpans =
     hiddenIds.size > 0
       ? spansExcludingNodes(session, leafId, hiddenIds)
-      : buildSpans(session, leafId);
+      : plugin.store.getSessionSpans(session, leafId);
 
   // 확장 컨텍스트 기여 — 요약 등은 확장이 슬롯을 채운다(요약 사용 off 면 빈 값).
   // 미리보기(dry-run)도 이 경로를 그대로 쓰므로 확장 기여가 함께 보인다.

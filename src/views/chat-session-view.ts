@@ -88,7 +88,6 @@ import {
 } from "./session-command-bar";
 import { SessionQuickReplyBar } from "./session-quick-reply-bar";
 import type { AutoExecuteFlagKey } from "../types/quick-reply";
-import { buildSpans, spansToText } from "../util/session-text";
 import { trimChatCompletionOutput } from "../util/text-completion-prompt";
 import {
   getChildren,
@@ -2170,8 +2169,8 @@ export class ChatSessionView extends ItemView {
     this.applyRewindDim();
 
     // 돌아간 뒤 본문과 지금 본문의 공통 앞부분 뒤 = 현재 줄기에서 빠지는 분량.
-    const nextText = spansToText(buildSpans(this.session, nodeId));
-    const nowText = spansToText(buildSpans(this.session));
+    const nextText = this.store.getSessionText(this.session, nodeId);
+    const nowText = this.store.getSessionText(this.session);
     const max = Math.min(nextText.length, nowText.length);
     let cut = 0;
     while (cut < max && nextText[cut] === nowText[cut]) cut++;
@@ -2353,7 +2352,7 @@ export class ChatSessionView extends ItemView {
         return;
       }
       await this.flushPendingEdits();
-      const flat = spansToText(buildSpans(this.session));
+      const flat = this.store.getSessionText(this.session);
       const translations = await this.store.getSessionTranslations(this.sessionFile);
       const targets = collectUntranslatedParagraphs(flat, translations);
       if (targets.length === 0) {
@@ -2428,7 +2427,7 @@ export class ChatSessionView extends ItemView {
     if (!this.session || !this.sessionFile || this.generation) return;
     void this.flushPendingEdits().then(() => {
       if (!this.session || !this.sessionFile) return;
-      const baselineText = spansToText(buildSpans(this.session));
+      const baselineText = this.store.getSessionText(this.session);
       const ranges = listParagraphRanges(baselineText);
       if (ranges.length === 0) return;
       new ParagraphRegenModal(this.plugin, {
@@ -2449,7 +2448,7 @@ export class ChatSessionView extends ItemView {
     text: string
   ): Promise<boolean> {
     if (!this.session || !this.sessionFile) return false;
-    const flat = spansToText(buildSpans(this.session));
+    const flat = this.store.getSessionText(this.session);
     if (flat.slice(from, to) !== expected) {
       new Notice("본문이 바뀌어 적용할 수 없습니다. 다시 열어주세요.");
       return false;
@@ -2790,7 +2789,7 @@ export class ChatSessionView extends ItemView {
       return;
     }
     // 마지막 AI 메시지 구간 시작 오프셋 (선행 구분자 포함해서 걷어낸다).
-    const flatLen = spansToText(buildSpans(this.session)).length;
+    const flatLen = this.store.getSessionText(this.session).length;
     await this.runGeneration(leafId, "ai-regen", {
       replaceFrom: flatLen - last.text.length,
       speakerId,
@@ -2913,7 +2912,7 @@ export class ChatSessionView extends ItemView {
     const to = start + expected.length;
 
     // 원문 불변 검증 — 구간 원문이 기대와 다르면 지우지 않는다.
-    const flat = spansToText(buildSpans(this.session));
+    const flat = this.store.getSessionText(this.session);
     if (flat.slice(from, to) !== expected) {
       new Notice("본문이 바뀌어 삭제할 수 없습니다. 다시 시도해주세요.");
       this.renderMessages();
@@ -3356,7 +3355,7 @@ export class ChatSessionView extends ItemView {
     const to = start + msg.text.length;
 
     // 원문 불변 검증 — 구간 원문이 기대와 다르면 커밋하지 않는다.
-    const flat = spansToText(buildSpans(this.session));
+    const flat = this.store.getSessionText(this.session);
     if (flat.slice(from, to) !== oldDisplay) {
       this.pendingEditBubble = bubble;
       new Notice("원문 위치가 변경되어 저장을 중단했습니다. 작성 중인 내용은 화면에 보존했습니다.");
@@ -3615,7 +3614,7 @@ export class ChatSessionView extends ItemView {
     if (messageText) {
       const attachments = hasImages ? await this.savePendingImages() : [];
       if (this.session !== session) return;
-      const parentText = spansToText(buildSpans(this.session));
+      const parentText = this.store.getSessionText(this.session);
       const node: SessionNode = {
         id: uuidv4(),
         parent: this.session.meta.activeLeafId,
@@ -3731,7 +3730,7 @@ export class ChatSessionView extends ItemView {
         beforeGeneration: async () => { await this.qrBar?.runAuto("executeBeforeGeneration"); },
         captureDocument: () => ({
           expectedLeafId: session.meta.activeLeafId,
-          expectedParentText: spansToText(buildSpans(session, parentId)),
+          expectedParentText: this.store.getSessionText(session, parentId),
         }),
         readContext: async () => undefined,
         pickPreset: () => this.plugin.pickRotationPreset(),

@@ -121,6 +121,9 @@ async function main() {
   let observed = 0;
   const dispose = store.subscribeSession(session, () => observed++);
   const external = JSON.parse(vault.texts.get(path)!);
+  const oldDocument = store.getSessionDocument(session);
+  const oldBody = oldDocument.text;
+  external.nodes[external.meta.activeLeafId].patches.push({ op: "append", spans: [{ author: "ai", text: " external body" }] });
   external.meta.memory = "external"; // Same timestamp still counts for a real modify event.
   external.future.keep.push(2);
   vault.texts.set(path, JSON.stringify(external));
@@ -128,6 +131,9 @@ async function main() {
   assert.equal(await store.getSession(path), session);
   await Promise.resolve();
   assert.equal(session.meta.memory, "external");
+  assert.equal(store.getSessionText(session), oldBody + " external body", "external reload replaces cached trees");
+  assert.equal(oldDocument.text, oldBody, "external reload cannot mutate published projection");
+  const bodyStats = store.sessionDocuments.inspect(session);
   assert.deepEqual(Array.from(session.future.keep), [1, 2]);
   assert.ok(observed > 0);
   const revision = store.getSessionRuntimeState(session).revision;
@@ -172,12 +178,16 @@ async function main() {
   assert.equal(JSON.parse(vault.texts.get(renamed.newSessionFile)!).meta.memory, "during move");
   assert.equal(vault.files.has(path), false);
   assert.ok(observed > 1, "subscriptions survive successful retargets");
+  assert.equal(store.getSessionText(session), oldBody + " external body");
+  assert.equal(store.sessionDocuments.inspect(session).replayedNodes, bodyStats.replayedNodes, "save/rename/retarget do not replay body");
+  assert.equal(store.sessionDocuments.inspect(session).materializations, bodyStats.materializations);
   const copied = await store.copySession(renamed.newSessionFile);
   assert.notEqual(copied.session, session);
   assert.equal(store.getSessionRuntimeState(copied.session).revision, 0);
   assert.equal(store.getSessionRuntimeState(copied.session).persistence, "saved");
   await store.deleteSession(renamed.newFolder);
   assert.equal(store.getSessionRuntimeState(session).deleted, true);
+  assert.throws(() => store.getSessionDocument(session), "terminal session cannot publish cached content");
   assert.equal(store.getSessionRuntimeState(session).persistence, "failed");
   const deletedJson = JSON.stringify(session);
   assert.throws(() => store.patchSessionMetadata(session, { memory: "lost" }));

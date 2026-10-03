@@ -31,7 +31,8 @@ export function setSessionNodeSpeaker(session: StellaSession, input: SetSessionN
 }
 
 /** Accept a completed message atomically; never rebuild existing nodes or unknown fields. */
-export function appendSessionMessage(session: StellaSession, input: AppendSessionMessage): AppendSessionMessageResult {
+export function appendSessionMessage(session: StellaSession, input: AppendSessionMessage,
+  readText: () => string = () => spansToText(buildSpans(session, input.expectedLeafId))): AppendSessionMessageResult {
   const source = input.node;
   if (Object.prototype.hasOwnProperty.call(session.nodes, source.id)) return { ok: false, reason: "duplicate-id" };
   if (session.meta.activeLeafId !== input.expectedLeafId || source.parent !== input.expectedLeafId) {
@@ -40,7 +41,7 @@ export function appendSessionMessage(session: StellaSession, input: AppendSessio
   const path = pathToLeaf(session, input.expectedLeafId);
   if (!path.length || path[0].id !== session.meta.rootId || path[path.length - 1].id !== input.expectedLeafId ||
       path.some(node => session.nodes[node.id] !== node) ||
-      spansToText(buildSpans(session, input.expectedLeafId)) !== input.expectedText) {
+      readText() !== input.expectedText) {
     return { ok: false, reason: "stale-document" };
   }
   if (!source.id || !Number.isFinite(source.createdAt) ||

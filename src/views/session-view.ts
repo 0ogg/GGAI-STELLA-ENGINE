@@ -133,7 +133,6 @@ import type { ScenarioListItem } from "../util/scan-scenarios";
 import { diffText, TextDiff } from "../util/session-diff";
 import {
   applyPatch,
-  buildSpans,
   pathToLeaf,
   spansLength,
   spansToText,
@@ -983,7 +982,7 @@ export class SessionView extends ItemView {
     await this.resolveScenario();
     await this.refreshMacroContext();
     if (this.session) {
-      this.baselineSpans = buildSpans(this.session);
+      this.baselineSpans = this.store.getSessionSpans(this.session);
       this.baselineText = spansToText(this.baselineSpans);
       this.refreshDisplayBaseline();
     }
@@ -1115,7 +1114,7 @@ export class SessionView extends ItemView {
     const textUnchanged =
       prevActiveLeafId !== null &&
       nextSession.meta.activeLeafId === prevActiveLeafId &&
-      spansToText(buildSpans(nextSession)) === prevBaselineText;
+      this.store.getSessionText(nextSession) === prevBaselineText;
     if (textUnchanged) {
       this.applySettingsOnlyChange();
       return;
@@ -1135,7 +1134,7 @@ export class SessionView extends ItemView {
     // (본문 DOM 이 통째로 새로 그려져 scrollTop 이 0이 되어도) 맨 위로 튀지 않는다.
     const keepRaw = this.currentViewRawOffset();
     await this.refreshMacroContext();
-    this.baselineSpans = buildSpans(this.session);
+    this.baselineSpans = this.store.getSessionSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
     this.refreshDisplayBaseline();
     this.suppressEvents = true;
@@ -2853,7 +2852,7 @@ export class SessionView extends ItemView {
     await this.commitPending({ force: true });
     if (!this.session) return;
 
-    const parentText = spansToText(buildSpans(this.session));
+    const parentText = this.store.getSessionText(this.session);
     const node: SessionNode = {
       id: uuidv4(),
       parent: this.session.meta.activeLeafId,
@@ -2874,7 +2873,7 @@ export class SessionView extends ItemView {
       return;
     }
 
-    this.baselineSpans = buildSpans(this.session);
+    this.baselineSpans = this.store.getSessionSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
 
     const saved = await this.persistSession("빠른 답장 저장 실패");
@@ -2939,7 +2938,7 @@ export class SessionView extends ItemView {
     if (!this.session || !this.sessionFile) return;
     // 재렌더 전 보던 지점 캡처 — undo/redo/형제 이동 후에도 스크롤이 위로 튀지 않게.
     const keepRaw = this.currentViewRawOffset();
-    this.baselineSpans = buildSpans(this.session);
+    this.baselineSpans = this.store.getSessionSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
     this.refreshDisplayBaseline();
     await this.persistSession("activeLeaf 이동 저장 실패", true);
@@ -3033,7 +3032,7 @@ export class SessionView extends ItemView {
     if (!this.session || node.parent == null) return [];
 
     const ranges: Array<{ from: number; to: number }> = [];
-    let spans = buildSpans(this.session, node.parent);
+    let spans = this.store.getSessionSpans(this.session, node.parent);
 
     for (const patch of node.patches) {
       if (patch.op === "append") {
@@ -3174,7 +3173,7 @@ export class SessionView extends ItemView {
         beforeGeneration: async () => { await this.qrBar?.runAuto("executeBeforeGeneration"); },
         captureDocument: () => ({
           expectedLeafId: session.meta.activeLeafId,
-          expectedParentText: spansToText(buildSpans(session, parentId)),
+          expectedParentText: this.store.getSessionText(session, parentId),
         }),
         readContext: async () => {
           const settings = await this.plugin.resolveActiveSettings(sessionFile);
@@ -3397,7 +3396,7 @@ export class SessionView extends ItemView {
     // 생성 중 꼬리 따라가기일 때만 예외 (직후 scrollTailIfFollowing 이 끝을 잡는다).
     const keepRaw =
       this.generation && this.followTail ? null : this.currentViewRawOffset();
-    this.baselineSpans = buildSpans(this.session);
+    this.baselineSpans = this.store.getSessionSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
     this.refreshDisplayBaseline();
     this.suppressEvents = true;
@@ -4890,7 +4889,7 @@ export class SessionView extends ItemView {
     }
     this.unlockProOps();
 
-    this.baselineSpans = buildSpans(this.session);
+    this.baselineSpans = this.store.getSessionSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
     this.refreshDisplayBaseline();
     // 스크롤은 "보던 픽셀 그대로" 유지한다 — 변환은 화면 위쪽 높이를 바꾸지 않으므로
@@ -5131,7 +5130,7 @@ export class SessionView extends ItemView {
 
     // 로컬 재구성 + 커서를 삭제 지점의 다음 문단 머리로.
     const caretOffset = Math.min(...hit.map((b) => b.offset));
-    this.baselineSpans = buildSpans(this.session);
+    this.baselineSpans = this.store.getSessionSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
     this.refreshDisplayBaseline();
     this.suppressEvents = true;
@@ -6376,7 +6375,7 @@ export class SessionView extends ItemView {
     if (!this.session.nodes[nodeId]) return;
 
     // 돌아간 뒤의 본문과 지금 본문의 공통 앞부분 = 그대로 남는 구간.
-    const nextText = spansToText(buildSpans(this.session, nodeId));
+    const nextText = this.store.getSessionText(this.session, nodeId);
     const max = Math.min(nextText.length, this.baselineText.length);
     let cut = 0;
     while (cut < max && nextText[cut] === this.baselineText[cut]) cut++;

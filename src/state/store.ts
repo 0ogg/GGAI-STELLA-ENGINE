@@ -50,7 +50,7 @@ import { SessionNavigation, type SessionNavigationCommand, type SessionNavigatio
 import { SessionGenerations, type BeginSessionGeneration, type FinishSessionGeneration } from "../session/generation";
 import { SessionWorkCoordinator, type SessionWorkLease } from "../session/work-coordinator";
 import { SessionRuntime, type SessionRuntimeState } from "../session/runtime";
-import { SessionDocumentCache } from "../session/document-cache";
+import { SessionDocumentCache, type DocumentChange } from "../session/document-cache";
 import {
   importFile as importVaultFile,
   type ImportResult,
@@ -268,9 +268,17 @@ export class StellaStore extends Events {
     return this.sessionRuntime.read(session);
   }
 
-  getSessionDocument(session: StellaSession) {
+  getSessionDocument(session: StellaSession, leafId = session.meta.activeLeafId) {
     this.sessionRuntime.assertAvailable(session);
-    return this.sessionDocuments.read(session, this.sessionRuntime.read(session).revision);
+    return this.sessionDocuments.read(session, this.sessionRuntime.read(session).revision, leafId);
+  }
+
+  getSessionText(session: StellaSession, leafId = session.meta.activeLeafId): string {
+    return this.getSessionDocument(session, leafId).text;
+  }
+
+  getSessionSpans(session: StellaSession, leafId = session.meta.activeLeafId) {
+    return this.getSessionDocument(session, leafId).spans.map(span => ({ ...span }));
   }
 
   getSessionSnapshot(session: StellaSession) {
@@ -281,10 +289,12 @@ export class StellaStore extends Events {
     return this.sessionRuntime.subscribe(session, listener);
   }
 
-  private touchSession(session: StellaSession): void {
+  private touchSession(session: StellaSession, change: DocumentChange = "retain", nodeId?: string): void {
     this.sessionRuntime.assertAvailable(session);
+    const previous = this.sessionRuntime.read(session).revision;
     session.meta.modifiedAt = Math.max(Date.now(), session.meta.modifiedAt + 1);
     this.sessionRuntime.changed(session);
+    this.sessionDocuments.transition(session, previous, this.sessionRuntime.read(session).revision, change, nodeId);
   }
 
   acquireSessionWork(session: StellaSession): SessionWorkLease | null {
@@ -300,7 +310,7 @@ export class StellaStore extends Events {
   beginSessionGeneration(session: StellaSession, input: BeginSessionGeneration, lease?: SessionWorkLease) {
     this.sessionRuntime.assertAvailable(session);
     if (!this.sessionWork.permits(session, lease)) return { ok: false, reason: "busy" } as const;
-    const result = this.sessionGenerations.begin(session, input);
+    const result = this.sessionGenerations.begin(session, input, leafId => this.getSessionText(session, leafId));
     if (result.ok) {
       this.clearSessionHistory(session);
       this.touchSession(session);
@@ -311,21 +321,21 @@ export class StellaStore extends Events {
   updateSessionGeneration(session: StellaSession, nodeId: string, text: string) {
     this.sessionRuntime.assertAvailable(session);
     const result = this.sessionGenerations.update(session, nodeId, text);
-    if (result.ok) this.touchSession(session);
+    if (result.ok) this.touchSession(session, "node", nodeId);
     return result;
   }
 
   finishSessionGeneration(session: StellaSession, nodeId: string, input: FinishSessionGeneration) {
     this.sessionRuntime.assertAvailable(session);
     const result = this.sessionGenerations.finish(session, nodeId, input);
-    if (result.ok) this.touchSession(session);
+    if (result.ok) this.touchSession(session, input.keep ? "retain" : "drop", nodeId);
     return result;
   }
 
   finalizeSessionContinuation(session: StellaSession, nodeId: string, anchor: string, rawText: string) {
     this.sessionRuntime.assertAvailable(session);
     const result = this.sessionGenerations.finalizeContinuation(session, nodeId, anchor, rawText);
-    if (result.ok) this.touchSession(session);
+    if (result.ok) this.touchSession(session, "node", nodeId);
     return result;
   }
 
@@ -354,7 +364,10 @@ export class StellaStore extends Events {
   private cacheSession(file: string, session: StellaSession, persisted = true): void {
     const existing = this.sessionByFile.get(file);
     if (existing && existing !== session) throw new Error("같은 파일의 다른 세션 객체로 덮어쓸 수 없습니다.");
+    const previous = this.sessionRuntime.read(session).revision;
     this.sessionRuntime.attach(session, file, persisted);
+    const revision = this.sessionRuntime.read(session).revision;
+    if (revision !== previous) this.sessionDocuments.transition(session, previous, revision, "retain");
     this.sessionByFile.set(file, session);
     this.sessionFiles.set(session, file);
   }
@@ -1144,7 +1157,7 @@ export class StellaStore extends Events {
     const result = pruneSessionTree(session, command);
     if (result.ok) {
       this.clearSessionHistory(session);
-      this.touchSession(session);
+      this.touchSession(session, "reset");
     }
     return result;
   }
@@ -1156,7 +1169,7 @@ export class StellaStore extends Events {
     const result = seedSessionTail(session, command);
     if (result.ok) {
       this.clearSessionHistory(session);
-      this.touchSession(session);
+      this.touchSession(session, "reset");
     }
     return result;
   }
@@ -1174,7 +1187,7 @@ export class StellaStore extends Events {
   appendSessionMessage(session: StellaSession, command: AppendSessionMessage): AppendSessionMessageResult {
     this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
-    const result = appendSessionMessage(session, command);
+    const result = appendSessionMessage(session, command, () => this.getSessionText(session, command.expectedLeafId));
     if (result.ok) {
       this.clearSessionHistory(session);
       this.touchSession(session);
@@ -1186,13 +1199,10 @@ export class StellaStore extends Events {
   applySessionEdit(session: StellaSession, command: SessionEditCommand): SessionEditResult {
     this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
-    const previousRevision = this.sessionRuntime.read(session).revision;
-    const result = applySessionEdit(session, command,
-      () => this.getSessionDocument(session).spans.map(span => ({ ...span })));
+    const result = applySessionEdit(session, command, () => this.getSessionDocument(session));
     if (result.ok) {
       this.clearSessionHistory(session);
       this.touchSession(session);
-      this.sessionDocuments.advance(session, previousRevision, this.sessionRuntime.read(session).revision, result.node);
     }
     return result;
   }

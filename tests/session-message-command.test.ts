@@ -160,6 +160,8 @@ async function main() {
       inputDraft: "입력", inputEl: { value: "입력" }, pendingImages: [attachment],
       store: {
         ownsSessionWork: () => true,
+        getSessionText: (s: StellaSession, leaf?: string) => sessionText.spansToText(sessionText.buildSpans(s, leaf)),
+        getSessionSpans: (s: StellaSession, leaf?: string) => sessionText.buildSpans(s, leaf),
         appendSessionMessage: (session: StellaSession, c: AppendSessionMessage) => {
           calls.push("command");
           return rejected ? { ok: false, reason: "busy" } : appendSessionMessage(session, c);
@@ -202,7 +204,9 @@ async function main() {
       return {
         session: s, sessionFile: "s", generation: null, baselineText: "원문",
         baselineSpans: sessionText.buildSpans(s), calls,
-        store: { applySessionEdit: (session: StellaSession, c: any) =>
+        store: { getSessionText: (s: StellaSession, leaf?: string) => sessionText.spansToText(sessionText.buildSpans(s, leaf)),
+          getSessionSpans: (s: StellaSession, leaf?: string) => sessionText.buildSpans(s, leaf),
+          applySessionEdit: (session: StellaSession, c: any) =>
           rejected ? { ok: false, reason: "busy" } : applySessionEdit(session, c) },
         commitPending: async (options: any) => { assert.equal(options.force, true); },
         persistSession: async () => { calls.push("save"); return true; },

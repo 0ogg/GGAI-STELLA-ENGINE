@@ -29,7 +29,8 @@ export class SessionGenerations {
 
   isActive(session: StellaSession): boolean { return this.active.has(session); }
 
-  begin(session: StellaSession, input: BeginSessionGeneration): GenerationMutationResult {
+  begin(session: StellaSession, input: BeginSessionGeneration,
+    readText: (leafId: string) => string = leafId => spansToText(buildSpans(session, leafId))): GenerationMutationResult {
     if (this.isActive(session)) return { ok: false, reason: "busy" };
     if (session.meta.activeLeafId !== input.expectedLeafId) return { ok: false, reason: "stale-document" };
     const source = input.node;
@@ -40,7 +41,7 @@ export class SessionGenerations {
         path[path.length - 1].id !== source.parent ||
         previousPath[previousPath.length - 1].id !== input.expectedLeafId ||
         [...path, ...previousPath].some(node => session.nodes[node.id] !== node) ||
-        spansToText(buildSpans(session, source.parent!)) !== input.expectedParentText) {
+        readText(source.parent!) !== input.expectedParentText) {
       return { ok: false, reason: "stale-document" };
     }
     if (!source.id || Object.prototype.hasOwnProperty.call(session.nodes, source.id) ||
