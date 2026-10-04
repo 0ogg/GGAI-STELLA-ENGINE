@@ -95,7 +95,9 @@ export function normalizeSessionSummaries(raw: unknown): SessionSummaries {
   const empty = createEmptySessionSummaries();
   if (!raw || typeof raw !== "object") return empty;
   const obj = raw as Partial<SessionSummaries>;
+  const { schemaVersion, anchors, compactions, pending, ...extensions } = obj;
   const out: SessionSummaries = {
+    ...extensions,
     schemaVersion: 1,
     anchors: obj.anchors && typeof obj.anchors === "object" ? obj.anchors : {},
   };

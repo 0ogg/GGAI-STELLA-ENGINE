@@ -104,6 +104,7 @@ export function normalizeSessionTranslations(raw: unknown): SessionTranslations 
   if (!raw || typeof raw !== "object") return empty;
   const obj = raw as Partial<SessionTranslations>;
   return {
+    ...obj,
     schemaVersion: 1,
     displayMode:
       obj.displayMode === "translation" || obj.displayMode === "source"
@@ -176,6 +177,7 @@ export function normalizeSessionIllustrations(raw: unknown): SessionIllustration
   if (!raw || typeof raw !== "object") return empty;
   const obj = raw as Partial<SessionIllustrations>;
   return {
+    ...obj,
     schemaVersion: 1,
     nodes: obj.nodes && typeof obj.nodes === "object" ? obj.nodes : {},
   };

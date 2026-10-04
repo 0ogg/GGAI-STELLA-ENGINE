@@ -2113,7 +2113,7 @@ const asyncTests: Promise<void>[] = [];
 }
 
 {
-  // node-meta.json — 정규화는 아는 필드만 남기고, 빈 항목은 아예 안 만든다.
+  // 알려진 필드는 정규화하되 미지 확장 payload는 보존한다. 실제 빈 항목만 제거한다.
   const raw = {
     schemaVersion: 1,
     nodes: {
@@ -2123,7 +2123,7 @@ const asyncTests: Promise<void>[] = [];
     },
   };
   const map = normalizeNodeMetaMap(raw);
-  assert.deepEqual(map.nodes, { n1: { hidden: true, speakerName: "마법 신문" } });
+  assert.deepEqual(map.nodes, { n1: { hidden: true, speakerName: "마법 신문", junk: 1 } });
   assert.equal(isNodeHidden(map, "n1"), true);
   assert.equal(isNodeHidden(map, "n2"), false);
   assert.equal(nodeSpeakerName(map, "n1"), "마법 신문");
@@ -2132,10 +2132,11 @@ const asyncTests: Promise<void>[] = [];
 
   // 값이 비면 항목 자체를 지운다 — 파일이 껍데기로 부풀지 않게.
   const unhidden = patchNodeMeta(map, "n1", { hidden: false });
-  assert.deepEqual(unhidden.nodes, { n1: { speakerName: "마법 신문" } });
-  assert.deepEqual(patchNodeMeta(unhidden, "n1", { speakerName: "" }).nodes, {});
+  assert.deepEqual(unhidden.nodes, { n1: { speakerName: "마법 신문", junk: 1 } });
+  assert.deepEqual(patchNodeMeta(unhidden, "n1", { speakerName: "" }).nodes, { n1: { junk: 1 } });
+  assert.deepEqual(patchNodeMeta({ schemaVersion: 1, nodes: { n1: { hidden: true } } }, "n1", { hidden: false }).nodes, {});
   // 원본 불변 (호출부가 비교로 저장 여부를 판단한다).
-  assert.deepEqual(map.nodes, { n1: { hidden: true, speakerName: "마법 신문" } });
+  assert.deepEqual(map.nodes, { n1: { hidden: true, speakerName: "마법 신문", junk: 1 } });
 }
 
 {

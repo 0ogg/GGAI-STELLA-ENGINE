@@ -20,6 +20,7 @@ const testNames = [
   "session-document-cache",
   "session-range-anchor",
   "session-paragraph-index",
+  "session-addons",
   "session-presentation",
   "session-navigation",
   "session-generation",

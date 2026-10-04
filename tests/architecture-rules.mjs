@@ -368,6 +368,19 @@ for (const file of [
   assert.doesNotMatch(source, /applyActiveSettingsPatch\(session.meta|rememberSessionPersona\([^,]*\.meta/,
     file + ": do not bypass metadata commands through mutable helpers");
 }
+{
+  const source = readFileSync(path.join(root, "src/state/store.ts"), "utf8");
+  const start = source.indexOf("  async getSessionAddons(");
+  assert.ok(start >= 0);
+  const body = source.slice(start, source.indexOf("\n  }", start));
+  assert.match(body, /projectSessionAddons\(/);
+  assert.match(body, /this.sessionRuntime.assertAvailable\(session\)/);
+  assert.doesNotMatch(body, /vault\.(?:modify|create|trash|rename)\(|normalizeSession|saveSession/,
+    "addon read adapters must not migrate, normalize away or save source documents");
+  const adapter = readFileSync(path.join(root, "src/session/addons.ts"), "utf8");
+  assert.doesNotMatch(adapter, /from ["']obsidian|\bbuildSpans\(|\.meta\.mode|document\.createElement/,
+    "addon envelope does not depend on mode, DOM or whole-body reconstruction");
+}
 console.log("architecture rules harness passed");
 
 function walk(dir) {

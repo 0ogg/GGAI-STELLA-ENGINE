@@ -44,6 +44,7 @@ export function normalizeSessionNotes(raw: unknown): SessionNotes {
     const n = item as Partial<SessionNote>;
     if (typeof n.id !== "string" || typeof n.nodeId !== "string") continue;
     notes.push({
+      ...n,
       id: n.id,
       nodeId: n.nodeId,
       title: typeof n.title === "string" ? n.title : "",
@@ -51,7 +52,7 @@ export function normalizeSessionNotes(raw: unknown): SessionNotes {
       createdAt: typeof n.createdAt === "number" ? n.createdAt : Date.now(),
     });
   }
-  return { schemaVersion: 1, notes };
+  return { ...raw, schemaVersion: 1, notes };
 }
 
 /** 노드에 달린 노트들 (등장 순서). */

@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import * as addons from "../src/session/addons";
+import { createBlankSession } from "../src/util/new-session";
+import { normalizeSessionTranslations, normalizeSessionIllustrations } from "../src/types/media";
+import { normalizeSessionSummaries } from "../src/types/summary";
+import { normalizeSessionNotes } from "../src/types/note";
+import { normalizeNodeMetaMap, patchNodeMeta } from "../src/types/node-meta";
+import { SessionRuntime } from "../src/session/runtime";
+import { SessionDocumentCache } from "../src/session/document-cache";
+import { SessionRangeSources } from "../src/session/range-anchor";
+import { SessionNavigation } from "../src/session/navigation";
+import { SessionGenerations } from "../src/session/generation";
+import { SessionWorkCoordinator } from "../src/session/work-coordinator";
+import { WriteQueue } from "../src/state/write-queue";
+
+const session = createBlankSession("addons", "scenario", "No.\nNo.");
+const root = session.meta.rootId;
+session.nodes.off = { id: "off", parent: root, kind: "user-write", patches: [], createdAt: 0,
+  attachments: [{ id: "image", kind: "image", path: "assets/a.png", mediaType: "image/png", caption: "caption", createdAt: 0 }] };
+(session.nodes.off as any).custom = { version: 72, nested: [1, { arbitrary: true }] };
+const translations = { schemaVersion: 1, future: { x: [1] }, displayMode: "translation", paragraphs: {
+  key1: { source: "No.", activeVariantId: "v", variants: { v: { text: "아니", future: true }, old: { text: "아니오" } } },
+  key2: { source: "No.", activeVariantId: "v2", variants: { v2: { text: "없어" } } },
+}, pendingReflections: { key1: { ko: "내 원고", en: "No." } }, proDraft: "초고", undoStack: [1], redoStack: [2] };
+const illustrations = { schemaVersion: 1, future: { preserve: true }, nodes: { off: { activeVariantId: "a", variants: { a: { path: "assets/a.png" }, b: { path: "assets/b.png" } } }, gone: { activeVariantId: "", variants: {} } } };
+const summaries = { schemaVersion: 1, anchors: { off: { nodeId: "off", fromNodeId: root, events: "events", state: "state" } },
+  compactions: { off: { throughNodeId: "off", events: "compact", state: "state" } }, pending: { old: true }, future: [1] };
+const docs: Record<string, addons.AddonDocument> = {};
+for (const [file, value] of Object.entries({ "translations.json": translations, "illustrations.json": illustrations,
+  "summaries.json": summaries, "notes.json": { schemaVersion: 1, extra: true, notes: [{ id: "n", nodeId: "off", body: "note", custom: [1] }, null] },
+  "node-meta.json": { schemaVersion: 1, nodes: { off: { hidden: true, speakerName: "actor", custom: 2 } } },
+  "future.json": { schemaVersion: 87, data: [1, 2] } })) docs[file] = { status: "loaded", value, source: "disk" };
+const original = JSON.stringify({ session, docs });
+const snapshot = addons.projectSessionAddons(session, 12, docs);
+assert.equal(JSON.stringify({ session, docs }), original);
+assert.deepEqual(JSON.parse(JSON.stringify(snapshot.documents)), docs, "complete documents roundtrip without dropping unknown fields");
+assert.ok(Object.isFrozen(snapshot.addons));
+const tr = snapshot.addons.filter(a => a.type === "stella.translation");
+assert.equal(tr.length, 2); assert.notEqual(tr[0].id, tr[1].id);
+assert.equal((tr[0].payload as any).variants.old.text, "아니오");
+assert.equal(tr[0].sourceRevision, null); assert.equal(tr[0].validity, "unchecked");
+assert.throws(() => { (tr[0].payload as any).source = "mutated"; });
+assert.equal(translations.paragraphs.key1.source, "No.");
+assert.ok(snapshot.addons.some(a => a.type === "stella.attachment" && a.target.kind === "node" && a.target.nodeId === "off"));
+assert.ok(snapshot.addons.some(a => a.type === "stella.summary-compaction"));
+assert.ok(snapshot.addons.some(a => a.type === "stella.translation-proDraft"));
+assert.ok(snapshot.addons.some(a => a.type === "legacy.node-extension" && (a.payload as any).version === 72));
+assert.ok(snapshot.addons.filter(a => a.validity === "unsupported").every(a => a.contribution.prompt === "none" && a.contribution.display === "none"));
+assert.equal(new Set(snapshot.addons.map(a => a.id)).size, snapshot.addons.length);
+session.meta.mode = "chat";
+assert.deepEqual(addons.projectSessionAddons(session, 12, docs), snapshot, "mode is not addon ownership or storage");
+for (const [raw, normalizer] of [[translations, normalizeSessionTranslations], [illustrations, normalizeSessionIllustrations], [summaries, normalizeSessionSummaries]] as const) {
+  assert.deepEqual((normalizer(raw) as any).future, raw.future, "legacy save retains top-level extension payload");
+}
+const unsupported = addons.projectSessionAddons(session, 0, { "translations.json": { status: "loaded", source: "disk", value: { ...translations, schemaVersion: 99 } } });
+const note = normalizeSessionNotes({ schemaVersion: 1, future: [1], notes: [{ id: "n", nodeId: root, body: "memo", extra: { keep: true } }] });
+assert.deepEqual((note as any).future, [1]);
+assert.deepEqual((note.notes[0] as any).extra, { keep: true });
+const meta = normalizeNodeMetaMap({ schemaVersion: 1, extra: [2], nodes: { off: { hidden: true, unknown: { keep: true } } } });
+const patchedMeta = patchNodeMeta(meta, "off", { hidden: false });
+assert.deepEqual((patchedMeta as any).extra, [2]);
+assert.deepEqual((patchedMeta.nodes.off as any).unknown, { keep: true });
+assert.equal(patchedMeta.nodes.off.hidden, undefined);
+assert.equal(normalizeSessionSummaries({ schemaVersion: 1, anchors: {}, compactions: 1 }).compactions, undefined);
+assert.equal(unsupported.addons.length, 3, "unsupported file is one opaque record plus embedded attachment and extension");
+
+class TFile { constructor(public path: string) {} }
+const exportsStore: any = {};
+const deps: Record<string, unknown> = {
+  obsidian: { TFile, Events: class { trigger() {} } }, "../session/addons": addons,
+  "../session/runtime": { SessionRuntime }, "../session/document-cache": { SessionDocumentCache },
+  "../session/range-anchor": { SessionRangeSources }, "../session/navigation": { SessionNavigation },
+  "../session/generation": { SessionGenerations }, "../session/work-coordinator": { SessionWorkCoordinator },
+  "./write-queue": { WriteQueue }, "../types/media": { normalizeSessionTranslations },
+};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/state/store.ts", "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText, { exports: exportsStore, console, Date, require: (name: string) => deps[name] ?? {} });
+
+async function main() {
+  const folder = "GGAI/SCENARIOS/s/SESSIONS/a", file = folder + "/session.json";
+  const files = new Map<string, string>([[file, JSON.stringify(session)]]);
+  for (const [name, doc] of Object.entries(docs)) if (doc.status === "loaded") files.set(folder + "/" + name, JSON.stringify(doc.value));
+  let onRead: (() => void) | undefined;
+  let writes = 0;
+  const vault = { getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : null,
+    read: async (f: TFile) => { onRead?.(); return files.get(f.path)!; },
+    modify: async (f: TFile, text: string) => { writes++; files.set(f.path, text); },
+    create: async (path: string, text: string) => { writes++; files.set(path, text); } };
+  const store = new exportsStore.StellaStore(vault);
+  store.cacheSession(file, session);
+  const projected = await store.getSessionAddons(file);
+  assert.equal(writes, 0); assert.equal(projected.addons.length, snapshot.addons.length - 1);
+  const cached = normalizeSessionTranslations(translations);
+  cached.proDraft = "unsaved"; store.cacheTranslations(file, cached);
+  assert.equal((await store.getSessionAddons(file)).documents["translations.json"].value.proDraft, "unsaved");
+  assert.equal((await store.getSessionAddons(file)).documents["translations.json"].source, "memory");
+  files.set(folder + "/translations.json", JSON.stringify({ schemaVersion: 99, payload: { keep: true } }));
+  assert.equal((await store.getSessionAddons(file)).documents["translations.json"].value.schemaVersion, 99, "future disk version cannot be downgraded by old cache");
+  files.set(folder + "/notes.json", "broken json");
+  files.delete(folder + "/illustrations.json");
+  const partial = await store.getSessionAddons(file);
+  assert.equal(partial.documents["notes.json"].status, "error");
+  assert.equal(partial.documents["illustrations.json"].status, "missing");
+  assert.ok(partial.addons.some((a: any) => a.type === "stella.summary"), "one unreadable file does not erase other media");
+  onRead = () => { onRead = undefined; store.sessionRuntime.changed(session); };
+  await assert.rejects(store.getSessionAddons(file), /세션이 변경/);
+  onRead = () => { onRead = undefined; store.retargetSession(file, folder + "/moved/session.json"); };
+  await assert.rejects(store.getSessionAddons(file), /세션이 변경/);
+  store.retargetSession(folder + "/moved/session.json", file);
+  onRead = () => { onRead = undefined; store.sessionRuntime.deleted(session); };
+  await assert.rejects(store.getSessionAddons(file), /삭제된 세션/);
+  assert.equal(writes, 0, "projection, missing files and failures never write");
+  const writer = new exportsStore.StellaStore(vault);
+  await writer.saveSessionTranslations(file, normalizeSessionTranslations(translations));
+  await writer.saveSessionIllustrations(file, normalizeSessionIllustrations(illustrations));
+  await writer.saveSessionSummaries(file, normalizeSessionSummaries(summaries));
+  await writer.saveSessionNotes(file, note);
+  await writer.saveSessionNodeMeta(file, patchedMeta);
+  assert.deepEqual(JSON.parse(files.get(folder + "/translations.json")!).future, translations.future);
+  assert.deepEqual(JSON.parse(files.get(folder + "/illustrations.json")!).future, illustrations.future);
+  assert.deepEqual(JSON.parse(files.get(folder + "/summaries.json")!).future, summaries.future);
+  assert.deepEqual(JSON.parse(files.get(folder + "/notes.json")!).notes[0].extra, { keep: true });
+  assert.deepEqual(JSON.parse(files.get(folder + "/node-meta.json")!).nodes.off.unknown, { keep: true });
+  assert.equal(writes, 5, "existing writers keep extension payloads in original files");
+  console.log("session-addons: legacy payloads, opaque versions, variants/drafts, real store read/races passed");
+}
+void main().catch(error => { console.error(error); process.exitCode = 1; });

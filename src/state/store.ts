@@ -38,6 +38,7 @@
 
 import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian";
 import { BASE_FOLDER } from "../constants";
+import { ADDON_FILES, copyAddonJson, projectSessionAddons, type AddonDocument } from "../session/addons";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { appendSessionMessage, type AppendSessionMessage, type AppendSessionMessageResult } from "../session/message-command";
 import { seedSessionTail, type SeedSessionTail, type SeedSessionTailResult } from "../session/seed-command";
@@ -1407,6 +1408,41 @@ export class StellaStore extends Events {
     this.trigger("session-changed", newFile);
     this.trigger("scenarios-changed");
     return { folder, sessionFile: newFile, session: cloned };
+  }
+
+  /** Read-only common addon snapshot. No normalization or implicit migration/write. */
+  async getSessionAddons(sessionFile: string) {
+    await this.waitForSessionFileOperations();
+    const session = await this.getSession(sessionFile);
+    if (!session) throw new Error("세션을 찾을 수 없습니다.");
+    this.sessionRuntime.assertAvailable(session);
+    const state = this.sessionRuntime.read(session);
+    const folder = sessionFolderOfSessionFilePath(sessionFile);
+    if (!folder) throw new Error("Invalid session path");
+    const documents: Record<string, AddonDocument> = {};
+    await Promise.all(ADDON_FILES.map(async name => {
+      const file = this.vault.getAbstractFileByPath(`${folder}/${name}`);
+      let doc: AddonDocument = { status: "missing" };
+      if (file instanceof TFile) {
+        try { doc = { status: "loaded", value: JSON.parse(await this.vault.read(file)), source: "disk" }; }
+        catch (error) { doc = { status: "error", message: String(error) }; }
+      }
+      // Pending user edits take priority, but never reinterpret an unsupported disk version.
+      const cached = name === "translations.json" ? this.translationsBySessionFile.get(sessionFile)
+        : name === "summaries.json" ? this.summariesBySessionFile.get(sessionFile) : undefined;
+      if (cached && (doc.status === "missing" || (doc.status === "loaded" &&
+        (doc.value as { schemaVersion?: unknown } | null)?.schemaVersion === 1))) {
+        doc = { status: "loaded", value: copyAddonJson(cached), source: "memory" };
+      }
+      documents[name] = doc;
+    }));
+    this.sessionRuntime.assertAvailable(session);
+    if (this.sessionRuntime.read(session) !== state || this.sessionFiles.get(session) !== sessionFile ||
+      !(this.vault.getAbstractFileByPath(sessionFile) instanceof TFile)) {
+      throw new Error("읽는 동안 세션이 변경되었습니다. 다시 조회해 주세요.");
+    }
+    return projectSessionAddons(session, state.revision,
+      Object.fromEntries(ADDON_FILES.map(name => [name, documents[name]])));
   }
 
   // ─────────────────────────── session translations (translations.json) ───────────────────────────

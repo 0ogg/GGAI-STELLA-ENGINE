@@ -40,14 +40,15 @@ export function normalizeNodeMetaMap(raw: unknown): SessionNodeMetaMap {
   for (const [id, value] of Object.entries(src)) {
     if (!value || typeof value !== "object") continue;
     const v = value as Partial<SessionNodeMeta>;
-    const entry: SessionNodeMeta = {};
+    const { hidden, speakerName, ...extensions } = v;
+    const entry: SessionNodeMeta = { ...extensions };
     if (v.hidden === true) entry.hidden = true;
     if (typeof v.speakerName === "string" && v.speakerName.trim()) {
       entry.speakerName = v.speakerName;
     }
     if (Object.keys(entry).length > 0) nodes[id] = entry;
   }
-  return { schemaVersion: 1, nodes };
+  return { ...raw, schemaVersion: 1, nodes };
 }
 
 export function isNodeHidden(
@@ -88,5 +89,5 @@ export function patchNodeMeta(
   const nodes = { ...map.nodes };
   if (Object.keys(next).length === 0) delete nodes[nodeId];
   else nodes[nodeId] = next;
-  return { schemaVersion: 1, nodes };
+  return { ...map, schemaVersion: 1, nodes };
 }
