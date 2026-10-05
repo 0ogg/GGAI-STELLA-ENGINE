@@ -38,6 +38,7 @@
 
 import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian";
 import { BASE_FOLDER } from "../constants";
+import { assessSessionAddons } from "../session/addon-validity";
 import { ADDON_FILES, copyAddonJson, projectSessionAddons, type AddonDocument } from "../session/addons";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { appendSessionMessage, type AppendSessionMessage, type AppendSessionMessageResult } from "../session/message-command";
@@ -1408,6 +1409,19 @@ export class StellaStore extends Events {
     this.trigger("session-changed", newFile);
     this.trigger("scenarios-changed");
     return { folder, sessionFile: newFile, session: cloned };
+  }
+
+  /** Fresh derived applicability; raw addon payloads remain unchanged. */
+  async getSessionAddonState(sessionFile: string) {
+    const session = await this.getSession(sessionFile);
+    if (!session) throw new Error("세션을 찾을 수 없습니다.");
+    const snapshot = await this.getSessionAddons(sessionFile);
+    if (this.sessionByFile.get(sessionFile) !== session) throw new Error("세션이 이동되거나 삭제되었습니다.");
+    this.sessionRuntime.assertAvailable(session);
+    if (this.sessionRuntime.read(session).revision !== snapshot.observed.revision ||
+        session.meta.activeLeafId !== snapshot.observed.leafId) throw new Error("세션이 변경되었습니다. 다시 조회해 주세요.");
+    const assessments = assessSessionAddons(session, snapshot, leaf => this.getSessionDocument(session, leaf), this.sessionGenerations.isActive(session));
+    return Object.freeze({ snapshot, assessments });
   }
 
   /** Read-only common addon snapshot. No normalization or implicit migration/write. */

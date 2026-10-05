@@ -378,6 +378,13 @@ for (const file of [
   assert.doesNotMatch(body, /vault\.(?:modify|create|trash|rename)\(|normalizeSession|saveSession/,
     "addon read adapters must not migrate, normalize away or save source documents");
   const adapter = readFileSync(path.join(root, "src/session/addons.ts"), "utf8");
+  const validityStart = source.indexOf("  async getSessionAddonState(");
+  assert.ok(validityStart >= 0);
+  const validity = source.slice(validityStart, source.indexOf("\n  }", validityStart));
+  assert.match(validity, /assessSessionAddons\(/);
+  assert.match(validity, /sessionGenerations.isActive\(session\)/);
+  assert.match(validity, /sessionByFile.get\(sessionFile\) !== session/);
+  assert.doesNotMatch(validity, /vault\.(?:modify|create|trash|rename)\(|saveSession/);
   assert.doesNotMatch(adapter, /from ["']obsidian|\bbuildSpans\(|\.meta\.mode|document\.createElement/,
     "addon envelope does not depend on mode, DOM or whole-body reconstruction");
 }

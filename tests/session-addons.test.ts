@@ -3,6 +3,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import * as addons from "../src/session/addons";
+import { assessSessionAddons } from "../src/session/addon-validity";
 import { createBlankSession } from "../src/util/new-session";
 import { normalizeSessionTranslations, normalizeSessionIllustrations } from "../src/types/media";
 import { normalizeSessionSummaries } from "../src/types/summary";
@@ -71,6 +72,7 @@ class TFile { constructor(public path: string) {} }
 const exportsStore: any = {};
 const deps: Record<string, unknown> = {
   obsidian: { TFile, Events: class { trigger() {} } }, "../session/addons": addons,
+  "../session/addon-validity": { assessSessionAddons },
   "../session/runtime": { SessionRuntime }, "../session/document-cache": { SessionDocumentCache },
   "../session/range-anchor": { SessionRangeSources }, "../session/navigation": { SessionNavigation },
   "../session/generation": { SessionGenerations }, "../session/work-coordinator": { SessionWorkCoordinator },
@@ -93,6 +95,22 @@ async function main() {
   const store = new exportsStore.StellaStore(vault);
   store.cacheSession(file, session);
   const projected = await store.getSessionAddons(file);
+  const state = await store.getSessionAddonState(file);
+  assert.equal(state.assessments.find((a: any) => a.id === state.snapshot.addons.find((b: any) => b.type === "stella.attachment").id).status, "detached");
+  assert.equal(state.assessments.length, state.snapshot.addons.length);
+  const attachmentStatus = (s: any) => s.assessments.find((a: any) => a.id === s.snapshot.addons.find((b: any) => b.type === "stella.attachment").id).status;
+  store.navigateSession(session, { action: "select", expectedLeafId: root, nodeId: "off" });
+  assert.equal(attachmentStatus(await store.getSessionAddonState(file)), "valid");
+  store.navigateSession(session, { action: "undo", expectedLeafId: "off" });
+  assert.equal(attachmentStatus(await store.getSessionAddonState(file)), "detached");
+  const originalRead = store.getSessionAddons.bind(store);
+  store.getSessionAddons = async (path: string) => {
+    const value = await originalRead(path);
+    store.sessionRuntime.changed(session);
+    return value;
+  };
+  await assert.rejects(store.getSessionAddonState(file), /세션이 변경/);
+  store.getSessionAddons = originalRead;
   assert.equal(writes, 0); assert.equal(projected.addons.length, snapshot.addons.length - 1);
   const cached = normalizeSessionTranslations(translations);
   cached.proDraft = "unsaved"; store.cacheTranslations(file, cached);

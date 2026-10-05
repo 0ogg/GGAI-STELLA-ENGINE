@@ -21,6 +21,7 @@ const testNames = [
   "session-range-anchor",
   "session-paragraph-index",
   "session-addons",
+  "session-addon-validity",
   "session-presentation",
   "session-navigation",
   "session-generation",
