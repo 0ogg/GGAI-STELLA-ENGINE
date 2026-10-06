@@ -25,6 +25,13 @@ import {
   composeSummaryPartsExcludingVisible,
 } from "../util/summarize-session";
 import { Notice } from "obsidian";
+import { selectPromptSummaries } from "../session/summary-contribution";
+
+async function promptSummaries(input: ExtensionContextInput) {
+  const summaries = await input.plugin.store.getSessionSummaries(input.sessionFile);
+  return selectPromptSummaries(input.session, summaries, input.leafId,
+    leaf => input.plugin.store.getSessionDocument(input.session, leaf));
+}
 
 /**
  * 합성한 두 블록을 기여 형태로 — 나눠 배치면 「지난 이야기」를 확장 custom 슬롯으로
@@ -62,9 +69,7 @@ function createSummaryExtension(): StellaExtension {
     ): Promise<ContextContribution[]> {
       // 요약 사용이 꺼져 있으면 아무것도 기여하지 않는다 → {{summary}} 도 빈 값.
       if (input.settings.summarize?.enabled !== true) return [];
-      const summaries = await input.plugin.store.getSessionSummaries(
-        input.sessionFile
-      );
+      const summaries = await promptSummaries(input);
 
       return summaryContributions(
         composeSummaryParts(input.session, summaries, input.leafId),
@@ -90,9 +95,7 @@ function createSummaryExtension(): StellaExtension {
         0,
         input.bodyText.length - Math.floor(input.visibleBodyChars * 0.9)
       );
-      const summaries = await input.plugin.store.getSessionSummaries(
-        input.sessionFile
-      );
+      const summaries = await promptSummaries(input);
       const full = composeSummaryParts(input.session, summaries, input.leafId);
       const trimmed = composeSummaryPartsExcludingVisible(
         input.session,

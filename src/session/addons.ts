@@ -57,7 +57,7 @@ function freezeJson<T>(value: T): T {
 
 /** Pure adapters. No body reconstruction, inferred anchors, pruning or file writes. */
 export function projectSessionAddons(session: StellaSession, revision: number,
-  inputs: Readonly<Record<string, AddonDocument>>): SessionAddonSnapshot {
+  inputs: Readonly<Record<string, AddonDocument>>, options: { includeNodeData?: boolean } = {}): SessionAddonSnapshot {
   const owner = { sessionId: session.meta.id, rootId: session.meta.rootId };
   const documents = copyAddonJson(inputs);
   const addons: SessionAddonEnvelope[] = [];
@@ -121,7 +121,7 @@ export function projectSessionAddons(session: StellaSession, revision: number,
   }
   // Include inactive branches. Assets are references only; never load binary data here.
   const coreFields = new Set(["id", "parent", "kind", "patches", "createdAt", "favorite", "label", "gen", "proactive", "speaker", "attachments"]);
-  for (const [nodeId, node] of Object.entries(session.nodes)) {
+  for (const [nodeId, node] of options.includeNodeData === false ? [] : Object.entries(session.nodes)) {
     const target: SessionAddonTarget = { kind: "node", nodeId };
     if (Array.isArray(node.attachments)) node.attachments.forEach((item, index) => add("session.json", ["nodes", nodeId, "attachments", index],
       "stella.attachment", target, copyAddonJson(item), "attachment", "attachment",
