@@ -5,6 +5,7 @@ import type { SessionAddonEnvelope, SessionAddonSnapshot } from "./addons";
 import type { SessionDocument } from "./document-cache";
 import type { SessionParagraph } from "./paragraph-index";
 import { createRangeAnchor, resolveRangeAnchor } from "./range-anchor";
+import { illustrationEntryPolicy, translationEntryPolicy } from "./media-policy";
 
 export type AddonValidity = "valid" | "stale" | "detached" | "orphaned" | "invalid" | "unsupported" | "deferred";
 export interface AddonAssessment {
@@ -80,12 +81,8 @@ export function assessSessionAddons(session: StellaSession, snapshot: SessionAdd
         (p.hash === t.key || !present.get(a.type)?.has(p.hash)));
       if (!matches.length) return done("stale", "source-or-context-not-current");
       if (a.type === "stella.translation") {
-        if (value.source !== t.source) return done("invalid", "source-mismatch");
-        if (!record(value.variants) || typeof value.activeVariantId !== "string") return done("invalid", "invalid-variants");
-        if (!value.activeVariantId) return done("detached", "no-active-variant");
-        const active = own(value.variants, value.activeVariantId) ? value.variants[value.activeVariantId] : undefined;
-        if (!record(active) || typeof active.text !== "string") return done("invalid", "missing-active-variant");
-        if (!active.text.trim()) return done("detached", "empty-active-translation");
+        const policy = translationEntryPolicy(value, t.source);
+        if (policy.status !== "valid") return done(policy.status, policy.reason);
       } else if (typeof value.ko !== "string" || typeof value.en !== "string" || value.en !== t.source) return done("invalid", "invalid-reflection");
       return done("valid", t.key.includes(":") ? "source-and-context-match" : "legacy-source-match", "legacy-key",
         matches.map(p => ({ paragraphId: p.id, from: p.from, to: p.to })));
@@ -94,11 +91,8 @@ export function assessSessionAddons(session: StellaSession, snapshot: SessionAdd
       const state = nodeStatus(t.nodeId);
       if (state !== "valid") return done(state, state === "orphaned" ? "missing-node" : "outside-active-branch");
       if (a.type === "stella.illustration") {
-        if (!record(value.variants) || typeof value.activeVariantId !== "string") return done("invalid", "invalid-variants");
-        if (!value.activeVariantId) return done("detached", "no-active-variant");
-        const active = own(value.variants, value.activeVariantId) ? value.variants[value.activeVariantId] : undefined;
-        if (!record(active) || typeof active.path !== "string" || !active.path) return done("invalid", "missing-active-variant");
-        if (active.sourceNodeId !== undefined && active.sourceNodeId !== t.nodeId) return done("invalid", "node-mismatch");
+        const policy = illustrationEntryPolicy(value, t.nodeId);
+        if (policy.status !== "valid") return done(policy.status, policy.reason);
       } else if (a.type === "stella.note" && (value.nodeId !== t.nodeId || typeof value.body !== "string")) return done("invalid", "invalid-note");
       else if (a.type === "stella.attachment" && (value.kind !== "image" || typeof value.path !== "string" || !value.path)) return done("invalid", "invalid-attachment");
       return done("valid", "node-on-active-branch", "node");

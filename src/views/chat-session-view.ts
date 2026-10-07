@@ -1,4 +1,6 @@
 import { isSessionGenerating } from "./session-host";
+import { nodeImageAttachments } from "../session/media-contributions";
+import { createSessionImageWidget } from "./session-image-widget";
 /**
  * 챗 세션 뷰 (M6/C2) — 소설 세션뷰와 **완전 별도**의 뷰.
  *
@@ -1595,29 +1597,14 @@ export class ChatSessionView extends ItemView {
   /** 사용자 말풍선 위 첨부 이미지. 세션 assets 참조만 읽고 본문 DOM에는 넣지 않는다. */
   private renderMessageAttachments(stack: HTMLElement, nodeId: string): void {
     if (!this.session || !this.sessionFile) return;
-    const attachments = this.session.nodes[nodeId]?.attachments ?? [];
+    const attachments = nodeImageAttachments(this.session, nodeId);
     if (!attachments.length) return;
-    const folder = this.sessionFile.endsWith("/session.json")
-      ? this.sessionFile.slice(0, -"/session.json".length)
-      : "";
     const items = attachments.flatMap((attachment) => {
-      const fullPath = `${folder}/${attachment.path}`;
-      const file = this.app.vault.getAbstractFileByPath(fullPath);
-      return file instanceof TFile
-        ? [{
-            src: this.app.vault.adapter.getResourcePath(fullPath),
-            caption: attachment.caption,
-          }]
-        : [];
+      const src = this.store.getSessionAssetResource(this.sessionFile!, attachment.path);
+      return src ? [{ src, caption: attachment.caption }] : [];
     });
     if (!items.length) return;
-    const grid = stack.createDiv({ cls: "ggai-chat-message-images" });
-    items.forEach((item, index) => {
-      const img = grid.createEl("img", {
-        attr: { src: item.src, alt: item.caption || "첨부 이미지" },
-      });
-      img.addEventListener("click", () => openImageLightbox(items, index));
-    });
+    stack.appendChild(createSessionImageWidget(items));
   }
 
   /**
@@ -1661,7 +1648,7 @@ export class ChatSessionView extends ItemView {
     return tokenizeParagraphs(text, prevSource)
       .map((tok) => {
         if (tok.kind === "separator") return tok.text;
-        const t = getActiveTranslation(tr, tok.hash);
+        const t = getActiveTranslation(tr, tok.hash, tok.source);
         return t && t.text.trim() !== "" ? t.text : tok.source;
       })
       .join("");
@@ -1730,10 +1717,7 @@ export class ChatSessionView extends ItemView {
   }
 
   private resolveIllustrationSrc(v: IllustrationVariant): string | null {
-    if (!this.sessionFile) return null;
-    const folder = this.sessionFile.slice(0, -"/session.json".length);
-    const file = this.app.vault.getAbstractFileByPath(`${folder}/${v.path}`);
-    return file instanceof TFile ? this.app.vault.getResourcePath(file) : null;
+    return this.sessionFile ? this.store.getSessionAssetResource(this.sessionFile, v.path) : null;
   }
 
   private async selectIllustrationVariant(
@@ -2647,32 +2631,7 @@ export class ChatSessionView extends ItemView {
    * 풀어놓을 자리). 원본에는 없다.
    */
   private resolveCardImageSrc(name: string): string | null {
-    const clean = name.trim().replace(/^[/\\]+/, "");
-    if (!clean || clean.includes("..")) return null; // 폴더 밖으로 나가는 경로 금지
-    const key = clean.toLowerCase();
-    for (const root of this.characterAssetFolders) {
-      for (const folder of [root, `${root}/assets`]) {
-      const exact = this.app.vault.getAbstractFileByPath(`${folder}/${clean}`);
-      if (exact instanceof TFile) return this.app.vault.getResourcePath(exact);
-
-      // 확장자만 다른 같은 이름 (하위 폴더를 가리키는 이름은 대상 아님).
-      if (clean.includes("/")) continue;
-      const base = key.replace(/\.[^.]+$/, "");
-      const dir = this.app.vault.getAbstractFileByPath(folder);
-      if (!base || !(dir instanceof TFolder)) continue;
-      for (const child of dir.children) {
-        if (
-          child instanceof TFile &&
-          (child.basename.toLowerCase() === base ||
-            characterAssetLabel(child.name) === key) &&
-          CARD_IMAGE_EXTS.has(child.extension.toLowerCase())
-        ) {
-          return this.app.vault.getResourcePath(child);
-        }
-      }
-      }
-    }
-    return null;
+    return this.store.resolveCharacterAssetResource(this.characterAssetFolders, name);
   }
 
   private resolveRandomCardImageSrc(prefix: string): string | null {
@@ -3150,7 +3109,7 @@ export class ChatSessionView extends ItemView {
         continue;
       }
       const active = this.translations
-        ? getActiveTranslation(this.translations, token.hash)
+        ? getActiveTranslation(this.translations, token.hash, token.source)
         : null;
       // 빈(공백뿐인) 번역은 없는 것으로 취급 — 원문을 편집 대상으로 보여준다.
       const baseline =

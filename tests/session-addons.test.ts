@@ -16,6 +16,10 @@ import { SessionNavigation } from "../src/session/navigation";
 import { SessionGenerations } from "../src/session/generation";
 import { SessionWorkCoordinator } from "../src/session/work-coordinator";
 import { WriteQueue } from "../src/state/write-queue";
+import * as episodeMedia from "../src/session/episode-media";
+import * as mediaContributions from "../src/session/media-contributions";
+import { seedSessionTail } from "../src/session/seed-command";
+import * as characterAssets from "../src/util/character-assets";
 
 const session = createBlankSession("addons", "scenario", "No.\nNo.");
 const root = session.meta.rootId;
@@ -68,10 +72,13 @@ assert.equal(patchedMeta.nodes.off.hidden, undefined);
 assert.equal(normalizeSessionSummaries({ schemaVersion: 1, anchors: {}, compactions: 1 }).compactions, undefined);
 assert.equal(unsupported.addons.length, 3, "unsupported file is one opaque record plus embedded attachment and extension");
 
-class TFile { constructor(public path: string) {} }
+class TFile { constructor(public path: string) {} get name() { return this.path.split("/").pop()!; } get basename() { return this.name.replace(/\.[^.]+$/, ""); } }
+class TFolder { children: (TFile | TFolder)[] = []; constructor(public path: string) {} }
 const exportsStore: any = {};
 const deps: Record<string, unknown> = {
-  obsidian: { TFile, Events: class { trigger() {} } }, "../session/addons": addons,
+  obsidian: { TFile, TFolder, normalizePath: (p: string) => p, Events: class { trigger() {} } }, "../session/addons": addons,
+  "../session/episode-media": episodeMedia, "../session/media-contributions": mediaContributions,
+  "../util/character-assets": characterAssets,
   "../session/addon-validity": { assessSessionAddons },
   "../session/runtime": { SessionRuntime }, "../session/document-cache": { SessionDocumentCache },
   "../session/range-anchor": { SessionRangeSources }, "../session/navigation": { SessionNavigation },
@@ -144,6 +151,55 @@ async function main() {
   assert.deepEqual(JSON.parse(files.get(folder + "/notes.json")!).notes[0].extra, { keep: true });
   assert.deepEqual(JSON.parse(files.get(folder + "/node-meta.json")!).nodes.off.unknown, { keep: true });
   assert.equal(writes, 5, "existing writers keep extension payloads in original files");
+
+  const fixture = () => {
+    const source = createBlankSession("before", "scenario", "body");
+    source.nodes[source.meta.rootId].attachments = [{ id: "a", kind: "image", path: "assets/image.png", caption: "caption", mediaType: "image/png", createdAt: 0 }];
+    const target = createBlankSession("after", "scenario", "");
+    const built = episodeMedia.buildMediaEpisodeTail(source, target.meta.rootId, { tail: "body" }, 1);
+    assert.equal(seedSessionTail(target, { expectedRootId: target.meta.rootId, ...built }).ok, true);
+    const from = "G/SESSIONS/from", to = "G/SESSIONS/to";
+    const disk = new Map<string, string>([[from + "/session.json", JSON.stringify(source)], [to + "/session.json", JSON.stringify(target)],
+      [from + "/assets/image.png", "binary"], [from + "/node-meta.json", JSON.stringify({ schemaVersion: 1, nodes: { [source.meta.rootId]: { hidden: true, custom: 8 } } })]]);
+    const dirs = new Set<string>();
+    let copies = 0, creates = 0, failCopy = false;
+    const v = {
+      getAbstractFileByPath: (p: string) => disk.has(p) ? new TFile(p) : dirs.has(p) ? new TFolder(p) : null,
+      adapter: { exists: async (p: string) => dirs.has(p) || disk.has(p) },
+      getResourcePath: (f: TFile) => "local:" + f.path,
+      read: async (f: TFile) => disk.get(f.path)!,
+      createFolder: async (p: string) => { dirs.add(p); },
+      copy: async (f: TFile, p: string) => { if (failCopy) throw new Error("copy failed"); copies++; disk.set(p, disk.get(f.path)!); },
+      create: async (p: string, text: string) => { creates++; disk.set(p, text); },
+    };
+    const actual = new exportsStore.StellaStore(v);
+    actual.cacheSession(from + "/session.json", source); actual.cacheSession(to + "/session.json", target);
+    const checkpoint = actual.getSessionDocument(source).checkpoint;
+    return { actual, source, target, disk, from, to, built, checkpoint,
+      run: () => actual.inheritSessionMedia(from + "/session.json", to + "/session.json", built.nodeMap, checkpoint),
+      counts: () => [copies, creates], fail: () => { failCopy = true; } };
+  };
+  const success = fixture();
+  const sourceBytes = success.disk.get(success.from + "/session.json");
+  await success.run();
+  assert.deepEqual(success.counts(), [1, 1]);
+  assert.equal(success.disk.get(success.to + "/assets/image.png"), "binary");
+  assert.equal(success.disk.get(success.from + "/session.json"), sourceBytes);
+  const inheritedMeta = JSON.parse(success.disk.get(success.to + "/node-meta.json")!);
+  assert.equal(inheritedMeta.nodes[success.built.nodeMap[success.source.meta.rootId]].custom, 8);
+  await assert.rejects(success.run(), /이미 파일/); assert.deepEqual(success.counts(), [1, 1], "retry must not overwrite existing media");
+  assert.equal(success.actual.getSessionAssetResource(success.to + "/session.json", "../from/assets/image.png"), null);
+  assert.equal(await success.actual.readAssetBytes(success.to, "../secret"), null);
+  assert.match(success.actual.resolveCharacterAssetResource([success.to], "assets/image.png"), /^local:/);
+  assert.equal(success.actual.resolveCharacterAssetResource([success.to], "../secret"), null);
+  const missing = fixture(); missing.disk.delete(missing.from + "/assets/image.png");
+  await assert.rejects(missing.run(), /에셋 파일이 없습니다/); assert.deepEqual(missing.counts(), [0, 0]);
+  const unsupportedFile = fixture(); unsupportedFile.disk.set(unsupportedFile.from + "/notes.json", '{"schemaVersion":99}');
+  await assert.rejects(unsupportedFile.run(), /안전하게 인계/); assert.deepEqual(unsupportedFile.counts(), [0, 0]);
+  const failing = fixture(); failing.fail();
+  await assert.rejects(failing.run(), /copy failed/); assert.deepEqual(failing.counts(), [0, 0]);
+  const changed = fixture(); changed.actual.sessionRuntime.deleted(changed.source);
+  await assert.rejects(changed.run()); assert.deepEqual(changed.counts(), [0, 0]);
   console.log("session-addons: legacy payloads, opaque versions, variants/drafts, real store read/races passed");
 }
 void main().catch(error => { console.error(error); process.exitCode = 1; });

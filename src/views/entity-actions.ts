@@ -23,9 +23,9 @@ import {
 } from "../import/parse-sillytavern-chat";
 import { buildChatImportSession } from "../util/build-chat-import";
 import type { SessionSeed } from "../util/new-session";
+import { buildMediaEpisodeTail } from "../session/episode-media";
+import { selectPromptSummaries } from "../session/summary-contribution";
 import {
-  buildChatEpisodeTailNodes,
-  buildEpisodeTailNodes,
   planChatEpisodeTail,
 } from "../util/new-session";
 import type { SessionMode, StellaSession } from "../types/session";
@@ -308,6 +308,7 @@ export async function startNextEpisode(
   const count = Math.max(1, Math.floor(recentCount) || 3);
   // 실패 시 어느 단계였는지 알리기 위한 태그 — 사용자 Notice 와 콘솔에 함께 표시.
   let step = "편집 저장";
+  let createdFile: string | undefined;
   try {
     // 열린 세션의 미저장 편집을 먼저 커밋 — 방금 친 문단까지 물려주도록.
     await plugin.flushSessionEdits(sessionFile);
@@ -319,6 +320,7 @@ export async function startNextEpisode(
     }
 
     step = "본문 경계 계산";
+    const sourceCheckpoint = plugin.store.getSessionDocument(prev).checkpoint;
     // 챗 세션은 메시지 단위(역할 유지)로, 소설은 평문 tail 로 인계한다.
     const chatPlan =
       prev.meta.mode === "chat" ? planChatEpisodeTail(prev, count) : null;
@@ -340,7 +342,8 @@ export async function startNextEpisode(
     step = "요약 상속";
     const summaries = await plugin.store.getSessionSummaries(sessionFile);
     const inherited = boundaryNodeId
-      ? composeInheritedSummary(prev, summaries, boundaryNodeId)
+      ? composeInheritedSummary(prev, selectPromptSummaries(prev, summaries, prev.meta.activeLeafId,
+          leaf => plugin.store.getSessionDocument(prev, leaf)), boundaryNodeId)
       : { events: "", state: "" };
 
     // 시리즈 결정 — 화 번호는 만드는 화 + 1. 같은 번호가 이미 있으면 루트 분기.
@@ -389,24 +392,24 @@ export async function startNextEpisode(
       prev.meta.mode
     );
     const ns = result.session;
+    createdFile = result.sessionFile;
     step = "본문 인계";
     const now = Date.now();
     const rootId = ns.meta.rootId;
-    const tailBuilt = chatPlan
-      ? buildChatEpisodeTailNodes(rootId, chatPlan.messages, now)
-      : buildEpisodeTailNodes(rootId, tail, now);
+    const tailBuilt = buildMediaEpisodeTail(prev, rootId, chatPlan ? { messages: chatPlan.messages } : { tail }, now);
     const accepted = plugin.store.seedSessionTail(ns, {
       expectedRootId: rootId, nodes: tailBuilt.nodes, leafId: tailBuilt.leafId,
     });
     if (!accepted.ok) throw new Error("새 화의 본문 인계를 승인하지 못했습니다.");
 
-    // 기존 인계 대상 설정을 복사한다. 노드별 미디어/발화자 인계는 별도 계약이다.
+    // 본문 귀속과 미디어 대응표는 공통 인계 계층이 소유한다.
     plugin.store.patchSessionMetadata(ns, {
       memory: prev.meta.memory, authorNote: prev.meta.authorNote,
       disabledScenarioLorebookIds: prev.meta.disabledScenarioLorebookIds,
       extraLorebookIds: prev.meta.extraLorebookIds, variables: prev.meta.variables,
       personaFile: prev.meta.personaFile, personaIds: prev.meta.personaIds,
       enabledAgents: prev.meta.enabledAgents,
+      groupId: prev.meta.groupId,
     });
     // prevId = 만든 화의 세션 id — 루트 분기 시 어느 루트인지 식별.
     plugin.store.patchSessionMetadata(ns, { series: {
@@ -418,6 +421,9 @@ export async function startNextEpisode(
     // 자동 제목 생성이 "n화" 이름을 덮어쓰지 않게.
     plugin.store.patchSessionMetadata(ns, { autoTitleGenerated: true });
     await plugin.store.saveSession(result.sessionFile, ns);
+
+    step = "첨부·삽화·번역·노트 인계";
+    await plugin.store.inheritSessionMedia(sessionFile, result.sessionFile, tailBuilt.nodeMap, sourceCheckpoint);
 
     // 상속 요약을 새 화 root 앵커로 심는다 (tail 은 root 자식이라 새 화에서 정상 요약됨).
     if (inherited.events.trim() !== "" || inherited.state.trim() !== "") {
@@ -439,7 +445,7 @@ export async function startNextEpisode(
   } catch (err) {
     console.error(`[GGAI Stella] 다음화 생성 실패 (${step}):`, err);
     new Notice(
-      `다음화 생성 실패 (${step}): ${err instanceof Error ? err.message : String(err)}`
+      `다음화 생성 실패 (${step}): ${err instanceof Error ? err.message : String(err)}${createdFile ? `\n이전 화는 보존되어 있습니다. 미완료 새 화: ${createdFile}` : ""}`
     );
     return false;
   }

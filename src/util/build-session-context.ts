@@ -37,6 +37,7 @@ import { REGEX_PLACEMENT } from "../types/regex";
 import { getRegexedString } from "./regex-engine";
 import { collectRegexScripts } from "./regex-scripts";
 import { appendAttachmentContext } from "./chat-attachments";
+import { nodeImageAttachments, appendNovelAttachmentContext, latestPromptAttachments } from "../session/media-contributions";
 import { buildCharacterAssetMacros } from "./character-assets";
 
 /**
@@ -98,7 +99,7 @@ function buildChatSessionLog(
         transform
           ? transform(m.text.trim(), m.role, msgs.length - 1 - i)
           : m.text.trim(),
-        session.nodes[m.nodeId]?.attachments,
+        nodeImageAttachments(session, m.nodeId),
         attachmentPrompt
       ),
     }));
@@ -138,7 +139,7 @@ function buildGroupChatSessionLog(
       role: m.role,
       content: appendAttachmentContext(
         `${speaker}: ${text}`,
-        session.nodes[m.nodeId]?.attachments,
+        nodeImageAttachments(session, m.nodeId),
         attachmentPrompt
       ),
     };
@@ -623,7 +624,6 @@ export async function planSessionRequest(
     )?.prompt ?? "";
   let characterAssets: ReturnType<typeof buildCharacterAssetMacros> | undefined;
   if (
-    session.meta.mode === "chat" &&
     plugin.isExtensionEnabled("stella:character-assets") &&
     speakerItem
   ) {
@@ -702,7 +702,9 @@ export async function planSessionRequest(
               attachmentPrompt,
               regexScripts.length > 0 ? regexMessage : undefined
             )
-        : applyPromptRegex(buildSessionLog(parentSpans, session.meta.mode)),
+        : applyPromptRegex(buildSessionLog([{ author: "ai", text: appendNovelAttachmentContext(
+            spansToText(parentSpans), session, leafId, hiddenIds, attachmentPrompt,
+          ) }], session.meta.mode)),
     memory: session.meta.memory,
     authorNote: frameAuthorNote(
       session.meta.authorNote,
@@ -838,17 +840,7 @@ export async function planSessionRequest(
     // 이번 답변이 직접 반응할 마지막 사용자 첨부만 원본 이미지로 싣는다. 이후 턴은
     // sessionLog에 저장된 캡션만 남겨 이미지 토큰/요청 크기가 계속 누적되지 않는다.
     // 재생성은 assistant 꼬리를 제외한 뒤 다시 user가 마지막이므로 같은 원본을 본다.
-    const visibleLog = chatMessagesForLog(
-      session,
-      leafId,
-      opts.excludeTailAssistant === true,
-      hiddenIds
-    );
-    const latest = visibleLog[visibleLog.length - 1];
-    const attachments =
-      latest?.role === "user"
-        ? session.nodes[latest.nodeId]?.attachments
-        : undefined;
+    const attachments = latestPromptAttachments(session, leafId, opts.excludeTailAssistant === true, hiddenIds);
     if (profile.supportsVision && attachments?.length) {
       const folder = sessionFile.endsWith("/session.json")
         ? sessionFile.slice(0, -"/session.json".length)
@@ -876,9 +868,15 @@ export async function planSessionRequest(
         // 이력의 마지막 user 메시지를 찾아 멀티모달 content로 바꾼다.
         const target = [...messages]
           .reverse()
-          .find((m) => m.role === "user" && m.contextKind === "history");
+          .find((m) => m.contextKind === "history" && (session.meta.mode !== "chat" || m.role === "user"));
         if (target && typeof target.content === "string") {
-          target.content = [{ type: "text", text: target.content }, ...imageParts];
+          if (session.meta.mode === "chat") {
+            target.content = [{ type: "text", text: target.content }, ...imageParts];
+          } else {
+            // User-attached images stay user content; preserve the assistant prose tail/prefill.
+            messages.splice(messages.indexOf(target), 0, { role: "user", content: imageParts,
+              contextKind: "history", source: { type: "prompt", label: "첨부 이미지" } });
+          }
         }
       }
     }

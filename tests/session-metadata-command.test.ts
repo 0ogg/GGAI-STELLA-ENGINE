@@ -7,6 +7,8 @@ import { createBlankSession } from "../src/util/new-session";
 import { seedSessionTail } from "../src/session/seed-command";
 import * as newSession from "../src/util/new-session";
 import * as sessionText from "../src/util/session-text";
+import * as episodeMedia from "../src/session/episode-media";
+import { SessionDocumentCache } from "../src/session/document-cache";
 
 const session = createBlankSession("s", "scenario", "", undefined, "novel", {
   personaFile: "p", personaIds: ["old"], memory: "memory", authorNote: "note", groupId: "group",
@@ -49,6 +51,7 @@ let next: any, opened = false;
 const deps: Record<string, unknown> = {
   obsidian: { Notice: class {}, Platform: {} },
   "../util/new-session": newSession, "../util/session-text": sessionText,
+  "../session/episode-media": episodeMedia,
   "../util/uuid": { uuidv4: () => "series" },
   "../util/scenario-list-helpers": { defaultSessionName: () => "created" },
   "./session-host": { runAutoQuickRepliesFor: async () => {} },
@@ -66,6 +69,11 @@ async function main() {
     store: {
       getSession: async () => previous, getSessionSummaries: async () => ({}), getSessions: async () => [],
       patchSessionMetadata, seedSessionTail,
+      getSessionDocument: (s: any) => new SessionDocumentCache().read(s, 0),
+      inheritSessionMedia: async (_source: string, _target: string, map: Record<string, string>) => {
+        assert.ok(Object.keys(map).length, "actual workflow passes the ownership map");
+        assert.ok(Object.values(map).every(id => next.nodes[id]));
+      },
       createSession: async (_folder: string, scenario: string, name: string, seed: string, settings: any, mode: any) => {
         next = createBlankSession(name, scenario, seed, settings, mode);
         return { session: next, sessionFile: "new" };

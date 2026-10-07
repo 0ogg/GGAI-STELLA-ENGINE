@@ -198,10 +198,7 @@ export class IllustrationOutputView extends ItemView {
   }
 
   private resolveSrc(v: IllustrationVariant): string | null {
-    if (!this.sessionFile) return null;
-    const folder = this.sessionFile.slice(0, -"/session.json".length);
-    const file = this.app.vault.getAbstractFileByPath(`${folder}/${v.path}`);
-    return file instanceof TFile ? this.app.vault.getResourcePath(file) : null;
+    return this.sessionFile ? this.plugin.store.getSessionAssetResource(this.sessionFile, v.path) : null;
   }
 
   private async selectVariant(

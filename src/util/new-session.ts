@@ -295,6 +295,7 @@ export function buildEpisodeTailNodes(
 
 /** 챗 다음화 인계 메시지 — 역할만 유지한 최소 형태 (planChatEpisodeTail 이 만든다). */
 export interface ChatEpisodeTailMessage {
+  nodeId?: string;
   role: "user" | "assistant";
   text: string;
 }
@@ -322,7 +323,7 @@ export function planChatEpisodeTail(
   return {
     boundaryNodeId,
     messages: tailMsgs
-      .map((m) => ({ role: m.role, text: m.text.trim() }))
+      .map((m) => ({ nodeId: m.nodeId, role: m.role, text: m.text.trim() }))
       .filter((m) => m.text.length > 0),
   };
 }

@@ -1,4 +1,9 @@
 import { isSessionGenerating } from "./session-host";
+import { nodeImageAttachments } from "../session/media-contributions";
+import { buildChatMessages } from "../util/chat-messages";
+import { inlineAnchorOffset } from "../util/illustration-anchors";
+import { buildCharacterAssetMacros } from "../util/character-assets";
+import { createSessionImageWidget, placeSessionImageWidget, type SessionImageItem } from "./session-image-widget";
 import { ItemView, Notice, Platform, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import {
   VIEW_TYPE_CHAT_SESSION,
@@ -406,6 +411,8 @@ export class SessionView extends ItemView {
   // ── 삽화 (illustrations.json — 노드 기준, 인라인 표시) ──
   /** 세션 삽화 — store 에서 로드한 참조. */
   private illustrations: SessionIllustrations | null = null;
+  private characterAssetFolders: string[] = [];
+  private sessionImagePool = new Map<string, { el: HTMLElement; sig: string }>();
   /** 삽화 생성 중 — 중복 방지 + 버튼 busy. */
   private illustrating = false;
   /** 인라인 삽화 위젯들 (원문 본문/번역 편집 영역 안의 원자 블록) — 재배치 시 제거용. */
@@ -853,6 +860,7 @@ export class SessionView extends ItemView {
       this.store.on("extensions-changed", () => {
         this.updateViewToggleBtn();
         void this.refreshIllustrations();
+        void this.handleMacroContextChanged();
       })
     );
     // 요약 앵커 변경 → 본문 {{summary}} 매크로 표시 갱신.
@@ -887,6 +895,7 @@ export class SessionView extends ItemView {
     await this.refreshMacroContext();
     this.redrawBodyIfDisplayChanged();
     this.refreshNativeTitle();
+    this.preserveReadingPosition(() => this.renderSessionImages());
   }
 
   async onClose(): Promise<void> {
@@ -1002,8 +1011,20 @@ export class SessionView extends ItemView {
   }
 
   private async refreshMacroContext(): Promise<void> {
+    const requestedSession = this.session, requestedFile = this.sessionFile;
     const { profile: user } = await this.plugin.resolveActiveUserProfile();
     const scenario = this.cachedScenario?.scenario.data;
+    let assetFolders = this.cachedScenario ? [this.cachedScenario.folder] : [];
+    if (this.session?.meta.groupId) {
+      const group = await this.store.getGroupById(this.session.meta.groupId).catch(() => null);
+      const scenarios = await this.store.getScenarios();
+      if (group) assetFolders = group.group.members.flatMap(member => {
+        const found = scenarios.find(s => s.scenario.data?.extensions?.stella?.id === member.scenarioId);
+        return found ? [found.folder] : [];
+      });
+    }
+    const assetLists = this.plugin.isExtensionEnabled("stella:character-assets")
+      ? await Promise.all(assetFolders.map(folder => this.store.listScenarioCharacterAssets(`${folder}/scenario.json`))) : [];
     // {{summary}} 표시용 — 활성 경로 위 요약 앵커 합성 (전송본과 같은 합성 로직).
     let summaryContext = "";
     if (this.session && this.sessionFile) {
@@ -1014,7 +1035,11 @@ export class SessionView extends ItemView {
         // 요약 없이 진행
       }
     }
+    if (requestedSession !== this.session || requestedFile !== this.sessionFile || this.closed) return;
+    this.characterAssetFolders = [...new Set(assetFolders)];
     this.displayMacroCtx = {
+      ...(this.plugin.isExtensionEnabled("stella:character-assets")
+        ? buildCharacterAssetMacros(assetLists.flat().map(asset => asset.filename), assetFolders[0]?.split("/").pop() ?? "") : {}),
       char: scenario?.name ?? "(unknown)",
       user: user.name || "User",
       scenario: (scenario as any)?.scenario,
@@ -1084,6 +1109,7 @@ export class SessionView extends ItemView {
     await this.commitPending();
     await this.refreshMacroContext();
     this.redrawBodyIfDisplayChanged();
+    this.preserveReadingPosition(() => this.renderSessionImages());
   }
 
   /** 다른 곳에서 session.json 이 바뀌면(store) pending 편집 없는 상태로 다시 읽어 반영 + 캐럿 복원. */
@@ -1335,6 +1361,7 @@ export class SessionView extends ItemView {
     this.speakerLabelEls = [];
     // root.empty() 로 옛 위젯 DOM 이 모두 파괴됐으니 풀도 비운다(죽은 참조 제거).
     this.inlineWidgetPool.clear();
+    this.sessionImagePool.clear();
     this.inlineNotePool.clear();
     this.paraSelectMode = false;
     this.rewindLayerEl = null;
@@ -2331,11 +2358,12 @@ export class SessionView extends ItemView {
       expectedTop = scroller.scrollTop;
     };
     recenter();
-    for (const el of this.inlineIllusEls) {
-      const img = el.querySelector("img");
+    for (const el of [...this.inlineIllusEls, ...[...this.sessionImagePool.values()].map(entry => entry.el)]) {
+      for (const img of Array.from(el.querySelectorAll("img"))) {
       if (img && !img.complete) {
         img.addEventListener("load", recenter, { once: true });
         img.addEventListener("error", recenter, { once: true });
+      }
       }
     }
   }
@@ -4137,7 +4165,7 @@ export class SessionView extends ItemView {
         continue;
       }
       const active = this.translations
-        ? getActiveTranslation(this.translations, token.hash)
+        ? getActiveTranslation(this.translations, token.hash, token.source)
         : null;
       // 빈(공백뿐인) 번역은 없는 것으로 취급 — 원문을 보여주고 재번역 대상에 남긴다.
       const translated = !!active && active.text.trim() !== "";
@@ -4208,7 +4236,7 @@ export class SessionView extends ItemView {
     for (let i = 0; i < blocks.length; i++) {
       const block = blocks[i];
       const active = this.translations
-        ? getActiveTranslation(this.translations, block.hash)
+        ? getActiveTranslation(this.translations, block.hash, block.source)
         : null;
       const translated = !!active && active.text.trim() !== "";
       const next = applyMacros(
@@ -5543,10 +5571,7 @@ export class SessionView extends ItemView {
   }
 
   private resolveIllustrationSrc(v: IllustrationVariant): string | null {
-    const file = this.app.vault.getAbstractFileByPath(
-      `${this.sessionFolderPath()}/${v.path}`
-    );
-    return file instanceof TFile ? this.app.vault.getResourcePath(file) : null;
+    return this.sessionFile ? this.store.getSessionAssetResource(this.sessionFile, v.path) : null;
   }
 
   private async selectIllustrationVariant(
@@ -5579,6 +5604,59 @@ export class SessionView extends ItemView {
     this.renderInlineIllustrations();
     this.renderInlineNotes();
     this.renderSpeakerLabels();
+    this.renderSessionImages();
+  }
+
+  /** Local images are zero-text siblings, not HTML replacements of the editable source. */
+  private renderSessionImages(): void {
+    if (this.generation || this.deferWhileComposing("session-images", () => this.renderSessionImages())) return;
+    if (!this.session || !this.sessionFile || !this.bodyEl) return;
+    const plans: { key: string; offset: number; items: SessionImageItem[] }[] = [];
+    let offset = 0;
+    const hasAttachments = pathToLeaf(this.session, this.session.meta.activeLeafId).some(node => node.attachments?.length);
+    for (const message of hasAttachments ? buildChatMessages(this.session) : []) {
+      offset += message.text.length;
+      const items = nodeImageAttachments(this.session, message.nodeId).flatMap(attachment => {
+        const src = this.store.getSessionAssetResource(this.sessionFile!, attachment.path);
+        return src ? [{ src, caption: attachment.caption }] : [];
+      });
+      if (items.length) plans.push({ key: "node:" + message.nodeId, offset: inlineAnchorOffset(this.baselineText, offset), items });
+    }
+    if (this.plugin.isExtensionEnabled("stella:character-assets")) {
+      let index = 0;
+      for (const match of this.baselineText.matchAll(/\{\{\s*img::([^}]+?)\s*\}\}/gi)) {
+        const src = this.store.resolveCharacterAssetResource(this.characterAssetFolders, match[1]);
+        const key = "asset:" + index++;
+        if (src) plans.push({ key, offset: inlineAnchorOffset(this.baselineText, match.index! + match[0].length),
+          items: [{ src, caption: match[1] }] });
+      }
+    }
+    const used = new Set<string>();
+    for (const plan of plans) for (const [prefix, host] of [["b", this.bodyEl], ["t", this.translationEditEl]] as const) {
+      if (!host) continue;
+      const key = prefix + plan.key, sig = JSON.stringify(plan.items);
+      let entry = this.sessionImagePool.get(key);
+      if (!entry || entry.sig !== sig) {
+        entry?.el.remove();
+        entry = { el: createSessionImageWidget(plan.items), sig };
+        this.sessionImagePool.set(key, entry);
+      }
+      let ref: Node | null = null;
+      if (prefix === "t") ref = this.translationInsertRef(this.translationBlocks.find(b => b.offset >= plan.offset));
+      else {
+        const target = this.rawOffsetToDisplayOffset(plan.offset);
+        let at = 0;
+        for (const child of Array.from(host.childNodes)) {
+          if (at >= target && !isInlineWidgetNode(child)) { ref = child; break; }
+          at += child.textContent?.length ?? 0;
+        }
+      }
+      placeSessionImageWidget(host, entry.el, ref, isInlineWidgetNode);
+      used.add(key);
+    }
+    for (const [key, entry] of this.sessionImagePool) if (!used.has(key)) {
+      entry.el.remove(); this.sessionImagePool.delete(key);
+    }
   }
 
   /**
@@ -6831,7 +6909,7 @@ function leadingCharLength(s: string): number {
 function isInlineWidgetNode(node: Node): boolean {
   return (
     node instanceof HTMLElement &&
-    (node.hasClass("ggai-inline-illustration") ||
+    (node.hasClass("ggai-session-images") || node.hasClass("ggai-inline-illustration") ||
       node.hasClass("ggai-note-block") ||
       node.hasClass("ggai-speaker-label") ||
       node.hasClass("ggai-ai-start-marker"))

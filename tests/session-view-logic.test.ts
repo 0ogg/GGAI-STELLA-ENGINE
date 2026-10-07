@@ -3412,9 +3412,9 @@ void Promise.all(asyncTests)
   assert.deepEqual(
     plan.messages,
     [
-      { role: "assistant", text: "답변 하나." },
-      { role: "user", text: "질문 둘." },
-      { role: "assistant", text: "답변 둘 (수정)." },
+      { nodeId: "a1", role: "assistant", text: "답변 하나." },
+      { nodeId: "u2", role: "user", text: "질문 둘." },
+      { nodeId: "a2", role: "assistant", text: "답변 둘 (수정)." },
     ],
     "챗 인계는 역할을 유지한 메시지 목록이다"
   );

@@ -23,6 +23,8 @@ const testNames = [
   "session-addons",
   "session-addon-validity",
   "session-summary-contribution",
+  "session-media-contributions",
+  "session-media-planner",
   "session-presentation",
   "session-navigation",
   "session-generation",

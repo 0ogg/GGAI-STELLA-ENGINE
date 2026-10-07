@@ -1,4 +1,5 @@
 import { HelperRuntime } from "../src/services/helper-runtime";
+import { createSessionImageWidget, placeSessionImageWidget } from "../src/views/session-image-widget";
 import { reconcileHelperRows } from "../src/util/helper-rows";
 import { splitHelperHtml, helperFrameDocument } from "../src/util/helper-frame";
 
@@ -6,6 +7,22 @@ const assert = (value: unknown, message: string) => { if (!value) throw new Erro
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test: () => boolean) { for (let n = 0; n < 100; n++) { if (test()) return; await pause(25); } throw new Error("browser condition timed out: " + JSON.stringify((window as any).debug)); }
 async function main() {
+  const editor = document.createElement("div"); editor.contentEditable = "true";
+  const original = document.createTextNode("editable source {{img::photo.png}}"); editor.append(original); document.body.append(editor);
+  editor.focus(); window.getSelection()!.collapse(original, 4);
+  const widget = createSessionImageWidget([{ src: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", caption: "caption must not become source" }]);
+  editor.append(widget);
+  assert(widget.textContent === "", "image widget must contain zero source characters");
+  assert(editor.textContent === original.data, "image/caption must not enter editor diff");
+  assert(window.getSelection()!.anchorNode === original && window.getSelection()!.anchorOffset === 4, "image insertion preserves selection");
+  assert(widget.contentEditable === "false", "images are noneditable atomic siblings");
+  const another = createSessionImageWidget([]); editor.append(another);
+  const observer = new MutationObserver(() => {}); observer.observe(editor, { childList: true });
+  const isWidget = (node: Node) => node instanceof HTMLElement && node.classList.contains("ggai-session-images");
+  placeSessionImageWidget(editor, widget, null, isWidget);
+  placeSessionImageWidget(editor, another, null, isWidget);
+  assert(observer.takeRecords().length === 0, "unchanged neighboring widgets must not detach/reload"); observer.disconnect();
+  editor.remove();
   assert(splitHelperHtml("before\n```html\n<b>hello</b>\n```\nafter").map(p => p.kind).join() === "text,html,text", "fence extraction");
   assert(splitHelperHtml("```js\nalert(1)\n```").every(p => p.kind === "text"), "JS fences must stay text");
   assert(splitHelperHtml("```html\n<script>incomplete").every(p => p.kind === "text"), "incomplete fence must stay text");

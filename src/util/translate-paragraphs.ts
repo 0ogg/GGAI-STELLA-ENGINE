@@ -18,6 +18,7 @@ import type {
   TranslationVariantKind,
 } from "../types/media";
 import { uuidv4 } from "./uuid";
+import { translationEntryPolicy } from "../session/media-policy";
 
 // ─────────────────────────── 문단 분해 ───────────────────────────
 
@@ -479,11 +480,12 @@ function findEntry(
 /** 문단의 현재 active 번역 variant. 없으면 null. */
 export function getActiveTranslation(
   translations: SessionTranslations,
-  hash: string
+  hash: string,
+  source?: string
 ): TranslationVariant | null {
   const entry = findEntry(translations, hash);
-  if (!entry) return null;
-  return entry.variants[entry.activeVariantId] ?? null;
+  const result = translationEntryPolicy(entry, source);
+  return result.status === "valid" ? result.value as TranslationVariant : null;
 }
 
 /** 문단의 번역 variant 목록 — createdAt 오름차순 (되돌리기용). */

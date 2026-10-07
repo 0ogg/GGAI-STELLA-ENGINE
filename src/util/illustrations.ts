@@ -13,6 +13,7 @@ import type {
 import type { IllustrationOutputPosition } from "../types/preset";
 import { uuidv4 } from "./uuid";
 import { hasNsfwTag } from "./dashboard-content-safety";
+import { illustrationEntryPolicy } from "../session/media-policy";
 
 /** 이미지 생성 프롬프트의 쉼표 구분 태그 중 안전 표시에 필요한 태그만 보존한다. */
 function contentTagsOfPrompt(prompt: string | undefined): string[] | undefined {
@@ -38,8 +39,8 @@ export function getActiveIllustration(
   nodeId: string
 ): IllustrationVariant | null {
   const entry = illustrations.nodes[nodeId];
-  if (!entry) return null;
-  return entry.variants[entry.activeVariantId] ?? null;
+  const result = illustrationEntryPolicy(entry, nodeId);
+  return result.status === "valid" ? result.value as IllustrationVariant : null;
 }
 
 /** 노드의 삽화 variant 목록 (생성 순). */

@@ -39,6 +39,8 @@
 import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian";
 import { BASE_FOLDER } from "../constants";
 import { assessSessionAddons } from "../session/addon-validity";
+import { planEpisodeMedia } from "../session/episode-media";
+import { safeRelativeAssetPath } from "../session/media-contributions";
 import { ADDON_FILES, copyAddonJson, projectSessionAddons, type AddonDocument } from "../session/addons";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
 import { appendSessionMessage, type AppendSessionMessage, type AppendSessionMessageResult } from "../session/message-command";
@@ -180,6 +182,7 @@ import { WriteQueue } from "./write-queue";
 import { uuidv4 } from "../util/uuid";
 import {
   isCharacterAssetFilename,
+  characterAssetLabel,
   type CharacterAssetFile,
 } from "../util/character-assets";
 
@@ -583,6 +586,32 @@ export class StellaStore extends Events {
       if (item) item.scenario = scenario;
     }
     this.trigger("scenarios-changed");
+  }
+
+  /** 시나리오의 ST 호환 캐릭터 에셋 목록. 저장 위치는 시나리오 `assets/` 루트다. */
+  resolveCharacterAssetResource(folders: readonly string[], name: string): string | null {
+    const clean = name.trim().replace(/^[/\\\\]+/, "");
+    if (!safeRelativeAssetPath(clean)) return null;
+    const key = clean.toLowerCase(), base = key.replace(/\.[^.]+$/, "");
+    for (const root of folders) for (const folder of [root, `${root}/assets`]) {
+      const exact = this.vault.getAbstractFileByPath(`${folder}/${clean}`);
+      if (exact instanceof TFile && isCharacterAssetFilename(exact.name)) return this.vault.getResourcePath(exact);
+      if (clean.includes("/")) continue;
+      const dir = this.vault.getAbstractFileByPath(folder);
+      if (!(dir instanceof TFolder)) continue;
+      for (const child of dir.children) if (child instanceof TFile && isCharacterAssetFilename(child.name) &&
+        (child.basename.toLowerCase() === base || characterAssetLabel(child.name) === key)) {
+        return this.vault.getResourcePath(child);
+      }
+    }
+    return null;
+  }
+
+  getSessionAssetResource(sessionFile: string, path: string): string | null {
+    const folder = sessionFolderOfSessionFilePath(sessionFile);
+    if (!folder || !safeRelativeAssetPath(path)) return null;
+    const file = this.vault.getAbstractFileByPath(`${folder}/${path}`);
+    return file instanceof TFile ? this.vault.getResourcePath(file) : null;
   }
 
   /** 시나리오의 ST 호환 캐릭터 에셋 목록. 저장 위치는 시나리오 `assets/` 루트다. */
@@ -1411,6 +1440,51 @@ export class StellaStore extends Events {
     return { folder, sessionFile: newFile, session: cloned };
   }
 
+  /** Copy retained media after preflight; never mutate the source episode. */
+  async inheritSessionMedia(sourceFile: string, targetFile: string, nodeMap: Record<string, string>, expectedCheckpoint: string): Promise<void> {
+    const source = await this.getSession(sourceFile), target = await this.getSession(targetFile);
+    if (!source || !target || source === target) throw new Error("다음화 인계 대상을 확인할 수 없습니다.");
+    const snapshot = await this.getSessionAddons(sourceFile);
+    const targetState = this.sessionRuntime.read(target);
+    const sourceFolder = sessionFolderOfSessionFilePath(sourceFile), targetFolder = sessionFolderOfSessionFilePath(targetFile);
+    if (!sourceFolder || !targetFolder || sourceFolder === targetFolder) throw new Error("잘못된 인계 경로입니다.");
+    const check = () => {
+      this.sessionRuntime.assertAvailable(source); this.sessionRuntime.assertAvailable(target);
+      if (this.sessionFiles.get(source) !== sourceFile || this.sessionFiles.get(target) !== targetFile ||
+          this.getSessionDocument(source).checkpoint !== expectedCheckpoint ||
+          this.sessionRuntime.read(source).revision !== snapshot.observed.revision ||
+          this.sessionRuntime.read(target) !== targetState) throw new Error("인계 중 세션이 변경되었습니다. 원본은 보존되어 있습니다.");
+    };
+    check();
+    const plan = planEpisodeMedia(source, target, nodeMap, snapshot.documents);
+    // Validate everything before the first write; never overwrite existing target media.
+    const assetFiles = plan.assets.map(path => {
+      const file = this.vault.getAbstractFileByPath(`${sourceFolder}/${path}`);
+      if (!(file instanceof TFile)) throw new Error(`인계할 에셋 파일이 없습니다: ${path}`);
+      return { path, file };
+    });
+    return this.runSessionFileOperation(async () => {
+      check();
+      for (const path of [...plan.assets, ...Object.keys(plan.files)]) {
+        if (this.vault.getAbstractFileByPath(`${targetFolder}/${path}`)) throw new Error(`새 화에 이미 파일이 있습니다: ${path}`);
+      }
+      for (const { path, file } of assetFiles) {
+        check();
+        await this.ensureFolderPath(parentFolderPath(`${targetFolder}/${path}`));
+        check();
+        await this.vault.copy(file, `${targetFolder}/${path}`);
+      }
+      for (const [name, value] of Object.entries(plan.files)) {
+        check();
+        const path = `${targetFolder}/${name}`;
+        this.markSelfWrite(path);
+        await this.vault.create(path, JSON.stringify(value, null, 2));
+      }
+      check();
+      this.translationsBySessionFile.delete(targetFile);
+    });
+  }
+
   /** Fresh derived applicability; raw addon payloads remain unchanged. */
   async getSessionAddonState(sessionFile: string) {
     const session = await this.getSession(sessionFile);
@@ -2084,6 +2158,7 @@ export class StellaStore extends Events {
     folder: string,
     relativePath: string
   ): Promise<Uint8Array | null> {
+    if (!safeRelativeAssetPath(relativePath)) return null;
     const f = this.vault.getAbstractFileByPath(
       normalizePath(`${folder}/${relativePath}`)
     );
