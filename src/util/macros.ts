@@ -299,6 +299,59 @@ function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
+/** Boundary runs replace the old one-number-per-character inverse map in the novel editor. */
+export interface CompactMacroRender {
+  text: string;
+  macroRanges: MacroRange[];
+  runs: { from: number; to: number; raw: number; step: number }[];
+}
+export function compactDisplayToRaw(state: CompactMacroRender, at: number): number {
+  if (at <= 0) return 0;
+  at = Math.min(at, state.text.length);
+  let lo = 0, hi = state.runs.length;
+  while (lo < hi) { const mid = (lo + hi) >>> 1; if (state.runs[mid].to < at) lo = mid + 1; else hi = mid; }
+  const run = state.runs[lo];
+  return run ? run.raw + (at - run.from) * run.step : 0;
+}
+export function compactRawToDisplay(state: CompactMacroRender, at: number): number {
+  if (at <= 0) return 0;
+  let lo = 0, hi = state.text.length + 1;
+  while (lo < hi) { const mid = (lo + hi) >>> 1; if (compactDisplayToRaw(state, mid) >= at) hi = mid; else lo = mid + 1; }
+  return Math.min(lo, state.text.length);
+}
+export function renderMacrosCompact(text: string, ctx: MacroContext): CompactMacroRender {
+  let state: CompactMacroRender = { text, macroRanges: [], runs: text.length ? [{ from: 1, to: text.length, raw: 1, step: 1 }] : [] };
+  for (let pass = 0; pass < 2; pass++) {
+    const runs: CompactMacroRender["runs"] = [], ranges: MacroRange[] = [];
+    const chunks: string[] = []; let last = 0, length = 0, cursor = 0;
+    const unchanged = (from: number, to: number) => {
+      chunks.push(state.text.slice(from, to));
+      while (cursor < state.runs.length && state.runs[cursor].to <= from) cursor++;
+      for (let i = cursor; i < state.runs.length && state.runs[i].from <= to; i++) {
+        const run = state.runs[i];
+        const a = Math.max(from + 1, run.from), b = Math.min(to, run.to);
+        if (a <= b) runs.push({ from: length + a - from, to: length + b - from, raw: run.raw + (a - run.from) * run.step, step: run.step });
+      }
+      length += to - from;
+    };
+    for (const match of state.text.matchAll(/\{\{([^}]+)\}\}/g)) {
+      const from = match.index!, to = from + match[0].length;
+      unchanged(last, from);
+      const rawFrom = compactDisplayToRaw(state, from), rawTo = compactDisplayToRaw(state, to);
+      const replacement = resolveMacro(match[0], match[1], ctx), start = length;
+      chunks.push(replacement);
+      if (replacement.length > 1) runs.push({ from: start + 1, to: start + replacement.length - 1, raw: rawFrom, step: 0 });
+      length += replacement.length;
+      if (replacement.length) runs.push({ from: length, to: length, raw: rawTo, step: 0 });
+      ranges.push({ displayFrom: start, displayTo: length, rawFrom, rawTo });
+      last = to;
+    }
+    unchanged(last, state.text.length);
+    state = { text: chunks.join(""), runs, macroRanges: [...state.macroRanges, ...ranges] };
+  }
+  return state;
+}
+
 function rollDice(count: number, sides: number): string {
   let total = 0;
   const rolls: number[] = [];

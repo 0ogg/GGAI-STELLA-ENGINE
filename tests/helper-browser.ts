@@ -1,4 +1,5 @@
 import { HelperRuntime } from "../src/services/helper-runtime";
+import { testNovelEditor } from "./novel-editor-browser";
 import { createSessionImageWidget, placeSessionImageWidget } from "../src/views/session-image-widget";
 import { reconcileHelperRows } from "../src/util/helper-rows";
 import { splitHelperHtml, helperFrameDocument } from "../src/util/helper-frame";
@@ -7,6 +8,7 @@ const assert = (value: unknown, message: string) => { if (!value) throw new Erro
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test: () => boolean) { for (let n = 0; n < 100; n++) { if (test()) return; await pause(25); } throw new Error("browser condition timed out: " + JSON.stringify((window as any).debug)); }
 async function main() {
+  await testNovelEditor();
   const editor = document.createElement("div"); editor.contentEditable = "true";
   const original = document.createTextNode("editable source {{img::photo.png}}"); editor.append(original); document.body.append(editor);
   editor.focus(); window.getSelection()!.collapse(original, 4);

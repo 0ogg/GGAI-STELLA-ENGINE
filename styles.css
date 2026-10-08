@@ -4666,6 +4666,14 @@ body.is-mobile.ggai-stella-panel-active .ggai-session-body-wrap {
 .ggai-para-indent {
   padding-left: var(--ggai-view-indent, 0em);
 }
+.ggai-session-body .cm-content {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ggai-session-body .ggai-novel-removal {
+  background: rgba(220, 80, 80, 0.18);
+  text-decoration: line-through;
+}
 .ggai-session-toolbar {
   min-height: 58px;
   gap: 12px;

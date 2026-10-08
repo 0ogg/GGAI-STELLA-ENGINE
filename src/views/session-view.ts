@@ -1,4 +1,5 @@
 import { isSessionGenerating } from "./session-host";
+import { NovelEditor, type NovelMark, type NovelWidget } from "./novel-editor";
 import { nodeImageAttachments } from "../session/media-contributions";
 import { buildChatMessages } from "../util/chat-messages";
 import { inlineAnchorOffset } from "../util/illustration-anchors";
@@ -24,9 +25,11 @@ import type {
 import { paramsToOverride as buildParamsOverride } from "../util/generation-params";
 import {
   applyMacros,
-  renderMacrosWithMap,
+  renderMacrosCompact,
+  compactDisplayToRaw,
+  compactRawToDisplay,
   type MacroContext,
-  type MacroRender,
+  type CompactMacroRender,
 } from "../util/macros";
 import { planSessionRequest } from "../util/build-session-context";
 import { cardDepthPromptText } from "../util/context-builder";
@@ -63,16 +66,7 @@ import { createSpeakerLabelEl } from "./speaker-label-widget";
 import type { SessionNodeMetaMap } from "../types/node-meta";
 import { hiddenNodeIds } from "../types/node-meta";
 import { generatorSpanRanges, nodeSpanRanges } from "../util/node-segments";
-import {
-  buildBodyRuns,
-  commonRunPrefix,
-  commonRunSuffix,
-  runStartOffsets,
-  runsTailTextLength,
-  runsTextLength,
-  sameRun,
-  type BodyRun,
-} from "../util/body-runs";
+import { buildBodyRuns } from "../util/body-runs";
 import {
   computeSpeakerLabelAnchors,
   type SpeakerLabelAnchor,
@@ -136,14 +130,14 @@ import type {
 import { ChoiceModal, ConfirmModal } from "./modals";
 import { buildSessionMenu, sessionListItemOf } from "./session-menu";
 import type { ScenarioListItem } from "../util/scan-scenarios";
-import { diffText, TextDiff } from "../util/session-diff";
+import type { TextDiff } from "../util/session-diff";
 import {
   applyPatch,
   pathToLeaf,
   spansLength,
   spansToText,
 } from "../util/session-text";
-import { planStreamTail } from "../util/stream-tail";
+
 import {
   getChildren,
   getDeepestLatestDescendant,
@@ -242,9 +236,9 @@ export class SessionView extends ItemView {
   private baselineText = "";
   private displaySpans: Span[] = [];
   private displayText = "";
-  private displayRender: MacroRender = {
+  private displayRender: CompactMacroRender = {
     text: "",
-    displayToRaw: [0],
+    runs: [],
     macroRanges: [],
   };
   private displayMacroCtx: MacroContext = { user: "User" };
@@ -270,6 +264,7 @@ export class SessionView extends ItemView {
 
   private bodyWrapEl: HTMLElement | null = null;
   private bodyEl: HTMLElement | null = null;
+  private novelEditor: NovelEditor | null = null;
   private toolbarEl: HTMLElement | null = null;
   /** 빠른 답장(QR) 바 — 하단 툴바 바로 위. */
   private qrBar: SessionQuickReplyBar | null = null;
@@ -491,31 +486,10 @@ export class SessionView extends ItemView {
    * 시점부터 이 플래그로 잠근다.
    */
   private preparing = false;
-  /**
-   * 생성(스트리밍) 중 새로 도착한 생성 텍스트만 담는 전용 컨테이너.
-   * 고정된 앞부분은 그대로 두고 이 컨테이너에만 **덧붙여**, 세션이 길어도 매 delta 마다
-   * 전체 문서를 재구성/재도색하지 않는다. 전체 렌더(renderBodySpans) 시 함께 지워지므로
-   * 그 시점에 null 로 되돌린다. */
-  private streamTailEl: HTMLElement | null = null;
-  /** 다음에 그릴 조각이 줄 첫머리인지(=첫 줄 들여쓰기 여부). 줄을 굳힐 때마다 갱신. */
-  private streamTailIndentNext = true;
-  /** 직전 호출에서 그린 tail 전문 — 이번 텍스트가 이것의 뒤에 붙기만 했는지 판정한다. */
-  private streamTailText = "";
-  /** 이미 굳혀 그린(다시 안 건드리는) tail 앞부분 길이. 항상 "
-" 직후 경계다. */
-  private streamTailCommitted = 0;
-  /** 아직 줄바꿈이 안 온 마지막 한 줄 — 이 줄만 매 delta 다시 그린다. */
-  private streamTailOpenEl: HTMLElement | null = null;
   /** 한 프레임에 한 번만 그리기 위한 예약 핸들 (토큰마다 그리지 않는다). */
   private streamPaintRaf: number | null = null;
   /** 예약된 프레임에서 그릴 최신 tail 텍스트 (중간 값들은 건너뛴다). */
   private streamPaintText: string | null = null;
-  /**
-   * 지금 본문 DOM 에 실제로 그려져 있는 렌더 계획. 다음 렌더 때 새 계획과 앞에서부터
-   * 비교해 **바뀐 지점부터 끝까지만** 다시 만든다(전체 재렌더 금지 — renderBodySpans).
-   * 본문 DOM 을 새로 만들거나 세션을 갈아탈 때는 반드시 비운다.
-   */
-  private renderedRuns: BodyRun[] = [];
   private readonly selectionChangeHandler = () => this.onSelectionChange();
   private readonly visibilityHandler = () => {
     if (document.visibilityState === "visible") void this.handleExternalChange();
@@ -933,13 +907,15 @@ export class SessionView extends ItemView {
     this.flushScrollSave();
     this.generation?.abort.abort();
     await this.flushPendingEdits({ convert: false });
+    this.novelEditor?.destroy();
+    this.novelEditor = null;
   }
 
   // --- load / render ---
 
   private async loadSession(): Promise<void> {
     this.pendingDiff = null;
-    this.renderedRuns = [];
+
     this.clearIdleTimer();
     this.pendingAnchorRestore = null;
     this.restoreTarget = null;
@@ -1063,7 +1039,7 @@ export class SessionView extends ItemView {
   }
 
   private refreshDisplayBaseline(): void {
-    this.displayRender = renderMacrosWithMap(
+    this.displayRender = renderMacrosCompact(
       this.baselineText,
       this.displayMacroCtx
     );
@@ -1151,7 +1127,7 @@ export class SessionView extends ItemView {
       new Notice("새로 저장된 내용을 반영하며 진행 중이던 편집은 취소되었습니다.");
       // 버려지는 편집이 DOM 에 남아 있다 = 화면이 렌더 계획과 다르다. 증분 렌더가
       // 그 편집을 살려 두지 않도록 이번만 전체 렌더로 되돌린다.
-      this.renderedRuns = [];
+
     }
     this.pendingDiff = null;
     this.clearIdleTimer();
@@ -1171,7 +1147,7 @@ export class SessionView extends ItemView {
       // renderBodySpans 의 body.empty() 로 contenteditable DOM 포커스가 풀린다 —
       // caret(Selection) 만 복원하면 다음 입력이 씹히므로 포커스도 되돌린다
       // (redrawBodyPreservingCaret 과 동일).
-      if (this.bodyEl) beginEdit(this.bodyEl);
+      if (this.novelEditor) beginEdit(this.novelEditor.content);
     }
     this.suppressEvents = false;
     this.updateToolbar();
@@ -1301,7 +1277,7 @@ export class SessionView extends ItemView {
     this.baselineText = "";
     this.displaySpans = [];
     this.displayText = "";
-    this.displayRender = { text: "", displayToRaw: [0], macroRanges: [] };
+    this.displayRender = { text: "", runs: [], macroRanges: [] };
     this.generation?.abort.abort();
     this.generation = null;
     // 세션(또는 시나리오)이 삭제되면 빈 안내 대신 대시보드로 전환한다.
@@ -1346,6 +1322,8 @@ export class SessionView extends ItemView {
    *   [toolbar]  좌측(undo/redo/end) / 가운데(이어쓰기 CTA) / 우측(regen/형제이동/즐겨찾기/사이드패널).
    */
   private render(): void {
+    this.novelEditor?.destroy();
+    this.novelEditor = null;
     const root = this.contentEl;
     root.empty();
     root.addClass("ggai-stella-session");
@@ -1410,17 +1388,15 @@ export class SessionView extends ItemView {
       { capture: true }
     );
     const body = this.bodyWrapEl.createEl("div", { cls: "ggai-session-body" });
-    body.setAttr("contenteditable", "plaintext-only");
-    body.setAttr("spellcheck", "false");
     this.bodyEl = body;
+    this.novelEditor = new NovelEditor(body, this.displayText, () => this.onBodyInput());
     // 새 본문 DOM = 그려진 계획 없음(증분 렌더가 옛 계획을 믿지 않게 비운다).
-    this.renderedRuns = [];
+
     // scroll-owner: render() 끝의 restoreTarget/attemptRestore (최초 그리기)
     this.renderBodySpans();
     // 모바일 — 스크롤 끝에서 편집이 열리지 않도록 제자리 탭에만 반응하게 잠근다.
-    attachTapToEdit(body);
-    body.addEventListener("input", () => this.onBodyInput());
-    body.addEventListener("blur", () => void this.commitPending());
+    attachTapToEdit(this.novelEditor.content);
+    this.novelEditor.content.addEventListener("blur", () => void this.commitPending());
     body.addEventListener("keydown", (e) => this.onKeydown(e));
     // IME(한글) 조합 중에는 커밋/재구성을 미룬다 — 조합 끝나면 밀린 편집을 반영.
     body.addEventListener("compositionstart", () => {
@@ -1724,207 +1700,34 @@ export class SessionView extends ItemView {
     });
   }
 
-  /**
-   * 본문 렌더 — **바뀐 지점부터 끝까지만** 다시 만든다.
-   *
-   * 렌더 계획(`buildBodyRuns`)을 들고 있다가 새 계획과 앞에서부터 비교해, 같은
-   * 부분의 DOM 은 손도 대지 않는다. 이어쓰기/재생성은 끝만 바뀌므로 화면에 보이는
-   * 앞부분이 그대로 살아 있어 스크롤·선택·이미지 높이가 흔들리지 않는다. 매번
-   * `body.empty()` 로 전부 다시 만들던 방식은 긴 세션에서 (1) 그리는 동안 높이가
-   * 무너져 스크롤이 맨 위로 튀고 (2) 생성이 끝날 때마다 화면이 멎었다.
-   *
-   * 계획 = displaySpans + 숨김 구간의 순수 함수라, 계획이 같으면 DOM 도 같다.
-   * 마크다운 토큰화/들여쓰기 규칙은 `appendMarkdownRun` 이 그대로 담당한다:
-   *  - "\n" 문자는 ggai-para-gap span 으로 감싸 그 줄의 line-height 만 키운다 → 문단 사이 간격.
-   *  - 줄 시작 첫 텍스트 span 에 ggai-para-indent → 첫 줄 들여쓰기.
-   *  - "AI 에게 숨김" 구간은 글자를 두고 클래스만 얹는다.
-   * 어느 것도 textContent 를 바꾸지 않아 offset 매핑은 그대로 유지된다.
-   */
+  /** Synchronize the presentation model and decorations; CodeMirror owns viewport DOM. */
   private renderBodySpans(): void {
-    const body = this.bodyEl;
-    if (!body) return;
-
-    // 스트리밍 tail 은 계획에 없는 임시 DOM — 계획을 적용하기 전에 걷어낸다.
-    // 예약된 갱신도 함께 취소한다(이 렌더가 이미 최신을 그렸으므로 낡은 값이다).
+    if (!this.novelEditor) return;
     this.cancelStreamPaint();
-    this.streamTailEl?.remove();
-    this.streamTailEl = null;
-    // 재렌더로 옛 텍스트 노드가 사라졌으니 hover 강조 Range 도 무효 — 정리한다.
     this.clearBodyHighlight();
-
+    this.novelEditor.setDocument(this.displayText);
     const runs = buildBodyRuns(this.displaySpans, this.hiddenDisplayRanges());
-    // 계획대로 못 고치면(외부 요인으로 DOM 이 계획과 어긋남) 통째로 다시 그린다 —
-    // 화면이 틀리는 것보다 한 번 깜빡이는 편이 낫다.
-    if (!this.patchBodyRuns(this.renderedRuns, runs)) {
-      body.empty();
-      this.appendBodyRuns(body, runs);
+    const marks: NovelMark[] = [];
+    let at = 0;
+    for (const run of runs) {
+      if (run.kind === "text") {
+        for (const token of this.tokenizeMarkdownRun(run.text, run.cls)) {
+          if (token.text.length) marks.push({ from: at, to: at + token.text.length, cls: token.cls });
+          at += token.text.length;
+        }
+      } else at += run.text.length;
     }
-    this.renderedRuns = runs;
-    // 본문이 바뀌었으니 인라인 위젯(삽화·노트·이름표)도 다시 배치한다.
+    this.novelEditor.setMarks(marks);
     this.renderInlineWidgets();
     this.renderAiStartMarker();
   }
 
-  private appendBodyRuns(container: HTMLElement, runs: BodyRun[]): void {
-    for (const run of runs) {
-      if (run.kind === "gap") {
-        container.createEl("span", { cls: run.cls, text: run.text });
-      } else {
-        this.appendMarkdownRun(container, run.text, run.cls, run.indent);
-      }
-    }
-  }
 
-  /**
-   * 그려진 계획(prev)을 새 계획(next)으로 고친다 — 실제로 달라진 부분만 손댄다.
-   * 처리했으면 true, 계획과 DOM 이 어긋나 못 고치면 false(호출부가 전체 렌더).
-   *
-   *  - **구조가 같으면**(런 개수 동일: 페르소나 이름 등 매크로 표시값 변경, 숨김
-   *    토글) 달라진 런만 하나씩 갈아 끼운다. `{{user}}` 가 본문 곳곳에 흩어져 있어도
-   *    그 자리들만 바뀌고 나머지 DOM 은 그대로다. **뒤에서 앞으로** 고쳐 앞쪽 offset 이
-   *    밀리지 않게 한다(이름 길이가 달라지면 뒤 offset 이 전부 바뀐다).
-   *  - **구조가 바뀌면**(이어쓰기/재생성/문단 재생성) 앞뒤 공통 부분을 뺀 **가운데
-   *    한 구간만** 교체한다.
-   */
-  private patchBodyRuns(prev: BodyRun[], next: BodyRun[]): boolean {
-    if (prev.length === 0) return false;
 
-    if (prev.length === next.length) {
-      const diffs: number[] = [];
-      for (let i = 0; i < prev.length; i++) {
-        if (!sameRun(prev[i], next[i])) diffs.push(i);
-      }
-      if (diffs.length === 0) return true; // 바뀐 게 없다 — DOM 그대로 둔다.
-      // 흩어진 변경이 너무 많으면 구간 교체가 싸다(자잘한 splice 반복 방지).
-      if (diffs.length <= 64) {
-        const starts = runStartOffsets(prev);
-        for (let k = diffs.length - 1; k >= 0; k--) {
-          const i = diffs[k];
-          const ok = this.spliceBody(
-            starts[i],
-            starts[i] + prev[i].text.length,
-            [next[i]]
-          );
-          if (!ok) return false;
-        }
-        return true;
-      }
-    }
-
-    const head = commonRunPrefix(prev, next);
-    const tail = commonRunSuffix(prev, next, head);
-    if (head === 0 && tail === 0) return false; // 공통 부분 없음 = 전체 렌더와 같다.
-    const from = runsTextLength(next, head);
-    const to =
-      runsTextLength(prev, prev.length) - runsTailTextLength(prev, tail);
-    return this.spliceBody(from, to, next.slice(head, next.length - tail));
-  }
-
-  /**
-   * 표시 offset [from, to) 의 DOM 자식을 새 런들로 갈아 끼운다. 런 경계는 항상 DOM
-   * 자식 경계와 일치해야 하므로, 딱 맞아떨어지지 않으면 false (계획과 DOM 이 어긋난
-   * 상태 = 전체 렌더로 물러설 신호). 글자 0개 위젯이 구간에 걸리면 함께 지워지고
-   * 뒤이은 `renderInlineWidgets` 가 다시 꽂는다.
-   */
-  private spliceBody(from: number, to: number, runs: BodyRun[]): boolean {
-    const body = this.bodyEl;
-    if (!body || from > to) return false;
-    const children = Array.from(body.childNodes);
-    const starts: number[] = [];
-    let acc = 0;
-    for (const child of children) {
-      starts.push(acc);
-      acc += child.textContent?.length ?? 0;
-    }
-    if (to > acc) return false;
-
-    let start = starts.findIndex((s) => s === from);
-    if (start < 0) {
-      if (from !== acc) return false; // 자식 한가운데가 경계 — 어긋났다.
-      start = children.length; // 문서 끝에 붙이기.
-    }
-    let end = start;
-    let covered = 0;
-    while (covered < to - from && end < children.length) {
-      covered += children[end].textContent?.length ?? 0;
-      end++;
-    }
-    if (covered !== to - from) return false;
-
-    const ref = children[end] ?? null;
-    for (let i = end - 1; i >= start; i--) children[i].remove();
-    if (runs.length > 0) {
-      // 가운데 삽입이라 임시 컨테이너에 그린 뒤 통째로 옮긴다.
-      const buf = createDiv();
-      this.appendBodyRuns(buf, runs);
-      while (buf.firstChild) body.insertBefore(buf.firstChild, ref);
-    }
-    return true;
-  }
-
-  /**
-   * 생성(스트리밍) 전용 경량 렌더. 고정된 앞부분(renderBodySpans 로 이미 그려짐)은
-   * 건드리지 않고, 본문 끝에 append 되는 생성 텍스트만 전용 컨테이너에 그린다.
-   *
-   * **매 delta 마다 하는 일이 "지금 쓰고 있는 한 줄"로 고정된다.** 줄바꿈이 지나간
-   * 줄은 굳혀서 다시 건드리지 않고, 새 글자는 뒤에 덧붙이기만 한다. 옛 방식은 매
-   * delta 마다 tail 전체를 지웠다 다시 만들어 (1) 비용이 생성 길이의 제곱으로 늘고
-   * (2) 지운 순간 tail 높이가 0으로 무너져 브라우저가 스크롤 위치를 강제로 끌어올렸다
-   * (생성 중 화면이 위로 딸려 올라가던 원인). 덧붙이기만 하면 둘 다 사라진다.
-   *
-   * 되받아쓰기 앵커 판정이 표시량을 되돌리는 경우(생성 초반 몇십 자)만 예외로 통째로
-   * 다시 그린다 — 그 구간은 글이 짧아 비용이 없다.
-   *
-   * baselineText/offset 매핑 등 전체 상태는 생성 종료 시 rebuildBaselineAndRender 가 한 번 맞춘다.
-   */
+  /** Append streamed model changes; the viewport engine retains the rest of the document. */
   private renderStreamingTail(tailText: string): void {
-    const body = this.bodyEl;
-    if (!body) return;
-    if (!this.streamTailEl || this.streamTailEl.parentElement !== body) {
-      this.streamTailEl = body.createEl("span", { cls: "ggai-stream-tail" });
-      this.resetStreamTail();
-    }
-    const container = this.streamTailEl;
-    const plan = planStreamTail(
-      this.streamTailText,
-      this.streamTailCommitted,
-      tailText
-    );
-    // 앵커 판정으로 표시량이 줄거나 앞이 달라졌을 때만 처음부터 다시 그린다.
-    if (plan.reset) {
-      container.empty();
-      this.resetStreamTail();
-    }
-    this.streamTailText = tailText;
+    this.novelEditor?.setTail(this.displayText.length, tailText);
 
-    const cls = "ggai-span-ai";
-    // 완성된 줄(마지막 "\n" 까지)은 굳힌다. 그 뒤 남은 한 줄만 매번 다시 그린다
-    // (`**굵게**` 처럼 닫는 표시가 와야 모양이 정해지는 것이 이 줄 안에서 해결된다).
-    if (plan.commitTo > plan.commitFrom) {
-      // 열려 있던 줄의 내용이 이번에 굳는 구간에 포함된다 — 중복되지 않게 걷어낸다.
-      this.streamTailOpenEl?.remove();
-      this.streamTailOpenEl = null;
-      this.commitStreamTailLines(
-        container,
-        tailText.slice(plan.commitFrom, plan.commitTo),
-        cls
-      );
-      this.streamTailCommitted = plan.commitTo;
-    }
-
-    const openText = tailText.slice(plan.openFrom);
-    if (!this.streamTailOpenEl) {
-      this.streamTailOpenEl = container.createEl("span");
-    }
-    this.streamTailOpenEl.empty();
-    if (openText.length > 0) {
-      this.appendMarkdownRun(
-        this.streamTailOpenEl,
-        openText,
-        cls,
-        this.streamTailIndentNext
-      );
-    }
   }
 
   /**
@@ -1954,44 +1757,6 @@ export class SessionView extends ItemView {
     }
     this.streamPaintRaf = null;
     this.streamPaintText = null;
-  }
-
-  /** 스트리밍 tail 진행 상태 초기화 (컨테이너를 새로 만들거나 비운 직후). */
-  private resetStreamTail(): void {
-    this.streamTailText = "";
-    this.streamTailCommitted = 0;
-    this.streamTailOpenEl = null;
-    // 경계 들여쓰기 상태 = 고정 앞부분이 문단을 끝냈는지(빈 본문/줄바꿈 끝이면 들여쓰기).
-    this.streamTailIndentNext =
-      this.displayText.length === 0 || this.displayText.endsWith("\n");
-  }
-
-  /**
-   * 완성된 줄들을 tail 끝에 굳혀 붙인다 (`text` 는 항상 "\n" 으로 끝난다).
-   * 줄바꿈 gap span·들여쓰기 규칙은 renderBodySpans(appendBodyRuns) 와 동일하다.
-   */
-  private commitStreamTailLines(
-    container: HTMLElement,
-    text: string,
-    cls: string
-  ): void {
-    let buf = "";
-    const flush = () => {
-      if (buf.length === 0) return;
-      this.appendMarkdownRun(container, buf, cls, this.streamTailIndentNext);
-      this.streamTailIndentNext = false;
-      buf = "";
-    };
-    for (const ch of text) {
-      if (ch === "\n") {
-        flush();
-        container.createEl("span", { cls: `ggai-para-gap ${cls}`, text: "\n" });
-        this.streamTailIndentNext = true;
-      } else {
-        buf += ch;
-      }
-    }
-    flush();
   }
 
   private scrollBodyToEnd(): void {
@@ -2059,8 +1824,12 @@ export class SessionView extends ItemView {
     };
 
     const findWidget = (): HTMLElement | undefined =>
-      this.inlineIllusEls.find((el) => el.dataset.illustNode === nodeId);
+      this.inlineIllusEls.find((el) => el.isConnected && el.dataset.illustNode === nodeId);
 
+    const sourceAnchor = this.inlineAnchorsForDisplay().find(anchor => anchor.nodeId === nodeId);
+    if (sourceAnchor && this.novelEditor && !(this.translationViewActive && this.outputMode !== "split-h")) {
+      this.novelEditor.scroll(this.rawOffsetToDisplayOffset(sourceAnchor.offset));
+    }
     const immediate = findWidget();
     if (immediate) {
       centerWidget(immediate);
@@ -2152,7 +1921,7 @@ export class SessionView extends ItemView {
   private isEditingFocused(): boolean {
     const active = document.activeElement;
     if (!active) return false;
-    return active === this.bodyEl || active === this.translationEditEl;
+    return !!this.novelEditor?.view.hasFocus || active === this.translationEditEl;
   }
 
   private scheduleKeepCaretVisible(): void {
@@ -2257,6 +2026,10 @@ export class SessionView extends ItemView {
     const body = this.bodyEl;
     if (!body) return null;
     const sRect = scroller.getBoundingClientRect();
+    if (this.novelEditor) {
+      const at = this.novelEditor.point(sRect.left + sRect.width / 2, sRect.top + sRect.height / 2);
+      return at == null ? null : this.displayToRawOffset(at);
+    }
     // 본문은 가운데 정렬(max-width)이라 좌측은 빈 여백 → 가운데 x 로 찍는다.
     // 시선이 머무는 세로 중앙 기준. 줄 여백에 걸릴 수 있으니 위아래로 흔들며 찾는다.
     const cx = sRect.left + sRect.width / 2;
@@ -2293,6 +2066,10 @@ export class SessionView extends ItemView {
     const showingTranslation =
       scroller === this.translationEl ||
       (scroller === this.bodyWrapEl && this.translationViewActive);
+    if (!showingTranslation && this.novelEditor) {
+      this.novelEditor.scroll(this.rawOffsetToDisplayOffset(raw));
+      return;
+    }
     const rect = showingTranslation
       ? this.translationRectForRawOffset(raw)
       : this.bodyRectForRawOffset(raw);
@@ -2427,26 +2204,7 @@ export class SessionView extends ItemView {
 
   /** bodyEl 안에서 (node, offset) 까지의 누적 텍스트 길이 = display offset. */
   private displayOffsetOf(node: Node, offset: number): number {
-    const body = this.bodyEl;
-    if (!body) return 0;
-    if (node.nodeType === Node.ELEMENT_NODE) {
-      let acc = 0;
-      const kids = Array.from(node.childNodes).slice(0, offset);
-      for (const c of kids) acc += (c.textContent ?? "").length;
-      return this.textBefore(body, node) + acc;
-    }
-    return this.textBefore(body, node) + offset;
-  }
-
-  private textBefore(root: HTMLElement, target: Node): number {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let acc = 0;
-    let n: Node | null;
-    while ((n = walker.nextNode())) {
-      if (n === target) return acc;
-      acc += (n.textContent ?? "").length;
-    }
-    return acc;
+    return this.novelEditor?.offset(node, offset) ?? 0;
   }
 
   /**
@@ -2454,59 +2212,16 @@ export class SessionView extends ItemView {
    * 돌려줘 스크롤이 맨 위로 떨어지므로, 1글자 범위(getClientRects)로 실제 위치를 잰다.
    */
   private charRectAtDisplayOffset(display: number): DOMRect | null {
-    const body = this.bodyEl;
-    if (!body) return null;
-    // 분기 이동으로 본문이 짧아지면 보던 지점이 새 본문 끝을 넘어선다 — 끝으로 당긴다.
-    const start = Math.max(0, Math.min(display, this.displayText.length));
-    // 줄바꿈/빈 글자에 걸리면 rect 가 비므로 뒤로 몇 글자 스캔, 그래도 없으면 앞으로.
-    for (let d = start; d <= start + 6; d++) {
-      const rect = this.charRectAt(d);
-      if (rect) return rect;
-    }
-    for (let d = start - 1; d >= Math.max(0, start - 6); d--) {
-      const rect = this.charRectAt(d);
-      if (rect) return rect;
-    }
-    // 못 찾음 — 본문 전체 rect 를 돌려주면 맨 위로 오판하므로 null (호출부가 끝으로 폴백).
-    return null;
+    return this.novelEditor?.rect(display) ?? null;
   }
 
-  /** display offset 한 글자의 rect (글자가 없거나 rect 가 비면 null). */
-  private charRectAt(display: number): DOMRect | null {
-    const found = this.textNodeAtDisplayOffset(display);
-    if (!found) return null;
-    const { node, local } = found;
-    if (local >= node.length) return null;
-    const r = document.createRange();
-    r.setStart(node, local);
-    r.setEnd(node, local + 1);
-    const rects = r.getClientRects();
-    return rects.length > 0 && rects[0].height > 0 ? (rects[0] as DOMRect) : null;
-  }
-
-  private textNodeAtDisplayOffset(
-    display: number
-  ): { node: Text; local: number } | null {
-    const body = this.bodyEl;
-    if (!body) return null;
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-    let acc = 0;
-    let last: Text | null = null;
-    let n: Node | null;
-    while ((n = walker.nextNode())) {
-      const t = n as Text;
-      last = t;
-      if (acc + t.length > display) return { node: t, local: display - acc };
-      acc += t.length;
-    }
-    return last ? { node: last, local: last.length } : null;
+  private textNodeAtDisplayOffset(display: number): { node: Text; local: number } | null {
+    const found = this.novelEditor?.dom(display);
+    return found?.node.nodeType === Node.TEXT_NODE ? { node: found.node as Text, local: found.offset } : null;
   }
 
   private displayToRawOffset(display: number): number {
-    const map = this.displayRender.displayToRaw;
-    if (display <= 0) return 0;
-    if (display >= map.length) return this.baselineText.length;
-    return map[display] ?? this.baselineText.length;
+    return compactDisplayToRaw(this.displayRender, display);
   }
 
   /**
@@ -2554,6 +2269,7 @@ export class SessionView extends ItemView {
       this.anchorCaptureRaf = null;
       const anchor = this.currentAnchor();
       if (anchor) this.lastAnchor = anchor;
+      if (this.paraSelectMode) this.renderRewindBars(true);
     });
   }
 
@@ -2679,11 +2395,11 @@ export class SessionView extends ItemView {
     }
   }
 
-  /** DOM 의 현재 textContent 를 baseline 과 diff 해 pendingDiff 를 갱신한다. */
+  /** Accumulated editor transactions describe the changed range; DOM is never the source. */
   private syncPendingDiff(): void {
     const body = this.bodyEl;
     if (!body) return;
-    this.pendingDiff = diffText(this.displayText, body.textContent ?? "");
+    this.pendingDiff = this.novelEditor?.pending() ?? null;
     // 현재 DOM 상태를 pendingDiff 에 반영했으니 dirty 를 내린다.
     this.bodyDirty = false;
   }
@@ -2762,26 +2478,11 @@ export class SessionView extends ItemView {
   }
 
   private displayOffsetToRawOffset(offset: number): number {
-    const map = this.displayRender.displayToRaw;
-    const i = Math.max(0, Math.min(offset, map.length - 1));
-    return map[i] ?? this.baselineText.length;
+    return compactDisplayToRaw(this.displayRender, offset);
   }
 
   private rawOffsetToDisplayOffset(offset: number): number {
-    if (offset <= 0) return 0;
-    if (offset >= this.baselineText.length) return this.displayText.length;
-    const map = this.displayRender.displayToRaw;
-    // map[i] = 표시 offset i 의 raw offset (단조 비감소). map[i] >= offset 인 최소 i 를
-    // 이진 탐색 — 선형 스캔이면 refreshDisplayBaseline 이 스팬마다 본문 전체를 훑어
-    // 긴 세션에서 커밋/재구성이 느려진다.
-    let lo = 0;
-    let hi = map.length; // 구간 [lo, hi)
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if ((map[mid] ?? 0) >= offset) hi = mid;
-      else lo = mid + 1;
-    }
-    return lo < map.length ? lo : this.displayText.length;
+    return compactRawToDisplay(this.displayRender, offset);
   }
 
   private async commitPending(opts?: { force?: boolean }): Promise<void> {
@@ -2821,6 +2522,7 @@ export class SessionView extends ItemView {
       throw new Error(`Session edit rejected: ${result.reason}`);
     }
     this.pendingDiff = null;
+    this.novelEditor?.accept();
     const node = result.node;
 
     // 사용자가 새로 쓴 텍스트를 모아 둔다 — 확장 훅(폰 키워드/방송 감지)은
@@ -2842,9 +2544,11 @@ export class SessionView extends ItemView {
     this.baselineSpans = applyPatch(this.baselineSpans, patch);
     this.baselineText = spansToText(this.baselineSpans);
 
+    // Establish the next input baseline before awaiting disk IO.
+    this.refreshDisplayBaseline();
     await this.persistSession("본문 편집 저장 실패");
 
-    this.redrawBodyPreservingCaret();
+    if (!this.novelEditor?.dirty) this.redrawBodyPreservingCaret();
     this.updateToolbar();
   }
 
@@ -3028,28 +2732,12 @@ export class SessionView extends ItemView {
    * hover 마다 본문을 재구성하지 않고 스크롤에도 개입하지 않는다. 미지원 환경
    * (구형 웹뷰)에서는 조용히 생략한다(강조만 안 보일 뿐 기능은 정상).
    */
-  private applyBodyHighlight(
-    ranges: Array<{ from: number; to: number }>
-  ): void {
-    const body = this.bodyEl;
-    const HighlightCtor = (window as any).Highlight;
-    const registry = (CSS as any)?.highlights;
-    if (!body || !HighlightCtor || !registry) return;
-    const hl = new HighlightCtor();
-    for (const r of ranges) {
-      if (r.to <= r.from) continue;
-      const start = this.textNodeAtDisplayOffset(r.from);
-      const end = this.textNodeAtDisplayOffset(r.to);
-      if (!start || !end) continue;
-      const range = document.createRange();
-      range.setStart(start.node, Math.min(start.local, start.node.length));
-      range.setEnd(end.node, Math.min(end.local, end.node.length));
-      hl.add(range);
-    }
-    registry.set(SessionView.UNDO_HIGHLIGHT, hl);
+  private applyBodyHighlight(ranges: Array<{ from: number; to: number }>): void {
+    this.novelEditor?.highlight(ranges);
   }
 
   private clearBodyHighlight(): void {
+    this.novelEditor?.highlight([]);
     const registry = (CSS as any)?.highlights;
     registry?.delete?.(SessionView.UNDO_HIGHLIGHT);
   }
@@ -3437,7 +3125,8 @@ export class SessionView extends ItemView {
     if (!this.bodyEl) return;
     // 모바일 탭 게이트가 contenteditable 을 소유하므로 직접 setAttr 하지 않는다 —
     // "허용"은 곧 열림이 아니라 탭을 기다리는 상태다.
-    setEditAllowed(this.bodyEl, editable);
+    this.novelEditor?.setEditable(editable);
+    if (this.novelEditor) setEditAllowed(this.novelEditor.content, editable);
   }
 
   /** 최신 지점으로 이동 — activeLeaf 를 이 분기의 가장 최근 leaf 로 옮긴다. */
@@ -5251,6 +4940,10 @@ export class SessionView extends ItemView {
    * 선택이 없거나 본문/번역 밖이면 null.
    */
   private getSelectionRawRange(): { from: number; to: number } | null {
+    if (this.novelEditor?.view.hasFocus) {
+      const { from, to } = this.novelEditor.selection;
+      return to > from ? { from: this.displayToRawOffset(from), to: this.displayToRawOffset(to) } : null;
+    }
     const sel = document.getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
     const range = sel.getRangeAt(0);
@@ -5275,9 +4968,9 @@ export class SessionView extends ItemView {
     const pre = range.cloneRange();
     pre.selectNodeContents(body);
     pre.setEnd(range.startContainer, range.startOffset);
-    const displayStart = pre.toString().length;
+    const displayStart = this.displayOffsetOf(range.startContainer, range.startOffset);
     const from = this.displayToRawOffset(displayStart);
-    const to = this.displayToRawOffset(displayStart + range.toString().length);
+    const to = this.displayToRawOffset(this.displayOffsetOf(range.endContainer, range.endOffset));
     return to > from ? { from, to } : null;
   }
 
@@ -5632,6 +5325,7 @@ export class SessionView extends ItemView {
       }
     }
     const used = new Set<string>();
+    const bodyWidgets: NovelWidget[] = [];
     for (const plan of plans) for (const [prefix, host] of [["b", this.bodyEl], ["t", this.translationEditEl]] as const) {
       if (!host) continue;
       const key = prefix + plan.key, sig = JSON.stringify(plan.items);
@@ -5641,19 +5335,14 @@ export class SessionView extends ItemView {
         entry = { el: createSessionImageWidget(plan.items), sig };
         this.sessionImagePool.set(key, entry);
       }
-      let ref: Node | null = null;
-      if (prefix === "t") ref = this.translationInsertRef(this.translationBlocks.find(b => b.offset >= plan.offset));
+      if (prefix === "b") bodyWidgets.push({ at: this.rawOffsetToDisplayOffset(plan.offset), el: entry.el });
       else {
-        const target = this.rawOffsetToDisplayOffset(plan.offset);
-        let at = 0;
-        for (const child of Array.from(host.childNodes)) {
-          if (at >= target && !isInlineWidgetNode(child)) { ref = child; break; }
-          at += child.textContent?.length ?? 0;
-        }
+        const ref = this.translationInsertRef(this.translationBlocks.find(b => b.offset >= plan.offset));
+        placeSessionImageWidget(host, entry.el, ref, isInlineWidgetNode);
       }
-      placeSessionImageWidget(host, entry.el, ref, isInlineWidgetNode);
       used.add(key);
     }
+    this.novelEditor?.setWidgets("images", bodyWidgets);
     for (const [key, entry] of this.sessionImagePool) if (!used.has(key)) {
       entry.el.remove(); this.sessionImagePool.delete(key);
     }
@@ -5690,6 +5379,7 @@ export class SessionView extends ItemView {
       return;
     }
     for (const el of this.speakerLabelEls) el.remove();
+    this.novelEditor?.setWidgets("speakers", []);
     this.speakerLabelEls = [];
     if (!this.session) return;
     const anchors = computeSpeakerLabelAnchors(this.session, this.nodeMeta);
@@ -5700,26 +5390,10 @@ export class SessionView extends ItemView {
     }
   }
 
-  private placeSpeakerLabels(
-    anchors: SpeakerLabelAnchor[],
-    host: HTMLElement | null
-  ): void {
-    if (!host) return;
-    for (const anchor of anchors) {
-      const el = createSpeakerLabelEl(anchor.name);
-      const target = this.rawOffsetToDisplayOffset(anchor.offset);
-      let ref: Node | null = null;
-      let acc = 0;
-      for (const child of Array.from(host.childNodes)) {
-        if (acc >= target && !isInlineWidgetNode(child)) {
-          ref = child;
-          break;
-        }
-        acc += child.textContent?.length ?? 0;
-      }
-      host.insertBefore(el, ref);
-      this.speakerLabelEls.push(el);
-    }
+  private placeSpeakerLabels(anchors: SpeakerLabelAnchor[], host: HTMLElement | null): void {
+    this.novelEditor?.setWidgets("speakers", anchors.map(anchor => ({
+      at: this.rawOffsetToDisplayOffset(anchor.offset), el: createSpeakerLabelEl(anchor.name),
+    })));
   }
 
   private placeSpeakerLabelsInTranslation(anchors: SpeakerLabelAnchor[]): void {
@@ -5772,8 +5446,8 @@ export class SessionView extends ItemView {
       this.session && this.notes
         ? computeNoteAnchors(this.session, this.notes)
         : [];
+    this.placeNotesInBody(anchors, used);
     if (anchors.length > 0) {
-      this.placeNotesInBody(anchors, used);
       if (this.translationEditEl) this.placeNotesInTranslation(anchors, used);
     }
     for (const [key, el] of this.inlineNotePool) {
@@ -5802,25 +5476,11 @@ export class SessionView extends ItemView {
 
   /** 원문 본문에 노트 위젯 삽입 — raw 앵커를 표시 offset 으로 바꿔 문단 경계에. */
   private placeNotesInBody(anchors: NoteAnchor[], used: Set<string>): void {
-    const body = this.bodyEl;
-    if (!body) return;
-    for (const anchor of anchors) {
-      const key = "b\n" + anchor.note.id;
-      const el = this.acquireNoteWidget(key, anchor.note);
-      used.add(key);
-      const target = this.rawOffsetToDisplayOffset(anchor.offset);
-      let ref: Node | null = null;
-      let acc = 0;
-      for (const child of Array.from(body.childNodes)) {
-        if (acc >= target && !isInlineWidgetNode(child)) {
-          ref = child;
-          break;
-        }
-        acc += child.textContent?.length ?? 0;
-      }
-      body.insertBefore(el, ref);
-      this.inlineNoteEls.push(el);
-    }
+    this.novelEditor?.setWidgets("notes", anchors.map(anchor => {
+      const key = "b\n" + anchor.note.id, el = this.acquireNoteWidget(key, anchor.note);
+      used.add(key); this.inlineNoteEls.push(el);
+      return { at: this.rawOffsetToDisplayOffset(anchor.offset), el };
+    }));
   }
 
   /** 번역 편집 영역에 노트 위젯 삽입 — 앵커 이후 첫 문단 블록 앞에. */
@@ -5864,6 +5524,8 @@ export class SessionView extends ItemView {
     const used = new Set<string>();
     this.inlineIllusEls = [];
     const anchors = this.inlineAnchorsForDisplay();
+    const bodyVisible = !!this.session && !(this.session.meta.translation?.enabled && this.outputMode === "split-h" && this.splitRatio <= 0.5);
+    if (!anchors.length || !bodyVisible) this.novelEditor?.setWidgets("illustrations", []);
     if (anchors.length > 0 && this.session) {
       // 2분할(split-h)로 원문·번역 두 패널이 동시에 보일 때는 넓은 쪽에만 배치한다
       // (좁은 쪽엔 안 넣음 — 분할바를 넓혀둔 쪽이 곧 주로 읽는 쪽). 폭이 같으면 번역 쪽.
@@ -5943,25 +5605,12 @@ export class SessionView extends ItemView {
     ) {
       return;
     }
-    this.aiStartMarkerEl?.remove();
-    this.aiStartMarkerEl = null;
-    const body = this.bodyEl;
-    if (!body || !this.session) return;
+    if (!this.session) return;
     const rawOffset = computeLatestAiMarkerOffset(this.session);
-    if (rawOffset === null) return;
-    const target = this.rawOffsetToDisplayOffset(rawOffset);
-    let ref: Node | null = null;
-    let acc = 0;
-    for (const child of Array.from(body.childNodes)) {
-      if (acc >= target && !isInlineWidgetNode(child)) {
-        ref = child;
-        break;
-      }
-      acc += child.textContent?.length ?? 0;
-    }
-    const el = this.createAiStartMarkerEl();
-    body.insertBefore(el, ref);
-    this.aiStartMarkerEl = el;
+    this.aiStartMarkerEl ??= this.createAiStartMarkerEl();
+    this.novelEditor?.setWidgets("ai-start", rawOffset == null ? [] : [{
+      at: this.rawOffsetToDisplayOffset(rawOffset), el: this.aiStartMarkerEl,
+    }]);
   }
 
   /** 다섯 잎 꽃 마커 엘리먼트 — 텍스트 0글자 contenteditable=false 원자 위젯. */
@@ -5994,32 +5643,12 @@ export class SessionView extends ItemView {
   }
 
   /** 원문 본문에 인라인 위젯 삽입 — raw 앵커를 표시 offset 으로 바꿔 스팬 경계에. */
-  private placeInlineInBody(
-    anchors: IllustrationAnchor[],
-    used: Set<string>
-  ): void {
-    const body = this.bodyEl;
-    if (!body) return;
-    for (const anchor of anchors) {
-      const key = "b\n" + anchor.nodeId;
-      const entry = this.acquireInlineWidget(key, anchor.nodeId);
-      used.add(key);
-      const target = this.rawOffsetToDisplayOffset(anchor.offset);
-      // 앵커는 항상 문단 시작이라 스팬 경계에 떨어진다. 이미 꽂힌 위젯(0글자)은
-      // 누적 길이에 영향이 없고, 같은 위치에선 위젯 뒤에 이어 붙어 순서를 지킨다.
-      let ref: Node | null = null;
-      let acc = 0;
-      for (const child of Array.from(body.childNodes)) {
-        if (acc >= target && !isInlineWidgetNode(child)) {
-          ref = child;
-          break;
-        }
-        acc += child.textContent?.length ?? 0;
-      }
-      // 이미 body 안에 있으면 insertBefore 가 위치만 옮긴다(<img> 리로드 없음).
-      body.insertBefore(entry.el, ref);
-      this.inlineIllusEls.push(entry.el);
-    }
+  private placeInlineInBody(anchors: IllustrationAnchor[], used: Set<string>): void {
+    this.novelEditor?.setWidgets("illustrations", anchors.map(anchor => {
+      const key = "b\n" + anchor.nodeId, entry = this.acquireInlineWidget(key, anchor.nodeId);
+      used.add(key); this.inlineIllusEls.push(entry.el);
+      return { at: this.rawOffsetToDisplayOffset(anchor.offset), el: entry.el };
+    }));
   }
 
   /** 번역 편집 영역에 인라인 위젯 삽입 — 앵커 이후 첫 문단 블록 앞에. */
@@ -6332,8 +5961,9 @@ export class SessionView extends ItemView {
    * 높이라, 한 번에 길게 뽑은 턴은 긴 띠로 잡힌다(누르기 쉬움 = 모바일 대응).
    * 나중에 고친 문단도 "원래 그 글을 만든 턴"에 귀속된다(generatorSpanRanges).
    */
-  private renderRewindBars(): void {
-    this.clearRewindUI();
+  private renderRewindBars(viewportOnly = false): void {
+    if (viewportOnly) { this.rewindLayerEl?.remove(); this.rewindLayerEl = null; }
+    else this.clearRewindUI();
     const wrap = this.bodyWrapEl;
     if (!this.session || !wrap) return;
     // 번역이 원문을 대체해 보이는 상태면 번역 문단을 기준으로 잡는다(원문은 숨겨져 있다).
@@ -6389,6 +6019,7 @@ export class SessionView extends ItemView {
     const current = nodeId === activeId;
     // 현재 지점 = 돌아갈 곳이 없다. 보이되 눌리지 않는다.
     bar.toggleClass("is-current", current);
+    bar.toggleClass("is-picked", this.rewindTarget?.nodeId === nodeId);
     bar.setAttr("aria-label", current ? "지금 지점" : "이 지점으로 돌아가기");
   }
 
@@ -6411,16 +6042,14 @@ export class SessionView extends ItemView {
 
   /** raw(본문) 구간이 화면에서 차지하는 사각형 — 띠 위치/높이 계산용. */
   private rawRangeRect(fromRaw: number, toRaw: number): DOMRect | null {
-    const start = this.textNodeAtDisplayOffset(
-      this.rawOffsetToDisplayOffset(fromRaw)
-    );
-    const end = this.textNodeAtDisplayOffset(this.rawOffsetToDisplayOffset(toRaw));
-    if (!start || !end) return null;
-    const r = document.createRange();
-    r.setStart(start.node, Math.min(start.local, start.node.length));
-    r.setEnd(end.node, Math.min(end.local, end.node.length));
-    const rect = r.getBoundingClientRect();
-    return rect.height > 0 ? rect : null;
+    const editor = this.novelEditor;
+    if (!editor) return null;
+    const { from, to } = editor.view.viewport;
+    const start = Math.max(from, this.rawOffsetToDisplayOffset(fromRaw));
+    const end = Math.min(to, this.rawOffsetToDisplayOffset(toRaw));
+    if (end <= start) return null;
+    const a = editor.rect(start), b = editor.rect(end);
+    return a && b ? new DOMRect(a.left, a.top, Math.max(a.width, b.width), b.bottom - a.top) : null;
   }
 
   /** split-h(본문이 스스로 스크롤)에서 띠를 본문과 같이 민다. */
@@ -6761,6 +6390,7 @@ export class SessionView extends ItemView {
    * DOM 재렌더를 건너뛴다(긴 세션에서 무관한 이벤트마다 전체 재렌더하던 비용 제거).
    */
   private redrawBodyIfDisplayChanged(): void {
+    if (this.novelEditor?.dirty) return;
     // 보던 지점은 매핑을 갈아치우기 **전에** 잡는다(옛 화면 = 옛 매핑).
     const keepRaw = this.currentViewRawOffset();
     const before = this.displayText;
@@ -6777,8 +6407,9 @@ export class SessionView extends ItemView {
    * 생길 때마다 맨 위로 튀는 회귀가 되살아난다 (회귀금지: 세션창/스크롤).
    */
   private redrawBodyPreservingCaret(rawOverride?: number | null): void {
+    if (this.novelEditor?.dirty) return;
     const redraw = () => {
-      const hadFocus = document.activeElement === this.bodyEl;
+      const hadFocus = !!this.novelEditor?.view.hasFocus;
       // 커서가 본문 밖(툴바 버튼/다른 패널)이면 복원할 커서가 없다 — 0 으로 두면
       // 긴 세션에서 문서 맨 앞에 커서를 심어 그 뒤 포커스/스크롤이 맨 위로 끌려간다.
       const caret = this.getCaretOffset();
@@ -6786,13 +6417,13 @@ export class SessionView extends ItemView {
       this.suppressEvents = true;
       // scroll-owner: preserveReadingPosition (바로 위 래퍼)
       this.renderBodySpans();
-      if (caret != null) this.setCaretOffset(caret);
+      // CodeMirror maps both selection endpoints; do not collapse a retained selection.
       // body.empty() 로 자식 노드를 전부 갈아치우면 Selection Range 는 새로 잡혀도
       // contenteditable(plaintext-only) 요소 자체의 DOM 포커스는 브라우저에 따라
       // 풀릴 수 있다 — 타이핑 중(IDLE_COMMIT_MS 마다) 이 경로를 타면 다음 입력이
       // 씹히는 "포커스 사라짐" 증상으로 나타난다. 원래 포커스 상태였다면 명시적으로
       // 되돌려준다.
-      if (hadFocus && this.bodyEl) beginEdit(this.bodyEl);
+      if (hadFocus && this.novelEditor) beginEdit(this.novelEditor.content);
       this.suppressEvents = false;
     };
     // 편집 중(본문/번역칸 포커스)에는 재중앙하지 않는다 — 브라우저가 커서에 맞춰 둔
@@ -6810,50 +6441,12 @@ export class SessionView extends ItemView {
 
   /** 본문 안 커서 위치. 커서가 본문 밖이면 null — 0(문서 맨 앞)으로 오해하지 말 것. */
   private getCaretOffset(): number | null {
-    const root = this.bodyEl;
-    if (!root) return null;
-    const sel = document.getSelection();
-    if (!sel || sel.rangeCount === 0) return null;
-    const range = sel.getRangeAt(0);
-    if (!root.contains(range.startContainer)) return null;
-    const pre = range.cloneRange();
-    pre.selectNodeContents(root);
-    pre.setEnd(range.startContainer, range.startOffset);
-    return pre.toString().length;
+    return this.novelEditor?.view.hasFocus ? this.novelEditor.selection.head : null;
   }
 
   private setCaretOffset(offset: number): void {
-    const root = this.bodyEl;
-    if (!root) return;
-    // 다른 편집칸(우측 메모리/작가노트 textarea, 편집기 입력 등)이 포커스를 갖고
-    // 있으면 문서 선택영역을 건드리지 않는다 — removeAllRanges/addRange 가 그쪽
-    // caret 과 진행 중인 한글 조합을 죽인다 (입력 마비 회귀 금지). 이 본문이 다시
-    // 포커스를 얻을 때(클릭/포커스 복원) caret 은 자연히 다시 잡힌다.
-    if (otherEditableActive(root)) return;
-    const sel = document.getSelection();
-    if (!sel) return;
-
-    let remaining = Math.max(0, offset);
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let node: Node | null;
-    while ((node = walker.nextNode())) {
-      const len = node.textContent?.length ?? 0;
-      if (remaining <= len) {
-        const range = document.createRange();
-        range.setStart(node, remaining);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-        return;
-      }
-      remaining -= len;
-    }
-    // 못 찾았으면(offset 이 본문 끝을 넘음) 맨 끝에 caret 을 둔다.
-    const range = document.createRange();
-    range.selectNodeContents(root);
-    range.collapse(false);
-    sel.removeAllRanges();
-    sel.addRange(range);
+    if (!this.bodyEl || otherEditableActive(this.bodyEl)) return;
+    this.novelEditor?.select(offset);
   }
 
   private isBodyActive(): boolean {

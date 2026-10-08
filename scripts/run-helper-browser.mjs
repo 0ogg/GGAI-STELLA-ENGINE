@@ -42,7 +42,7 @@ try {
   }
   if (!passed) throw new Error("Helper browser timed out");
   await call("Browser.close");
-  console.log("Helper browser: iframe execution, isolation, bridge, synchronous reads, DOM preservation and disposal passed");
+  console.log("Browser: novel 30k paragraphs/200k-character line, native input/copy, transactions, widgets and streaming; Helper isolation/bridge/DOM preservation passed");
 } finally {
   connection?.close();
   processHandle?.kill();
