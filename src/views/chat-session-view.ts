@@ -69,6 +69,7 @@ import { formatMessageHtml } from "../util/message-format";
 import { HelperRuntime } from "../services/helper-runtime";
 import { reconcileHelperRows } from "../util/helper-rows";
 import { planSessionRender } from "../session/render-plan";
+import { projectTranslationDocument } from "../session/translation-document";
 import { splitHelperHtml, type HelperMessage } from "../util/helper-frame";
 import { runQuickReplyScript } from "../services/qr-runner";
 import { attachCodeCopyButtons } from "../util/code-copy";
@@ -1701,13 +1702,7 @@ export class ChatSessionView extends ItemView {
   private translatedTextOf(text: string, prevSource: string): string {
     const tr = this.translations;
     if (!tr) return text;
-    return tokenizeParagraphs(text, prevSource)
-      .map((tok) => {
-        if (tok.kind === "separator") return tok.text;
-        const t = getActiveTranslation(tr, tok.hash, tok.source);
-        return t && t.text.trim() !== "" ? t.text : tok.source;
-      })
-      .join("");
+    return projectTranslationDocument(tokenizeParagraphs(text, prevSource), tr).text;
   }
 
   /** notes.json 교체 — 없어진 노트의 위젯은 풀에서 버린다(세션 전환 포함). */

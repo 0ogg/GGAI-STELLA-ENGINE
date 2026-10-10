@@ -48,6 +48,7 @@ import { seedSessionTail, type SeedSessionTail, type SeedSessionTailResult } fro
 import { patchSessionMetadata, selectSessionPersona, activeSessionSettingsPatch, type SessionMetadataPatch } from "../session/metadata-command";
 import type { ActiveSettings } from "../types/preset";
 import { patchSessionControls, setSessionNodeFavorite, type SessionControlPatch } from "../session/control-command";
+import { setTranslationDraft, type SetTranslationDraft, type TranslationDraftResult } from "../session/translation-draft-command";
 import { pruneSessionTree, type PruneSessionTree, type PruneSessionTreeResult } from "../session/tree-command";
 import { setSessionNodeSpeaker, type SetSessionNodeSpeaker, type SetSessionNodeSpeakerResult } from "../session/message-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
@@ -1558,6 +1559,15 @@ export class StellaStore extends Events {
     }
     this.cacheTranslations(sessionFile, translations);
     return translations;
+  }
+
+  /** Synchronous memory command; callers retain the existing retryable save/origin path. */
+  setSessionTranslationDraft(sessionFile: string, translations: SessionTranslations, command: SetTranslationDraft): TranslationDraftResult {
+    if (this.translationFiles.get(translations) !== sessionFile
+      || this.translationsBySessionFile.get(sessionFile) !== translations
+      || !(this.vault.getAbstractFileByPath(sessionFile) instanceof TFile))
+      return { ok: false, reason: "detached-document" };
+    return setTranslationDraft(translations, command);
   }
 
   async saveSessionTranslations(

@@ -15,6 +15,7 @@ import type StellaEnginePlugin from "../main";
 import { AIService, type GenerationProfileLite } from "../services/ai-service";
 import type { ProSpliceOp } from "../services/pro-service";
 import { StellaStore, type SessionChangeDetail } from "../state/store";
+import { projectTranslationDocument } from "../session/translation-document";
 import type {
   Patch,
   SessionNode,
@@ -1202,16 +1203,17 @@ export class SessionView extends ItemView {
   private syncBidirectionalDraft(): boolean {
     const next = this.bidirectionalWriting();
     if (next === this.proRenderedBidirectional) return false;
-    this.proRenderedBidirectional = next;
     if (next) {
       this.proPendingDraft = this.translations?.proDraft ?? "";
+      this.proSavedDraft = this.proPendingDraft;
+      this.proRenderedBidirectional = next;
       return true;
     }
     const draft = this.readProPendingText();
-    if (this.translations && draft !== "" && this.translations.proDraft !== draft) {
-      this.translations.proDraft = draft;
+    if (this.commitProDraft(draft)) {
       void this.saveTranslationsSuppressed();
     }
+    this.proRenderedBidirectional = next;
     this.proPendingDraft = "";
     return true;
   }
@@ -1233,8 +1235,14 @@ export class SessionView extends ItemView {
     const fileDraft = this.translations.proDraft ?? "";
     const adoptDraft =
       fileDraft !== this.proSavedDraft && this.proPendingDraft === this.proSavedDraft;
-    if (adoptDraft) this.proPendingDraft = fileDraft;
-    this.proSavedDraft = fileDraft;
+    if (adoptDraft) {
+      this.proPendingDraft = fileDraft;
+      this.proSavedDraft = fileDraft;
+    } else if (fileDraft !== this.proSavedDraft && this.proPendingDraft !== this.proSavedDraft) {
+      // Keep the original compare-and-set baseline and local text. A later flush
+      // must report conflict, not silently adopt a new baseline and overwrite it.
+      return;
+    }
     const nextActive = this.translations.displayMode === "translation";
     // 보기 상태가 실제로 바뀔 때만 보던 노드를 이어준다 (같은 모드 재렌더는 픽셀 보존).
     const modeChanged = nextActive !== this.translationViewActive;
@@ -3844,21 +3852,18 @@ export class SessionView extends ItemView {
       this.onTranslationBeforeInput(e as InputEvent)
     );
 
-    let docOffset = 0;
-    for (const token of tokenizeParagraphs(this.baselineText)) {
+    const document = projectTranslationDocument(this.getParagraphTokens(), this.translations);
+    for (const token of document.segments) {
       if (token.kind === "separator") {
         const sep = editEl.createEl("span", { cls: "ggai-tr-sep" });
         sep.setAttr("contenteditable", "false");
         sep.setText(token.text);
-        docOffset += token.text.length;
         continue;
       }
-      const active = this.translations
-        ? getActiveTranslation(this.translations, token.hash, token.source)
-        : null;
+      const active = token.translation;
       // 빈(공백뿐인) 번역은 없는 것으로 취급 — 원문을 보여주고 재번역 대상에 남긴다.
-      const translated = !!active && active.text.trim() !== "";
-      const rawText = translated ? active!.text : token.source;
+      const translated = active != null;
+      const rawText = token.text;
       // 원문 본문과 동일하게 매크로 치환 + 인라인 마크다운을 입혀 보여준다.
       // - 매크로: {{user}} 등을 표시값으로 치환. 미번역 문단은 치환된 원문이 보인다.
       // - 마크다운: 마커(*, _, `)는 지우지 않고 ggai-md-marker(font-size:0) span 으로만
@@ -3881,11 +3886,10 @@ export class SessionView extends ItemView {
         hash: token.hash,
         source: token.source,
         baseline,
-        offset: docOffset,
+        offset: token.sourceFrom,
         el: span,
         timer: null as number | null,
       };
-      docOffset += token.source.length;
       this.translationBlocks.push(block);
       // 개별 문단 재번역은 문단 재생성 패널(문단 선택 모드 → 재번역 버튼)로 통합됐다.
     }
@@ -3922,14 +3926,14 @@ export class SessionView extends ItemView {
 
     const caret = this.captureTranslationCaret();
     let changed = false;
+    const document = projectTranslationDocument(this.getParagraphTokens(), this.translations);
     for (let i = 0; i < blocks.length; i++) {
       const block = blocks[i];
-      const active = this.translations
-        ? getActiveTranslation(this.translations, block.hash, block.source)
-        : null;
-      const translated = !!active && active.text.trim() !== "";
+      const paragraph = document.paragraphs[i];
+      const active = paragraph.translation;
+      const translated = active != null;
       const next = applyMacros(
-        translated ? active!.text : block.source,
+        paragraph.text,
         this.displayMacroCtx
       );
       const pending =
@@ -4043,27 +4047,31 @@ export class SessionView extends ItemView {
     return true;
   }
 
+  /** Preserve the local draft/baseline on rejection so callers cannot redraw it away. */
+  private commitProDraft(draft: string): boolean {
+    if (!this.translations || !this.sessionFile || draft === this.proSavedDraft) return false;
+    const result = this.store.setSessionTranslationDraft(this.sessionFile, this.translations, {
+      expectedDraft: this.proSavedDraft, draft,
+    });
+    if (!result.ok) {
+      new Notice("다른 곳에서 초고가 변경되었거나 세션 연결이 바뀌어 덮어쓰지 않았습니다. 작성 중인 초고를 복사해 보관한 뒤 최신 내용과 비교해 주세요.");
+      throw new Error("Translation draft conflict: " + result.reason);
+    }
+    this.proSavedDraft = draft;
+    return result.changed;
+  }
+
   /** 모든 문단의 미저장 편집을 variant 로 커밋 + 1회 저장. 보기 전환/재구성/닫기 직전 호출. */
   private flushTranslationEdits(): void {
     if (this.translationCommitTimer != null) {
       window.clearTimeout(this.translationCommitTimer);
       this.translationCommitTimer = null;
     }
-    let changed = false;
+    // 입력마다 동기화한 proPendingDraft를 사용한다. DOM이 한 박자 낡아도 초고를 보존한다.
+    // Reject draft conflicts before mutating paragraph variants or clearing the editor.
+    let changed = this.bidirectionalWriting() ? this.commitProDraft(this.proPendingDraft) : false;
     for (const block of this.translationBlocks) {
       if (this.commitTranslationEditSync(block)) changed = true;
-    }
-    // 집필 — 끝 초고도 대기함(proDraft)에 영속화한다 (재시작 생존).
-    // DOM 이 아니라 proPendingDraft 를 소스로 쓴다 — 입력마다 onProPendingInput 이
-    // 동기화하고, 구조 삭제 직후처럼 DOM 이 한 박자 낡은 순간에도 값이 맞다.
-    if (this.bidirectionalWriting() && this.translations) {
-      const draft = this.proPendingDraft;
-      if ((this.translations.proDraft ?? "") !== draft) {
-        if (draft === "") delete this.translations.proDraft;
-        else this.translations.proDraft = draft;
-        changed = true;
-      }
-      this.proSavedDraft = draft;
     }
     if (changed) {
       void this.saveTranslationsSuppressed();
@@ -4604,6 +4612,8 @@ export class SessionView extends ItemView {
     if (this.translations) {
       if (remainder === "") delete this.translations.proDraft;
       else this.translations.proDraft = remainder;
+      // This legacy successful-PRO writer remains until the conversion command migration.
+      this.proSavedDraft = remainder;
     }
     this.unlockProOps();
 

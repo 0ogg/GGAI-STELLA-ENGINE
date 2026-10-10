@@ -10,6 +10,7 @@
  */
 
 import assert from "node:assert/strict";
+import { projectTranslationDocument } from "../src/session/translation-document";
 import {
   collectTranslationContext,
   getActiveTranslation,
@@ -53,6 +54,9 @@ function keysOf(text: string, prev = ""): string[] {
   // 평탄화 본문 = 메시지를 구분자로 이어붙인 것 (buildSpans/spansToText 와 같은 모양).
   const flat = messages.join(SEP);
   const wholeKeys = keysOf(flat);
+  const linkedKeys = projectTranslationDocument(tokenizeParagraphs(flat), createEmptySessionTranslations())
+    .paragraphs.map(paragraph => paragraph.hash);
+  assert.deepEqual(linkedKeys, wholeKeys, "연결 번역 문서도 기존 전체 본문 문맥 키를 유지한다");
 
   const perMessageKeys: string[] = [];
   let prev = "";

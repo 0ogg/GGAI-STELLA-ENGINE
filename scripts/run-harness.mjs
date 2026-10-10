@@ -39,6 +39,8 @@ const testNames = [
   "session-view-logic",
   "novel-editor-model",
   "translate-key-scope",
+  "translation-document",
+  "translation-draft-command",
   "pending-reflections",
   "variables",
   "lorebook-template",
