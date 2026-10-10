@@ -2,6 +2,7 @@ import { ChangeSet, Compartment, EditorState, StateEffect, StateField, Text, Tra
 import { Decoration, DecorationSet, EditorView, keymap, ViewPlugin, WidgetType } from "@codemirror/view";
 import { defaultKeymap } from "@codemirror/commands";
 import type { TextDiff } from "../util/session-diff";
+import { planSessionRender } from "../session/render-plan";
 
 export interface NovelMark { from: number; to: number; cls: string }
 export interface NovelWidget { at: number; el: HTMLElement }
@@ -63,6 +64,7 @@ export class NovelEditor {
   private highlights: NovelMark[] = [];
   private marks: NovelMark[] = [];
   private widgets = new Map<string, NovelWidget[]>();
+  private widgetRenderState = new Map<string, Map<string, NovelWidget>>();
   private external = false;
   constructor(parent: HTMLElement, text: string, changed: () => void) {
     this.baseline = Text.of(text.split("\n"));
@@ -79,6 +81,7 @@ export class NovelEditor {
         ".cm-line": { padding: "0", textIndent: "var(--ggai-view-indent, 0em)", paddingBottom: "var(--ggai-view-para-gap, 0px)" },
       }),
       EditorView.updateListener.of(update => {
+        if (update.docChanged) this.widgetRenderState.clear();
         if (update.docChanged && !this.external) {
           this.edits = this.edits.compose(update.changes);
           changed();
@@ -130,7 +133,15 @@ export class NovelEditor {
   highlight(ranges: { from: number; to: number }[]) {
     this.highlights = ranges.map(range => ({ ...range, cls: "ggai-novel-removal" })); this.repaint();
   }
-  setWidgets(group: string, widgets: NovelWidget[]) { this.widgets.set(group, widgets); this.repaint(); }
+  setWidgets(group: string, widgets: NovelWidget[]) {
+    const plan = planSessionRender(this.widgetRenderState.get(group) ?? new Map<string, NovelWidget>(),
+      widgets.map((w, i) => ({ key: String(i), value: { at: w.at, el: w.el } })),
+      (a, b) => a.at === b.at && a.el === b.el);
+    if (this.widgetRenderState.has(group) && !plan.changed.size && !plan.removed.size) return;
+    this.widgets.set(group, [...plan.snapshot.values()]);
+    this.repaint();
+    this.widgetRenderState.set(group, plan.snapshot);
+  }
   private repaint() {
     const ranges = [...this.marks, ...this.highlights].filter(m => m.to > m.from && m.to <= this.length)
       .map(m => Decoration.mark({ class: m.cls }).range(m.from, m.to));
@@ -150,5 +161,5 @@ export class NovelEditor {
   dom(at: number) { return this.view.domAtPos(Math.max(0, Math.min(at, this.length))); }
   select(at: number) { this.view.dispatch({ selection: { anchor: Math.max(0, Math.min(at, this.length)) } }); }
   scroll(at: number) { this.view.dispatch({ effects: EditorView.scrollIntoView(Math.max(0, Math.min(at, this.length)), { y: "center" }) }); }
-  destroy() { this.view.destroy(); this.widgets.clear(); }
+  destroy() { this.view.destroy(); this.widgets.clear(); this.widgetRenderState.clear(); }
 }

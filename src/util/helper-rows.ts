@@ -1,14 +1,24 @@
 /** iframe을 포함하는 변경 없는 행은 문서에서 떼지 않는다. detach/append도 iframe을 재시작한다. */
-export function reconcileHelperRows(host: HTMLElement, draft: HTMLElement, signatures: WeakMap<Element, string>, sources: WeakMap<Element, string>): void {
-  const previous = new Map(Array.from(host.children).filter(el => el.hasAttribute("data-node-id"))
-    .map(el => [el.getAttribute("data-node-id"), el]));
-  const next = Array.from(draft.children).map(element => {
+export function reconcileHelperRows(host: HTMLElement, draft: HTMLElement | readonly (Element | string)[], signatures: WeakMap<Element, string>, sources: WeakMap<Element, string>, preserveFrames = true): void {
+  const keyOf = (el: Element) => el.getAttribute("data-render-key") ?? el.getAttribute("data-node-id");
+  const previous = new Map(Array.from(host.children).filter(el => keyOf(el) != null)
+    .map(el => [keyOf(el), el]));
+  const candidates = "children" in draft ? Array.from(draft.children) : draft;
+  const next = candidates.map(element => {
+    if (typeof element === "string") {
+      const old = previous.get(element);
+      if (!old) throw new Error("Missing retained presentation row: " + element);
+      return old;
+    }
+    const key = keyOf(element);
     const signature = element.outerHTML;
-    const old = previous.get(element.getAttribute("data-node-id"));
+    const old = previous.get(key);
     const before = old?.querySelector(".ggai-chat-bubble");
     const after = element.querySelector(".ggai-chat-bubble");
-    if (old && !element.classList.contains("is-generating") && signatures.get(old) === signature && (!before?.querySelector("iframe") || (after && sources.get(before) === sources.get(after)))) return old;
-    if (old && before?.querySelector("iframe") && after && sources.has(after)
+    if (old && !element.classList.contains("is-generating") && signatures.get(old) === signature
+      && (!before || (after && sources.get(before) === sources.get(after)))
+      && (preserveFrames || !before?.querySelector("iframe"))) return old;
+    if (preserveFrames && old && before?.querySelector("iframe") && after && sources.has(after)
       && sources.get(before) === sources.get(after) && before.getAttribute("data-index") === after.getAttribute("data-index")) {
       patchAroundFrame(old, element, before, after);
       signatures.set(old, signature); return old;

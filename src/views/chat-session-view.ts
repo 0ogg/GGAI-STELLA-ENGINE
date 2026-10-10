@@ -68,6 +68,7 @@ import {
 import { formatMessageHtml } from "../util/message-format";
 import { HelperRuntime } from "../services/helper-runtime";
 import { reconcileHelperRows } from "../util/helper-rows";
+import { planSessionRender } from "../session/render-plan";
 import { splitHelperHtml, type HelperMessage } from "../util/helper-frame";
 import { runQuickReplyScript } from "../services/qr-runner";
 import { attachCodeCopyButtons } from "../util/code-copy";
@@ -200,6 +201,7 @@ export class ChatSessionView extends ItemView {
   private readonly guard = new EditGuard();
   /** 말풍선 편집 중 미뤄진 재렌더 — 편집이 끝나면(blur) 반영. */
   private renderPending = false;
+  private messageRenderState = new WeakMap<HTMLElement, Map<string, string>>();
   /** 표시용 매크로 컨텍스트 ({{char}}/{{user}} 등 — 전송본과 별개, 표시 전용). */
   private displayMacroCtx: MacroContext = { user: "User" };
   /** 그룹이면 멤버 전부를 포함한 에셋 탐색 루트. */
@@ -1399,20 +1401,49 @@ export class ChatSessionView extends ItemView {
     // 갱신이 읽던 화면을 맨 아래로 끌어내리는 회귀 방지 (소설 뷰의 보던 위치
     // 보존 원칙과 동일).
     const savedScrollTop = this.followTail ? null : host.scrollTop;
+    const bounds = savedScrollTop == null ? null : host.getBoundingClientRect();
+    const readingRow = bounds && host.ownerDocument.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + 8)
+      ?.closest<HTMLElement>(".ggai-chat-msg");
+    const readingTop = readingRow && host.contains(readingRow) ? readingRow.getBoundingClientRect().top : null;
 
     this.cancelStreamPaint();
     const helperEnabled = this.plugin.isExtensionEnabled("stella:helper-runtime");
-    const target = helperEnabled ? host.ownerDocument.createElement("div") : host;
-    if (!helperEnabled) host.empty();
+    const target = host.ownerDocument.createElement("div");
+    const order: (Element | string)[] = [];
     this.streamBubbleEl = null;
     this.messages = buildChatMessages(this.session);
+    // Compare presentation inputs before creating DOM. Never move a live row into the draft.
+    const display = this.messages.map((msg, index) => this.bubbleDisplayText(msg, index));
+    const context = JSON.stringify([this.sessionFile, this.session.meta.id, this.session.meta.rootId,
+      helperEnabled, this.plugin.isExtensionEnabled("stella:card-display"),
+      this.plugin.isExtensionEnabled("stella:character-assets"), this.characterAssetFolders,
+      this.personaThumbPath, this.scenarioThumbPath, this.displayMacroCtx.user, this.displayMacroCtx.char,
+      this.isGroupChat(), this.translationViewActive, this.paraSelectMode, !!this.generation,
+      this.plugin.phone.isPhoneInUse()]);
+    const noteInputs = new Map<string, string[]>();
+    for (const note of this.notes?.notes ?? []) {
+      const values = noteInputs.get(note.nodeId) ?? [];
+      values.push(JSON.stringify(note)); noteInputs.set(note.nodeId, values);
+    }
+    const keys = this.messages.map((msg, index) => `${index}:${msg.nodeId}`);
+    const plan = planSessionRender(this.messageRenderState.get(host) ?? new Map<string, string>(),
+      this.messages.map((msg, index) => ({ key: keys[index], value: JSON.stringify([
+        context, msg.role, display[index], nodeSpeakerName(this.nodeMeta, msg.nodeId),
+        isNodeHidden(this.nodeMeta, msg.nodeId), this.isGroupChat() ? this.speakerDisplayOf(msg.nodeId) : null,
+        this.session!.nodes[msg.nodeId]?.attachments, this.illustrations?.nodes[msg.nodeId],
+        noteInputs.get(msg.nodeId), this.editing?.index === index ? this.editing.target : null,
+        this.generation?.nodeId === msg.nodeId ? this.generation.accumulatedText : null,
+      ]) })));
+    const existing = new Set(Array.from(host.children).map(row => (row as HTMLElement).dataset.renderKey));
+    const reuse = new Set(keys.filter(key => !plan.changed.has(key) && existing.has(key)));
 
     if (this.messages.length === 0 && !this.generation) {
       target.createDiv({
         cls: "ggai-chat-empty",
         text: "메시지를 입력해 대화를 시작하세요.",
       });
-      if (helperEnabled) reconcileHelperRows(host, target, this.helperRowSignatures, this.helperBubbleSources);
+      reconcileHelperRows(host, target, this.helperRowSignatures, this.helperBubbleSources);
+      this.messageRenderState.set(host, plan.snapshot);
       this.helperRuntime.sweep();
       return;
     }
@@ -1426,19 +1457,30 @@ export class ChatSessionView extends ItemView {
       if (ts) {
         const key = dayKeyOf(ts);
         if (key !== prevDayKey) {
-          const divider = target.createDiv({ cls: "ggai-chat-date-divider" });
-          divider.createSpan({
-            cls: "ggai-chat-date-label",
-            text: formatDateDivider(ts),
-          });
+          const label = formatDateDivider(ts);
+          const dividerKey = `date:${keys[index]}:${key}:${label}`;
+          if (existing.has(dividerKey)) order.push(dividerKey);
+          else {
+            const divider = target.createDiv({ cls: "ggai-chat-date-divider" });
+            divider.dataset.renderKey = dividerKey;
+            divider.createSpan({ cls: "ggai-chat-date-label", text: label });
+            order.push(divider);
+          }
           prevDayKey = key;
         }
       }
 
+      if (reuse.has(keys[index])) {
+        order.push(keys[index]);
+        // Streaming nodes are painted separately; recover their live target after reconciliation.
+        return;
+      }
       const row = target.createDiv({
         cls: `ggai-chat-msg ${msg.role === "user" ? "is-user" : "is-assistant"}`,
       });
       row.dataset.nodeId = msg.nodeId;
+      row.dataset.renderKey = keys[index];
+      order.push(row);
 
       // 발화자 표시 재료. 우선순위:
       //  ① 익명 발화자 이름표 (`/sendas name=` 이 멤버가 아닌 이름을 준 경우) —
@@ -1531,7 +1573,7 @@ export class ChatSessionView extends ItemView {
         } else {
           // 표시 = 매크로 적용본에 표기(기울임/대사/문단) 반영. 읽기 상태라
           // 말풍선을 눌러도 편집이 열리지 않는다 — 편집은 수정 버튼 몫.
-          this.setBubbleDisplay(bubble, this.bubbleDisplayText(msg, index));
+          this.setBubbleDisplay(bubble, display[index]);
         }
       }
       // 수정 버튼 — 이름줄 끝. 생성 중이거나 문단 선택 모드에서는 안 그린다.
@@ -1547,13 +1589,15 @@ export class ChatSessionView extends ItemView {
         this.renderBubbleIllustrations(stack, msg.nodeId);
       }
       // 말풍선 밑 노트(QR /comment) — 노드 기준, 같은 노드에 여러 개.
-      if (!generatingThis) this.renderBubbleNotes(stack, msg.nodeId);
+      // Pooled notes are attached only after reconciliation; moving them into a draft
+      // could steal a widget from a live row which the reconciler subsequently retains.
     });
 
     // 생성 중인데 노드 텍스트가 아직 비어 메시지로 안 잡히면 자리 말풍선을 만든다
     // (첫 델타부터 바로 보이게).
-    if (this.generation && !this.streamBubbleEl) {
+    if (this.generation && !this.streamBubbleEl && !this.messages.some(msg => msg.nodeId === this.generation?.nodeId)) {
       const row = target.createDiv({ cls: "ggai-chat-msg is-assistant is-generating" });
+      order.push(row);
       row.dataset.nodeId = this.generation.nodeId;
       // 그룹 챗 — 누가 말하는 중인지 아바타+이름 라벨을 먼저 보여준다.
       if (this.isGroupChat()) {
@@ -1575,23 +1619,35 @@ export class ChatSessionView extends ItemView {
     }
 
     // 마지막 메시지 컨트롤 — 스와이프(형제 이동) + 재생성.
-    if (!this.generation) this.renderTailControls(target);
+    if (!this.generation) {
+      const controls = host.ownerDocument.createElement("div");
+      this.renderTailControls(controls); order.push(...Array.from(controls.children));
+    }
+    reconcileHelperRows(host, order, this.helperRowSignatures, this.helperBubbleSources, helperEnabled && !this.translationViewActive);
+    for (const row of Array.from(host.children) as HTMLElement[]) {
+      const nodeId = row.dataset.nodeId;
+      if (!nodeId || reuse.has(row.dataset.renderKey ?? "") || this.generation?.nodeId === nodeId) continue;
+      const stack = row.querySelector<HTMLElement>(".ggai-chat-stack");
+      if (stack) this.renderBubbleNotes(stack, nodeId);
+    }
+    this.messageRenderState.set(host, plan.snapshot);
+    if (this.generation) this.streamBubbleEl = host.querySelector<HTMLElement>(".is-generating .ggai-chat-bubble");
     if (helperEnabled) {
-      reconcileHelperRows(host, target, this.helperRowSignatures, this.helperBubbleSources);
       const snapshot = this.helperMessages();
       host.querySelectorAll<HTMLElement>(".ggai-chat-bubble[data-index]").forEach(bubble => {
         const index = Number(bubble.dataset.index);
         const message = this.messages[index];
-        if (message && this.generation?.nodeId !== message.nodeId) this.mountHelperBubble(bubble, this.bubbleDisplayText(message, index), snapshot);
+        if (message && this.generation?.nodeId !== message.nodeId) this.mountHelperBubble(bubble, display[index], snapshot);
       });
     }
     this.helperRuntime.sweep();
-    if (helperEnabled && this.plugin.isExtensionEnabled("stella:character-assets")) this.observeCharacterAssetSlots(host);
+    if (this.plugin.isExtensionEnabled("stella:character-assets")) this.observeCharacterAssetSlots(host);
     // 되돌리기 지점을 고른 상태로 재렌더가 돌면(외부 변경 등) 흐림 표시를 다시 입힌다.
     if (this.rewindTargetId) this.applyRewindDim();
     this.updateToolbar();
     if (savedScrollTop == null) this.scrollToBottom();
-    else this.restoreScrollTop(host, savedScrollTop);
+    else this.restoreScrollTop(host, readingTop != null && readingRow?.parentElement === host
+      ? Math.max(0, host.scrollTop + readingRow.getBoundingClientRect().top - readingTop) : savedScrollTop);
   }
 
   /** 사용자 말풍선 위 첨부 이미지. 세션 assets 참조만 읽고 본문 DOM에는 넣지 않는다. */
@@ -1666,8 +1722,13 @@ export class ChatSessionView extends ItemView {
   /** AI 말풍선 밑 삽화 캐러셀 — variant 가 있을 때만. */
   /** 말풍선 밑 노트(QR `/comment`) — 노드 귀속, 접이식 위젯(소설 뷰와 같은 위젯). */
   private renderBubbleNotes(stack: HTMLElement, nodeId: string): void {
-    if (!this.notes || !this.sessionFile) return;
-    for (const note of notesOfNode(this.notes, nodeId)) {
+    if (!this.sessionFile) return;
+    const notes = this.notes ? notesOfNode(this.notes, nodeId) : [];
+    const alive = new Set(notes.map(note => note.id));
+    for (const el of Array.from(stack.querySelectorAll<HTMLElement>(".ggai-note-block"))) {
+      if (!alive.has(el.dataset.noteId ?? "")) el.remove();
+    }
+    for (const note of notes) {
       // 풀에서 꺼내 다시 꽂는다 — 새로 만들면 펼쳐 둔 노트가 재렌더마다 도로 접힌다.
       let el = this.noteWidgetPool.get(note.id);
       if (!el) {
@@ -1679,7 +1740,22 @@ export class ChatSessionView extends ItemView {
         });
         this.noteWidgetPool.set(note.id, el);
       }
-      stack.appendChild(el);
+      // External edits may keep the same note ID. Refresh content without resetting open state.
+      el.querySelector(".ggai-note-head")?.setAttribute("aria-label", note.title || "노트");
+      el.querySelector(".ggai-note-title")?.setAttribute("data-title", note.title || "노트");
+      const body = el.querySelector<HTMLTextAreaElement>(".ggai-note-body");
+      const changed = body != null && body.value !== note.body;
+      if (body && changed) body.value = note.body;
+      if (el.parentElement !== stack) stack.appendChild(el);
+      if (body && changed && el.hasClass("is-open")) {
+        body.style.height = "auto"; body.style.height = `${body.scrollHeight}px`;
+      }
+    }
+    let ref: ChildNode | null = null;
+    for (const note of [...notes].reverse()) {
+      const el = this.noteWidgetPool.get(note.id)!;
+      if (el.nextSibling !== ref) stack.insertBefore(el, ref);
+      ref = el;
     }
   }
 
@@ -2514,7 +2590,7 @@ export class ChatSessionView extends ItemView {
    */
   private setBubbleDisplay(bubble: HTMLElement, text: string): void {
     this.helperRuntime.release(bubble);
-    this.helperBubbleSources.set(bubble, `${this.sessionFile}\n${text}`);
+    this.helperBubbleSources.set(bubble, JSON.stringify([this.sessionFile, this.session?.meta.id, this.session?.meta.rootId, text]));
     this.renderStaticBubble(bubble, text);
     if (bubble.isConnected) this.mountHelperBubble(bubble, text);
   }

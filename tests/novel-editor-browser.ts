@@ -35,6 +35,9 @@ export async function testNovelEditor() {
   assert(widget.isConnected, "media widget is mounted");
   const observer = new MutationObserver(() => {}); observer.observe(widget.parentNode!, { childList: true });
   editor.setWidgets("media", [{ at: 6, el: widget }]);
+  const painted = editor.view.state;
+  editor.setWidgets("media", [{ at: 6, el: widget }]);
+  assert(editor.view.state === painted, "common render contract skips unchanged widget transactions");
   assert(observer.takeRecords().length === 0, "unchanged widget remains connected"); observer.disconnect();
   assert(editor.view.state.doc.toString() === "first\nsecond\nthird", "widget text never contaminates document");
   editor.setTail(editor.length, "\nstream");

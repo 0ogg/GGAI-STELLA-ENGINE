@@ -1,5 +1,6 @@
 import { HelperRuntime } from "../src/services/helper-runtime";
 import { testNovelEditor } from "./novel-editor-browser";
+import { testChatRenderer } from "./chat-render-browser";
 import { createSessionImageWidget, placeSessionImageWidget } from "../src/views/session-image-widget";
 import { reconcileHelperRows } from "../src/util/helper-rows";
 import { splitHelperHtml, helperFrameDocument } from "../src/util/helper-frame";
@@ -9,6 +10,7 @@ const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test: () => boolean) { for (let n = 0; n < 100; n++) { if (test()) return; await pause(25); } throw new Error("browser condition timed out: " + JSON.stringify((window as any).debug)); }
 async function main() {
   await testNovelEditor();
+  await testChatRenderer();
   const editor = document.createElement("div"); editor.contentEditable = "true";
   const original = document.createTextNode("editable source {{img::photo.png}}"); editor.append(original); document.body.append(editor);
   editor.focus(); window.getSelection()!.collapse(original, 4);
@@ -51,6 +53,8 @@ async function main() {
   assert(iframe.getAttribute("sandbox") === "allow-scripts", "opaque sandbox required");
   await until(() => calls.length > 0);
   assert(calls[0] === "boot:1:true:0:Hello", "iframe execution, sandbox and synchronous API");
+  reconcileHelperRows(root, ["node"], signatures, sources);
+  assert(root.querySelector("iframe") === iframe && iframe.isConnected, "data-only retained row keeps running frame connected");
   reconcileHelperRows(root, draft("new"), signatures, sources);
   assert(root.querySelector("iframe") === iframe, "same iframe node after surrounding row change");
   assert(root.querySelector("button")!.textContent === "new", "surrounding controls updated");
@@ -82,6 +86,13 @@ async function main() {
   sources.set(changed.querySelector(".ggai-chat-bubble")!, "another-session/source");
   reconcileHelperRows(root, changed, signatures, sources);
   assert(!iframe.isConnected, "same rendered HTML in another session must not reuse old script");
+  const newBubble = root.querySelector<HTMLElement>(".ggai-chat-bubble")!;
+  runtime.render(newBubble, source, context, host);
+  const disabledFrame = newBubble.querySelector("iframe")!;
+  const disabled = draft("new");
+  sources.set(disabled.querySelector(".ggai-chat-bubble")!, "another-session/source");
+  reconcileHelperRows(root, disabled, signatures, sources, false);
+  assert(!disabledFrame.isConnected && !root.querySelector("iframe"), "disabling Helper removes a frame even when static HTML/source match");
   root.remove(); runtime.sweep();
   assert(!iframe.isConnected, "detached iframe disposed");
   runtime.dispose();

@@ -4,6 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 const candidates = [process.env.TEST_BROWSER, "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/usr/bin/chromium", "/usr/bin/google-chrome"].filter(Boolean);
 let browser;
@@ -15,7 +16,18 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 try {
   await build({ entryPoints: ["tests/helper-browser.ts"], bundle: true, platform: "browser", format: "iife", target: "es2020", minify: true, outfile: path.join(dir, "test.js") });
   const script = await readFile(path.join(dir, "test.js"), "utf8");
-  await writeFile(path.join(dir, "test.html"), `<!doctype html><body><script>${script.replace(/<\/script/gi, "<\\/script")}</script></body>`);
+  // Exercise the real view methods, substituting only Obsidian/service boundaries.
+  const source = await readFile("src/views/chat-session-view.ts", "utf8");
+  const parsed = ts.createSourceFile("chat.ts", source, ts.ScriptTarget.Latest, true);
+  const klass = parsed.statements.find(ts.isClassDeclaration);
+  const names = new Set(["renderMessages", "renderBubbleNotes", "setBubbleDisplay"]);
+  const methods = klass.members.filter(m => m.name && names.has(m.name.getText(parsed))).map(m => m.getText(parsed)).join("\n");
+  const probe = ts.transpileModule(`window.createChatRenderProbe = (deps) => {
+    const {buildChatMessages, planSessionRender, reconcileHelperRows, nodeSpeakerName, isNodeHidden,
+      dayKeyOf, formatDateDivider, renderThumb, setIcon, notesOfNode, createNoteWidgetEl} = deps;
+    return new class { ${methods} };
+  };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  await writeFile(path.join(dir, "test.html"), `<!doctype html><body><script>${(probe + script).replace(/<\/script/gi, "<\\/script")}</script></body>`);
   processHandle = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", `--user-data-dir=${path.join(dir, "profile")}`, "--remote-debugging-port=0", "about:blank"], { windowsHide: true, stdio: "ignore" });
   let port;
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -30,7 +42,7 @@ try {
   const call = (method, params = {}) => new Promise(resolve => { const requestId = ++id; pending.set(requestId, resolve); connection.send(JSON.stringify({ id: requestId, method, params })); });
   await call("Page.navigate", { url: pathToFileURL(path.join(dir, "test.html")).href });
   let passed = false;
-  for (let attempt = 0; attempt < 150; attempt++) {
+  for (let attempt = 0; attempt < 300; attempt++) {
     const result = await call("Runtime.evaluate", { expression: "JSON.stringify({result:document.getElementById('result')?.textContent,failure:document.body?.dataset.failure})", returnByValue: true });
     const value = result.result?.result?.value;
     if (value) {
@@ -42,7 +54,7 @@ try {
   }
   if (!passed) throw new Error("Helper browser timed out");
   await call("Browser.close");
-  console.log("Browser: novel 30k paragraphs/200k-character line, native input/copy, transactions, widgets and streaming; Helper isolation/bridge/DOM preservation passed");
+  console.log("Browser: chat 1k rows / one-row append-edit, media, focus, scroll, scope and stream; novel 30k paragraphs/200k-character line, input/copy/widgets; Helper isolation/bridge/DOM preservation passed");
 } finally {
   connection?.close();
   processHandle?.kill();
