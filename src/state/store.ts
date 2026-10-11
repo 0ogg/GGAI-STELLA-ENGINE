@@ -1570,7 +1570,7 @@ export class StellaStore extends Events {
       if (f instanceof TFile) {
         try {
           translations = normalizeSessionTranslations(
-            JSON.parse(await this.vault.read(f))
+            parseSessionAddonDocument(await this.vault.read(f), "paragraphs")
           );
         } catch (err) {
           console.warn("[GGAI Stella] translations.json 로드 실패:", err);
@@ -2008,10 +2008,11 @@ export class StellaStore extends Events {
       if (f instanceof TFile) {
         try {
           summaries = normalizeSessionSummaries(
-            JSON.parse(await this.vault.read(f))
+            parseSessionAddonDocument(await this.vault.read(f), "anchors")
           );
         } catch (err) {
           console.warn("[GGAI Stella] summaries.json 로드 실패:", err);
+          throw new Error("요약 파일을 읽지 못했습니다. 기존 파일을 보존합니다.");
         }
       }
     }
@@ -2047,9 +2048,10 @@ export class StellaStore extends Events {
       const f = this.vault.getAbstractFileByPath(path);
       if (f instanceof TFile) {
         try {
-          return normalizeSessionNotes(JSON.parse(await this.vault.read(f)));
+          return normalizeSessionNotes(parseSessionAddonDocument(await this.vault.read(f), "notes", true));
         } catch (err) {
           console.warn("[GGAI Stella] notes.json 로드 실패:", err);
+          throw new Error("노트 파일을 읽지 못했습니다. 기존 파일을 보존합니다.");
         }
       }
     }
@@ -2091,9 +2093,10 @@ export class StellaStore extends Events {
       const f = this.vault.getAbstractFileByPath(path);
       if (f instanceof TFile) {
         try {
-          return normalizeNodeMetaMap(JSON.parse(await this.vault.read(f)));
+          return normalizeNodeMetaMap(parseSessionAddonDocument(await this.vault.read(f), "nodes"));
         } catch (err) {
           console.warn("[GGAI Stella] node-meta.json 로드 실패:", err);
+          throw new Error("노드 부가정보를 읽지 못했습니다. 기존 파일을 보존합니다.");
         }
       }
     }
@@ -2138,9 +2141,10 @@ export class StellaStore extends Events {
       const f = this.vault.getAbstractFileByPath(path);
       if (f instanceof TFile) {
         try {
-          return normalizeSessionIllustrations(JSON.parse(await this.vault.read(f)));
+          return normalizeSessionIllustrations(parseSessionAddonDocument(await this.vault.read(f), "nodes"));
         } catch (err) {
           console.warn("[GGAI Stella] illustrations.json 로드 실패:", err);
+          throw new Error("삽화 파일을 읽지 못했습니다. 기존 파일을 보존합니다.");
         }
       }
     }
@@ -3614,6 +3618,17 @@ function normalizeUserProfile(raw: Partial<StellaUserProfile>): StellaUserProfil
  * 뷰가 들고 있는 참조가 고아가 되면 그 뷰의 다음 저장이 옛 사본을 디스크에
  * 덮어쓴다 — 목록 재스캔/파일 재읽기 경로는 반드시 이 함수를 쓴다.
  */
+function parseSessionAddonDocument(text: string, collection: string, array = false): unknown {
+  const raw = JSON.parse(text);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
+      (raw.schemaVersion !== undefined && raw.schemaVersion !== 1))
+    throw new Error("지원하지 않는 부가 문서 버전 또는 구조입니다.");
+  const value = raw[collection];
+  if (value !== undefined && (!value || typeof value !== "object" || Array.isArray(value) !== array))
+    throw new Error("손상된 부가 문서 목록입니다.");
+  return raw;
+}
+
 function parseSessionDocument(text: string): StellaSession {
   const value = JSON.parse(text);
   if (!value || value.schemaVersion !== 1 || !value.meta || !value.nodes ||

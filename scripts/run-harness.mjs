@@ -27,6 +27,7 @@ const testNames = [
   "session-media-planner",
   "session-presentation",
   "session-view-sdk",
+  "session-dataset",
   "session-render-plan",
   "session-navigation",
   "session-generation",
