@@ -2,6 +2,7 @@ import { HelperRuntime } from "../src/services/helper-runtime";
 import { testNovelEditor } from "./novel-editor-browser";
 import { testChatRenderer } from "./chat-render-browser";
 import { testTranslationEditor } from "./translation-editor-browser";
+import { testSdkView } from "./session-sdk-browser";
 import { createSessionImageWidget, placeSessionImageWidget } from "../src/views/session-image-widget";
 import { reconcileHelperRows } from "../src/util/helper-rows";
 import { splitHelperHtml, helperFrameDocument } from "../src/util/helper-frame";
@@ -13,6 +14,7 @@ async function main() {
   await testNovelEditor();
   await testChatRenderer();
   await testTranslationEditor();
+  await testSdkView();
   const editor = document.createElement("div"); editor.contentEditable = "true";
   const original = document.createTextNode("editable source {{img::photo.png}}"); editor.append(original); document.body.append(editor);
   editor.focus(); window.getSelection()!.collapse(original, 4);

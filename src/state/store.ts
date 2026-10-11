@@ -1181,6 +1181,21 @@ export class StellaStore extends Events {
     this.trigger("scenarios-changed");
   }
 
+  setSessionPresentation(session: StellaSession, expectedViewId: string | undefined, viewId: string | undefined): boolean {
+    this.sessionRuntime.assertAvailable(session);
+    if (session.meta.presentation?.viewId !== expectedViewId) return false;
+    if (viewId !== undefined && (typeof viewId !== "string" || !/^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/i.test(viewId)))
+      throw new Error("잘못된 세션 화면 식별자입니다.");
+    // Selection is metadata only; retain unknown presentation options and interaction policy.
+    const presentation = { ...session.meta.presentation };
+    if (viewId === undefined) delete presentation.viewId; else presentation.viewId = viewId;
+    if (viewId !== undefined) session.meta.presentation = { ...presentation, viewId };
+    else if (Object.keys(presentation).length) session.meta.presentation = presentation;
+    else delete session.meta.presentation;
+    this.touchSession(session);
+    return true;
+  }
+
   patchSessionMetadata(session: StellaSession, patch: SessionMetadataPatch): void {
     this.sessionRuntime.assertAvailable(session);
     patchSessionMetadata(session, patch);

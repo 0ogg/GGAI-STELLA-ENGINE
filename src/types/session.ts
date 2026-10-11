@@ -168,7 +168,7 @@ export interface SessionMeta {
   series?: SessionSeriesLink;
   mode: SessionMode;
   /** Display choice only. Legacy mode continues to own generation/interaction semantics. */
-  presentation?: { viewId: string };
+  presentation?: { viewId?: string };
   /**
    * 집필 프로(PRO) 세션 표시 — mode 는 "novel" 그대로 두고 이 플래그로만 구분한다.
    * PRO 가 비활성인 환경(개인 플러그인 없음)에서는 무시되어 일반 소설 세션으로 열린다

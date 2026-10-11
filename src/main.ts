@@ -105,6 +105,7 @@ import {
   registerSessionHostViewType,
 } from "./views/session-host";
 import { SessionPresentationRegistry, type SessionPresentation } from "./session/presentation-registry";
+import { connectSessionView, SESSION_VIEW_API_VERSION, type SessionViewConnection } from "./session/view-sdk";
 import type { SessionMeta } from "./types/session";
 import { SessionView, type SessionViewCommand } from "./views/session-view";
 import { ProSessionView } from "./views/pro-session-view";
@@ -338,6 +339,8 @@ export default class StellaEnginePlugin extends Plugin {
   /** 확장 탭 설정 패널 레지스트리. 내장/외부 패널 모두 `registerSettingsPanel()` 로 등록. */
   settingsPanels!: SettingsPanelRegistry;
   private sessionPresentations = new SessionPresentationRegistry();
+  private sessionViewConnections = new Set<SessionViewConnection>();
+  private sessionViewApiClosed = false;
   /** 확장 모듈 레지스트리 — 컨텍스트 기여 / 생성-완료 훅 / 로어북 선택 대체. */
   extensions!: StellaExtensionRegistry;
   /** 영속 플러그인 설정. onload 초반에 loadData 로 채움. */
@@ -436,6 +439,11 @@ export default class StellaEnginePlugin extends Plugin {
     this.addSettingTab(new StellaSettingTab(this.app, this));
 
     // 4. View 등록 (plugin 인스턴스 주입 — view 가 store/ai 접근)
+    this.sessionViewApiClosed = false;
+    this.register(() => {
+      this.sessionViewApiClosed = true;
+      [...this.sessionViewConnections].forEach(connection => connection.dispose());
+    });
     this.registerSessionPresentation({ id: "stella:novel", viewType: VIEW_TYPE_SESSION, interactionModes: ["novel", "textgame"] });
     this.registerSessionPresentation({ id: "stella:chat", viewType: VIEW_TYPE_CHAT_SESSION, interactionModes: ["chat"] });
     this.registerSessionPresentation({ id: "stella:pro", viewType: VIEW_TYPE_PRO_SESSION, interactionModes: ["novel", "textgame"], requiresPro: true });
@@ -1811,6 +1819,17 @@ export default class StellaEnginePlugin extends Plugin {
       // 읽기 실패 → 소설 뷰가 기존 에러 처리를 담당
     }
     return VIEW_TYPE_SESSION;
+  }
+
+  readonly sessionViewApiVersion = SESSION_VIEW_API_VERSION;
+
+  /** Public SDK connection; disposal is also tied to engine unload. */
+  async connectSessionView(file: string) {
+    if (this.sessionViewApiClosed) throw new Error("세션 화면 API가 종료되었습니다.");
+    const connection = await connectSessionView(this.store, file, () => this.sessionViewConnections.delete(connection));
+    if (this.sessionViewApiClosed) { connection.dispose(); throw new Error("세션 화면 API가 종료되었습니다."); }
+    this.sessionViewConnections.add(connection);
+    return connection;
   }
 
   /** The owning extension registers its Obsidian view factory and implements SessionHostView. */

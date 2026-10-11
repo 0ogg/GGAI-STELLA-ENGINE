@@ -38,6 +38,15 @@ try {
       applyMacros, attachTapToEdit, beginEdit, Notice, IDLE_COMMIT_MS} = deps;
     return new class { ${translationMethods} };
   };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  const sdkSource = await readFile("src/examples/session-sdk-view.ts", "utf8");
+  const sdkAst = ts.createSourceFile("sdk.ts", sdkSource, ts.ScriptTarget.Latest, true);
+  const sdkClass = sdkAst.statements.find(ts.isClassDeclaration).getText(sdkAst).replace(/^export /, "");
+  probe += ts.transpileModule(`window.createSdkViewProbe = (deps, engine) => {
+    const {ItemView, Notice, SessionSdkEditor, EditGuard, runWhenImeIdle} = deps;
+    const SDK_EXAMPLE_VIEW = "stella-sdk-example";
+    ${sdkClass}
+    return new SessionSdkExampleView({}, engine);
+  };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
   const chatEditNames = new Set(["beginTranslationBubbleEdit", "commitTranslationBubbleEdit"]);
   const chatEditMethods = klass.members.filter(m => m.name && chatEditNames.has(m.name.getText(parsed))).map(m => m.getText(parsed)).join("\n");
   probe += ts.transpileModule(`window.createChatTranslationProbe = (deps) => {
