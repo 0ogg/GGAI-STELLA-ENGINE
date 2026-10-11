@@ -53,7 +53,7 @@ try {
     const {projectTranslationDocument, tokenizeParagraphs, translationStamp, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits} = deps;
     return new class { ${chatEditMethods} };
   };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  await writeFile(path.join(dir, "test.html"), `<!doctype html><body><script>${(probe + script).replace(/<\/script/gi, "<\\/script")}</script></body>`);
+  await writeFile(path.join(dir, "test.html"), `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><body><script>${(probe + script).replace(/<\/script/gi, "<\\/script")}</script></body>`);
   processHandle = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", `--user-data-dir=${path.join(dir, "profile")}`, "--remote-debugging-port=0", "about:blank"], { windowsHide: true, stdio: "ignore" });
   let port;
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -66,6 +66,12 @@ try {
   let id = 0; const pending = new Map();
   connection.addEventListener("message", event => { const data = JSON.parse(event.data); if (data.id) { pending.get(data.id)?.(data); pending.delete(data.id); } });
   const call = (method, params = {}) => new Promise(resolve => { const requestId = ++id; pending.set(requestId, resolve); connection.send(JSON.stringify({ id: requestId, method, params })); });
+  if (process.env.STELLA_BROWSER_PROFILE === "mobile") {
+    const metrics = await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    if (metrics.error) throw new Error(JSON.stringify(metrics.error));
+    const touch = await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+    if (touch.error) throw new Error(JSON.stringify(touch.error));
+  }
   await call("Page.navigate", { url: pathToFileURL(path.join(dir, "test.html")).href });
   let passed = false;
   for (let attempt = 0; attempt < 300; attempt++) {
@@ -79,6 +85,8 @@ try {
     await delay(100);
   }
   if (!passed) throw new Error("Helper browser timed out");
+  const measured = await call("Runtime.evaluate", { expression: "JSON.stringify(window.sessionPerformance)", returnByValue: true });
+  console.log("SESSION_PERFORMANCE " + measured.result?.result?.value);
   await call("Browser.close");
   console.log("Browser: linked translation editor 3k paragraphs, DOM/caret/IME/conflict preservation and actual chat edit parity; chat 1k rows, novel 30k paragraphs, Helper isolation passed");
 } finally {
