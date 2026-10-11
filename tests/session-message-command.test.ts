@@ -10,6 +10,7 @@ import { applySessionEdit } from "../src/session/edit-command";
 import { SessionDocumentCache } from "../src/session/document-cache";
 import { SessionRangeSources } from "../src/session/range-anchor";
 import * as translationTools from "../src/util/translate-paragraphs";
+import * as translationCommands from "../src/session/translation-command";
 
 function fixture(mode = "chat"): StellaSession {
   return JSON.parse(JSON.stringify({
@@ -147,7 +148,7 @@ async function main() {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     });
     const exports: any = {};
-    vm.runInNewContext(output.outputText, { exports, ...sessionText, ...translationTools,
+    vm.runInNewContext(output.outputText, { exports, ...sessionText, ...translationTools, ...translationCommands,
       isSessionGenerating: () => false, reportSessionFailure: () => {},
       uuidv4: () => "host-node", CHAT_MESSAGE_SEPARATOR: "\n\n", Notice: class {} });
     return exports.Host.prototype[name];
@@ -258,7 +259,15 @@ async function main() {
     host.session.nodes.root.patches = [{ op: "append", spans: [{ author: "ai", text: "First\n\nSecond\n\nThird" }] }];
     host.baselineSpans = sessionText.buildSpans(host.session);
     host.baselineText = sessionText.spansToText(host.baselineSpans);
-    host.translations = { paragraphs: {}, pendingReflections: { second: { source: "Second", text: "둘" } } };
+    host.translations = { schemaVersion: 1, paragraphs: {}, proDraft: "초고", pendingReflections: { second: { source: "Second", text: "둘" } } };
+    host.proSavedDraft = "초고";
+    host.store.applyTranslationCommand = (_f: string, doc: any, command: any, source: any) => {
+      const prepared = translationCommands.prepareTranslationCommand(doc, command);
+      if (!prepared.ok) return prepared;
+      if (source) { const accepted = host.store.applySessionEdit(source.session, source.command); if (!accepted.ok) return accepted; }
+      translationCommands.publishTranslationCommand(doc, prepared);
+      return { ok: true, value: prepared.value };
+    };
     host.proPendingDraft = "초고"; host.proPendingEl = { textContent: "초고" };
     host.rangeCoversElement = (_r: unknown, el: any) => el.full;
     host.selectionOffsetsWithin = () => ({ start: 0, end: 1 });
@@ -269,6 +278,7 @@ async function main() {
       { hash: "first", offset: 0, source: "First", baseline: "첫글", el: { textContent: "첫글", full: false } },
       { hash: "second", offset: 7, source: "Second", baseline: "둘", el: { textContent: "둘", full: true } },
     ];
+    for (const b of blocks as any[]) b.stamp = translationCommands.translationStamp(host.translations, b.hash);
     const before = JSON.stringify(host.translations);
     await hostMethod("src/views/session-view.ts", "performTranslationStructuralDelete").call(host, {}, blocks, true);
     assert.equal(sessionText.spansToText(sessionText.buildSpans(host.session)), rejected ? host.baselineText : "First\n\nThird");
@@ -279,7 +289,7 @@ async function main() {
       assert.deepEqual(host.calls, []);
     } else {
       assert.ok(host.calls.includes("translations"));
-      assert.ok(!host.translations.pendingReflections.second);
+      assert.ok(!host.translations.pendingReflections?.second);
     }
   }
 

@@ -3,6 +3,8 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { projectTranslationDocument } from "../src/session/translation-document";
+import { translationStamp } from "../src/session/translation-command";
+import { openTranslationEdit } from "../src/session/translation-editor";
 import { createEmptySessionTranslations } from "../src/types/media";
 import { getActiveTranslation, legacyParagraphKey, lastParagraphSource, tokenizeParagraphs } from "../src/util/translate-paragraphs";
 
@@ -85,7 +87,7 @@ function methods(file: string, names: string[]) {
   const klass = parsed.statements.find(ts.isClassDeclaration)!;
   return klass.members.filter(m => m.name && names.includes(m.name.getText(parsed))).map(m => m.getText(parsed)).join("\n");
 }
-const scope: any = { exports: {}, projectTranslationDocument, tokenizeParagraphs, applyMacros: (text: string) => text };
+const scope: any = { exports: {}, projectTranslationDocument, translationStamp, openTranslationEdit, tokenizeParagraphs, applyMacros: (text: string) => text };
 vm.runInNewContext(ts.transpileModule(`export class Probe {
   ${methods("src/views/session-view.ts", ["syncTranslationBlocks"])}
   ${methods("src/views/chat-session-view.ts", ["translatedTextOf"])}
@@ -96,10 +98,10 @@ const small = "one\ntwo", smallTokens = tokenizeParagraphs(small), smallData = f
 Object.assign(probe, { translations: smallData, proPendingEl: null, displayMacroCtx: {},
   getParagraphTokens: () => smallTokens, bidirectionalWriting: () => false, translationPlanMatches: () => true,
   captureTranslationCaret: () => ({ saved: true }), restoreTranslationCaret: () => restores++,
-  appendMarkdownRun: (el: any, text: string) => { el.text = text; writes++; },
+  appendMarkdownRun: (el: any, text: string) => { el.textContent = text; writes++; },
   translationBlocks: projectTranslationDocument(smallTokens, null).paragraphs.map(p => ({
     hash: p.hash, source: p.source, offset: p.sourceFrom, baseline: p.source,
-    el: { empty() {}, toggleClass() {} },
+    el: { textContent: p.source, empty() {}, toggleClass() {} },
   })),
 });
 assert.equal(probe.syncTranslationBlocks(), true);

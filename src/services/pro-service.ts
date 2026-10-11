@@ -15,6 +15,7 @@
  */
 
 import { Notice } from "obsidian";
+import { translationStamp, type TranslationOperation } from "../session/translation-command";
 import type StellaEnginePlugin from "../main";
 import { VIEW_TYPE_PRO_FOCUS } from "../constants";
 import { ProGlossaryService } from "./pro-glossary-service";
@@ -33,12 +34,9 @@ import {
   mergeLorebookIds,
 } from "../util/media-lorebook";
 import {
-  clearPendingReflections,
   collectParagraphs,
   lastParagraphSource,
   parseTranslationResponse,
-  recordTranslationVariant,
-  resolvePendingEditVariants,
   tokenizeParagraphs,
 } from "../util/translate-paragraphs";
 import {
@@ -66,6 +64,8 @@ export interface ProConvertResult {
   errors: string[];
   /** 사용자가/Core 가 취소한 경우 true (오류 아님 — 입력을 보존하고 조용히 멈춤). */
   cancelled?: boolean;
+  /** Accepted draft baseline, not a disk-atomicity guarantee. */
+  draftAfter?: string;
 }
 
 /**
@@ -173,7 +173,7 @@ export class ProService {
       const translations =
         await this.plugin.store.getSessionTranslations(sessionFile);
       if (translations.displayMode !== "translation") {
-        translations.displayMode = "translation";
+        this.plugin.store.requireTranslationCommand(sessionFile, translations, { operations: [{ type: "display", mode: "translation" }] });
         await this.plugin.store.saveSessionTranslations(sessionFile, translations);
       }
     }
@@ -259,7 +259,7 @@ export class ProService {
   async convertAndSplice(
     sessionFile: string,
     ops: ProSpliceOp[],
-    opts?: { origin?: string }
+    opts?: { origin?: string; beforeCommit?: () => void | Promise<void>; onAccepted?: (draft: string) => void }
   ): Promise<ProConvertResult> {
     if (ops.length === 0) return fail("반영할 내용이 없습니다.");
     if (!this.plugin.ai.isAvailable()) {
@@ -330,6 +330,12 @@ export class ProService {
     const translations =
       await this.plugin.store.getSessionTranslations(sessionFile);
 
+    const reflectedHashes = sorted.flatMap(op => op.from === op.to ? [] :
+      collectParagraphs(baseline.slice(op.from, op.to), lastParagraphSource(baseline.slice(0, op.from))).map(p => p.hash));
+    const expected = reflectedHashes.map(hash => ({ hash, stamp: translationStamp(translations, hash) }));
+    const appendOp = sorted.find(op => op.from === baseline.length && op.to === baseline.length);
+    const initialDraft = translations.proDraft ?? "";
+
     // 장면 전환(***) 등 리터럴 문단만 있으면 변환할 write 세그먼트가 없다 —
     // AI 호출 없이 그대로 접합한다 (왕복 변환으로 씨름하지 않는다).
     let assemblies: ProConvertAssembly[];
@@ -386,11 +392,7 @@ export class ProService {
       patches,
       createdAt: Date.now(),
     };
-    const accepted = this.plugin.store.applySessionEdit(session, {
-      id: node.id, expectedLeafId, expectedText: baseline,
-      kind, patches, createdAt: node.createdAt,
-    });
-    if (!accepted.ok) return fail("본문이 변경되었거나 생성 중이어서 반영을 취소했습니다. 초고는 그대로 남아 있습니다.");
+    const operations: TranslationOperation[] = [];
 
     // 짝 먼저 저장 — 세션 저장 직후 뷰가 번역 보기를 재구성할 때 authored 짝이
     // 이미 있어야 저자의 한국어가 곧바로 보인다 (영어가 스치듯 보이는 것 방지).
@@ -414,12 +416,9 @@ export class ProService {
         if (!token || token.kind !== "paragraph" || token.source !== pair.en) return;
         if (seen.has(token.hash)) return;
         seen.add(token.hash);
-        recordTranslationVariant(translations, {
-          hash: token.hash,
-          source: pair.en,
-          text: pair.ko,
-          kind: "authored",
-        });
+        operations.push({ type: "record", input: {
+          hash: token.hash, source: pair.en, text: pair.ko, kind: "authored",
+        } });
       });
       spliced += en;
       cursor = Math.max(cursor, op.to);
@@ -427,31 +426,25 @@ export class ProService {
     // 반영된 옛 영어 문단(교체 대상)의 "반영 대기"(active=user-edit) 표시 해제 —
     // 나중에 그 문단이 있는 옛 노드로 되돌아가도 다시 재변환(재생성)되지 않게 한다
     // (전 노드 복귀 사고). append(초고)는 옛 문단이 없으므로 대상 아님.
-    const reflectedHashes: string[] = [];
-    for (const op of sorted) {
-      if (op.from === baseline.length && op.to === baseline.length) continue;
-      // 앞 문단을 함께 넘겨야 본문 전체 기준 키와 같아진다(구간만 떼어 계산하면 어긋남).
-      const prev = lastParagraphSource(baseline.slice(0, op.from));
-      for (const p of collectParagraphs(baseline.slice(op.from, op.to), prev)) {
-        reflectedHashes.push(p.hash);
-      }
+    try { await opts?.beforeCommit?.(); }
+    catch { return fail("변환 중 편집 충돌이 발생해 반영을 중단했습니다. 작성한 내용을 보관해 주세요."); }
+    operations.push({ type: "resolve", hashes: reflectedHashes }, { type: "clear-pending", hashes: reflectedHashes });
+    if (appendOp) {
+      // A suffix added during conversion is safe; editing the submitted prefix is not.
+      if (initialDraft.startsWith(appendOp.ko) && !(translations.proDraft ?? "").startsWith(appendOp.ko))
+        return fail("변환 중 초고가 수정되어 반영을 취소했습니다. 수정한 초고는 남아 있습니다.");
+      operations.push({ type: "consume-draft", prefix: appendOp.ko });
     }
-    resolvePendingEditVariants(translations, reflectedHashes);
-    // 반영 대기함 정리 — 성공한 문단의 대기 건 제거 + 끝 초고는 소비한 프리픽스만큼
-    // 잘라낸다 (변환 실패/명령 거절은 여기 도달하지 않아 대기함이 그대로 남는다).
-    clearPendingReflections(translations, reflectedHashes);
-    const appendOp = sorted.find(
-      (op) => op.from === baseline.length && op.to === baseline.length
-    );
-    if (appendOp && translations.proDraft !== undefined) {
-      const rest = translations.proDraft.startsWith(appendOp.ko)
-        ? translations.proDraft.slice(appendOp.ko.length).replace(/^\n+/, "")
-        : translations.proDraft;
-      if (rest === "") delete translations.proDraft;
-      else translations.proDraft = rest;
-    }
+    const accepted = this.plugin.store.applyTranslationCommand(sessionFile, translations, { expected, operations }, {
+      session, command: { id: node.id, expectedLeafId, expectedText: baseline, kind, patches, createdAt: node.createdAt },
+    });
+    if (!accepted.ok) return fail("원문이나 번역이 변경되어 반영을 취소했습니다. 초고는 그대로 남아 있습니다.");
     // Both accepted in-memory documents must enter the retryable write queue even
     // if the first save fails. This is not a two-file disk transaction.
+    // Reconcile the local author buffer at memory approval, not after slow disk writes.
+    // Even a UI conflict must not prevent either accepted document entering the save queues.
+    let uiError: unknown;
+    try { opts?.onAccepted?.(accepted.value.draft); } catch (err) { uiError = err; }
     try {
       await this.plugin.store.saveSessionTranslations(sessionFile, translations, {
         origin: opts?.origin,
@@ -461,9 +454,10 @@ export class ProService {
         origin: opts?.origin,
       });
     }
+    if (uiError) throw uiError;
     // 용어집 자동 수집 — 방금 늘어난 짝을 보고 주기가 찼으면 백그라운드로 스캔.
     void this.glossary.scanIfNeeded(sessionFile);
-    return { ok: true, errors: [] };
+    return { ok: true, errors: [], draftAfter: accepted.value.draft };
   }
 
   /**
@@ -500,6 +494,9 @@ export class ProService {
       this.plugin.ai.getDefaultGenerationProfile();
     if (!profile) return fail("집필 변환에 사용할 모델 프로필이 없습니다.");
 
+    const expectedLeafId = session.meta.activeLeafId;
+    // body-raw: source revision check and persisted translation keys, never AI prompt context.
+    const sourceBaseline = spansToText(buildSpans(session));
     // 문체/언어 참조 = 지금까지의 챗 로그 꼬리 — 출력 언어는 원장이 정한다 (§1.5).
     // "AI에게 숨김" 메시지는 제외 (AI 에게 가는 자료라 전송본과 같은 기준).
     const baseline = await sendableTextOf(this.plugin.store, sessionFile, session);
@@ -533,10 +530,14 @@ export class ProService {
       assemblies = request.perOp.map((p) => assembleProConversion(p, new Map()));
     }
 
+    // body-raw: reject stale async pairing before any translation mutation.
+    if (session.meta.activeLeafId !== expectedLeafId || spansToText(buildSpans(session)) !== sourceBaseline)
+      return fail("변환 중 원문이 변경되어 전송하지 않았습니다. 입력은 그대로 남아 있습니다.");
+    const operations: TranslationOperation[] = [];
     // 짝 저장 — 챗 번역 보기에서 이 메시지가 내가 쓴 문장 그대로 보이게.
     // 이 메시지는 로그 끝에 붙으므로 앞 문단 = 지금 로그의 마지막 문단.
     const seen = new Set<string>();
-    let prevSource = lastParagraphSource(baseline);
+    let prevSource = lastParagraphSource(sourceBaseline);
     for (const assembly of assemblies) {
       const tokens = tokenizeParagraphs(assembly.englishText, prevSource).filter(
         (t) => t.kind === "paragraph"
@@ -546,15 +547,14 @@ export class ProService {
         if (!token || token.kind !== "paragraph" || token.source !== pair.en) return;
         if (seen.has(token.hash)) return;
         seen.add(token.hash);
-        recordTranslationVariant(translations, {
-          hash: token.hash,
-          source: pair.en,
-          text: pair.ko,
-          kind: "authored",
-        });
+        operations.push({ type: "record", input: {
+          hash: token.hash, source: pair.en, text: pair.ko, kind: "authored",
+        } });
       });
       prevSource = lastParagraphSource(assembly.englishText) || prevSource;
     }
+    const accepted = this.plugin.store.applyTranslationCommand(sessionFile, translations, { operations });
+    if (!accepted.ok) return fail("세션 연결이나 번역이 변경되어 전송하지 않았습니다. 입력은 그대로 남아 있습니다.");
     await this.plugin.store.saveSessionTranslations(sessionFile, translations, {
       origin: opts?.origin,
     });

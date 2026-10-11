@@ -65,7 +65,7 @@ function createTranslationExtension(): StellaExtension {
       if (session.meta.mode !== "chat" && r.updatedHashes.length > 0) {
         const latest = await plugin.store.getSessionTranslations(sessionFile);
         if (latest.displayMode !== "translation") {
-          latest.displayMode = "translation";
+          plugin.store.requireTranslationCommand(sessionFile, latest, { operations: [{ type: "display", mode: "translation" }] });
           await plugin.store.saveSessionTranslations(sessionFile, latest);
         }
       }

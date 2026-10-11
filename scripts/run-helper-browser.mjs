@@ -22,10 +22,27 @@ try {
   const klass = parsed.statements.find(ts.isClassDeclaration);
   const names = new Set(["renderMessages", "renderBubbleNotes", "setBubbleDisplay"]);
   const methods = klass.members.filter(m => m.name && names.has(m.name.getText(parsed))).map(m => m.getText(parsed)).join("\n");
-  const probe = ts.transpileModule(`window.createChatRenderProbe = (deps) => {
+  let probe = ts.transpileModule(`window.createChatRenderProbe = (deps) => {
     const {buildChatMessages, planSessionRender, reconcileHelperRows, nodeSpeakerName, isNodeHidden,
       dayKeyOf, formatDateDivider, renderThumb, setIcon, notesOfNode, createNoteWidgetEl} = deps;
     return new class { ${methods} };
+  };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  const novelSource = await readFile("src/views/session-view.ts", "utf8");
+  const novelAst = ts.createSourceFile("novel.ts", novelSource, ts.ScriptTarget.Latest, true);
+  const novelClass = novelAst.statements.find(ts.isClassDeclaration);
+  const translationNames = new Set(["renderTranslationBlocks", "rebuildTranslationPanel", "syncTranslationBlocks", "translationPlanMatches", "baselineParagraphPlan",
+    "captureTranslationCaret", "restoreTranslationCaret", "caretOffsetWithin", "setCaretWithin", "flushTranslationEdits", "scheduleTranslationCommit"]);
+  const translationMethods = novelClass.members.filter(m => m.name && translationNames.has(m.name.getText(novelAst))).map(m => m.getText(novelAst)).join("\n");
+  probe += ts.transpileModule(`window.createTranslationProbe = (deps) => {
+    const {projectTranslationDocument, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, translationStamp,
+      applyMacros, attachTapToEdit, beginEdit, Notice, IDLE_COMMIT_MS} = deps;
+    return new class { ${translationMethods} };
+  };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  const chatEditNames = new Set(["beginTranslationBubbleEdit", "commitTranslationBubbleEdit"]);
+  const chatEditMethods = klass.members.filter(m => m.name && chatEditNames.has(m.name.getText(parsed))).map(m => m.getText(parsed)).join("\n");
+  probe += ts.transpileModule(`window.createChatTranslationProbe = (deps) => {
+    const {projectTranslationDocument, tokenizeParagraphs, translationStamp, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits} = deps;
+    return new class { ${chatEditMethods} };
   };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
   await writeFile(path.join(dir, "test.html"), `<!doctype html><body><script>${(probe + script).replace(/<\/script/gi, "<\\/script")}</script></body>`);
   processHandle = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", `--user-data-dir=${path.join(dir, "profile")}`, "--remote-debugging-port=0", "about:blank"], { windowsHide: true, stdio: "ignore" });
@@ -54,7 +71,7 @@ try {
   }
   if (!passed) throw new Error("Helper browser timed out");
   await call("Browser.close");
-  console.log("Browser: chat 1k rows / one-row append-edit, media, focus, scroll, scope and stream; novel 30k paragraphs/200k-character line, input/copy/widgets; Helper isolation/bridge/DOM preservation passed");
+  console.log("Browser: linked translation editor 3k paragraphs, DOM/caret/IME/conflict preservation and actual chat edit parity; chat 1k rows, novel 30k paragraphs, Helper isolation passed");
 } finally {
   connection?.close();
   processHandle?.kill();

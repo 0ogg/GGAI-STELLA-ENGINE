@@ -3,6 +3,8 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { setTranslationDraft } from "../src/session/translation-draft-command";
+import { prepareTranslationCommand, publishTranslationCommand } from "../src/session/translation-command";
+import { buildTranslationEditCommand, acceptTranslationEdits } from "../src/session/translation-editor";
 import { createEmptySessionTranslations } from "../src/types/media";
 
 const translations = createEmptySessionTranslations();
@@ -30,13 +32,13 @@ function methods(file: string, names: string[]) {
 }
 class TFile {}
 const notices: string[] = [];
-const scope: any = { exports: {}, setTranslationDraft, TFile,
+const scope: any = { exports: {}, spansToText: () => "", setTranslationDraft, prepareTranslationCommand, publishTranslationCommand, buildTranslationEditCommand, acceptTranslationEdits, TFile,
   Notice: class { constructor(text: string) { notices.push(text); } }, window: { clearTimeout() {} } };
 vm.runInNewContext(ts.transpileModule(`export class StoreProbe {
-  ${methods("src/state/store.ts", ["setSessionTranslationDraft"])}
+  ${methods("src/state/store.ts", ["setSessionTranslationDraft", "applyTranslationCommand", "requireTranslationCommand"])}
 }
 export class ViewProbe {
-  ${methods("src/views/session-view.ts", ["commitProDraft", "flushTranslationEdits", "syncBidirectionalDraft", "handleExternalTranslationsChange"])}
+  ${methods("src/views/session-view.ts", ["commitProDraft", "flushTranslationEdits", "syncBidirectionalDraft", "handleExternalTranslationsChange", "applyProConversionResult"])}
 }`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, scope);
 
 async function main() {
@@ -65,11 +67,11 @@ async function main() {
   await view.handleExternalTranslationsChange();
   assert.equal(view.proSavedDraft, "local\n", "external dirty update must not silently advance CAS baseline");
   assert.equal(renders, 0, "external dirty update must not rebuild the editor");
-  assert.throws(() => view.flushTranslationEdits(), /Translation draft conflict/);
+  assert.throws(() => view.flushTranslationEdits(), /stale-draft/);
   assert.equal(JSON.stringify(translations), preserved);
   assert.equal(view.proPendingDraft, "local continued");
   assert.equal(paragraphCommits, 0, "draft rejection precedes paragraph mutation");
-  assert.equal(saves, 1); assert.equal(notices.length, 1);
+  assert.equal(saves, 1);
   view.bidirectionalWriting = () => false;
   assert.throws(() => view.syncBidirectionalDraft(), /Translation draft conflict/);
   assert.equal(view.proRenderedBidirectional, true, "failed mode transition does not abandon visible local draft");
@@ -92,7 +94,21 @@ async function main() {
   store.translationsBySessionFile.set("moved/session.json", translations); view.sessionFile = "moved/session.json";
   view.flushTranslationEdits();
   assert.equal(translations.proDraft, "next"); assert.equal(view.proSavedDraft, "next");
-  console.log("Translation draft command: CAS, no loss, actual store ownership and native view conflict/clean adoption/mode/rename guards passed");
+  for (const [full, saved, accepted, wanted] of [
+    ["초고", "초고", "다른 창이 덧붙인 꼬리", "다른 창이 덧붙인 꼬리"],
+    ["초고로컬 꼬리", "초고", "", "로컬 꼬리"],
+    ["수정한 초고", "초고", "", "수정한 초고"],
+  ]) {
+    translations.proDraft = accepted;
+    Object.assign(view, { session: {}, proInFlightTailPrefix: "초고", proPendingDraft: full, proSavedDraft: saved,
+      readProPendingText: () => full, proPendingEl: null, unlockProOps() {}, refreshDisplayBaseline() {},
+      activeScroller: () => null, renderBodySpans() {}, updateToolbar() {}, translationViewActive: false });
+    store.getSessionSpans = () => [];
+    view.applyProConversionResult(accepted);
+    assert.equal(view.proPendingDraft, wanted);
+    assert.equal(translations.proDraft ?? "", wanted, "accepted prefix never overwrites remote suffix or loses local edits");
+  }
+  console.log("Translation draft command: CAS, actual store/view ownership, conflict, rename, PRO local/remote suffix adoption passed");
 }
 void main().catch(error => { console.error(error); process.exitCode = 1; });
 

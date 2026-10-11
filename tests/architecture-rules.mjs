@@ -262,14 +262,14 @@ for (const [filename, methods] of [
   for (const method of methods) {
     const start = source.indexOf("  private async " + method + "(");
     const body = source.slice(start, source.indexOf("\n  }", start));
-    assert.match(body, /this\.store\.applySessionEdit\(/);
+    assert.match(body, method === "performTranslationStructuralDelete" ? /this\.store\.applyTranslationCommand\(/ : /this\.store\.applySessionEdit\(/);
     assert.doesNotMatch(body, /this\.session\.nodes\[[^\]]+\]\s*=|this\.session\.meta\.activeLeafId\s*=/);
   }
 }
 
 {
   const source = readFileSync(path.join(root, "src", "services", "pro-service.ts"), "utf8");
-  assert.match(source, /\.store\.applySessionEdit\(/);
+  assert.match(source, /\.store\.applyTranslationCommand\(/);
   assert.doesNotMatch(source, /session\.nodes\[[^\]]+\]\s*=|session\.meta\.activeLeafId\s*=/);
 }
 {
@@ -387,6 +387,25 @@ for (const file of [
   assert.doesNotMatch(validity, /vault\.(?:modify|create|trash|rename)\(|saveSession/);
   assert.doesNotMatch(adapter, /from ["']obsidian|\bbuildSpans\(|\.meta\.mode|document\.createElement/,
     "addon envelope does not depend on mode, DOM or whole-body reconstruction");
+}
+// Session translation writers share store approval; utility mutation is internal staging only.
+for (const relative of ["src/views/session-view.ts", "src/views/chat-session-view.ts",
+  "src/services/pro-service.ts", "src/services/translation-service.ts",
+  "src/views/detail/bidirectional-settings.ts", "src/extensions/translation-extension.ts"]) {
+  const source = readFileSync(path.join(root, relative), "utf8");
+  assert.doesNotMatch(source, /\b(?:recordTranslationVariant|setActiveTranslationVariant|resolvePendingEditVariants|discardPendingReflections|upsertPendingReflection|pushTranslationUndoEntry|undoLastTranslation|redoLastTranslation)\s*\(/,
+    relative + ": translation writes must use store commands");
+}
+{
+  const source = readFileSync(path.join(root, "src/state/store.ts"), "utf8");
+  const start = source.indexOf("  applyTranslationCommand(");
+  assert.ok(start >= 0);
+  const body = source.slice(start, source.indexOf("\n  }", start));
+  const prepare = body.indexOf("prepareTranslationCommand(");
+  const edit = body.indexOf("this.applySessionEdit(");
+  const publish = body.indexOf("publishTranslationCommand(");
+  assert.ok(prepare >= 0 && edit > prepare && publish > edit, "prepare translation, approve source, then publish");
+  assert.doesNotMatch(body, /\bawait\b/, "two-document memory approval cannot yield");
 }
 console.log("architecture rules harness passed");
 

@@ -70,6 +70,8 @@ import { HelperRuntime } from "../services/helper-runtime";
 import { reconcileHelperRows } from "../util/helper-rows";
 import { planSessionRender } from "../session/render-plan";
 import { projectTranslationDocument } from "../session/translation-document";
+import { translationStamp } from "../session/translation-command";
+import { openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, type LinkedTranslationEdit } from "../session/translation-editor";
 import { splitHelperHtml, type HelperMessage } from "../util/helper-frame";
 import { runQuickReplyScript } from "../services/qr-runner";
 import { attachCodeCopyButtons } from "../util/code-copy";
@@ -100,11 +102,8 @@ import {
 } from "../util/session-tree";
 import {
   collectUntranslatedParagraphs,
-  getActiveTranslation,
   lastParagraphSource,
-  recordTranslationVariant,
   tokenizeParagraphs,
-  upsertPendingReflection,
 } from "../util/translate-paragraphs";
 import type { ProSpliceOp } from "../services/pro-service";
 import {
@@ -305,8 +304,9 @@ export class ChatSessionView extends ItemView {
   private followTail = true;
   /** 번역 보기 수정 상태 — 수정칸이 열린 말풍선 하나만 (닫을 때 커밋 후 해제). */
   private trEdit: {
+    source?: { expectedLeafId: string; expectedText: string };
     bubble: HTMLElement;
-    blocks: { hash: string; source: string; baseline: string; el: HTMLElement }[];
+    blocks: { hash: string; source: string; stamp: string; edit: LinkedTranslationEdit; baseline: string; el: HTMLElement }[];
     timer: number | null;
   } | null = null;
 
@@ -2437,7 +2437,7 @@ export class ChatSessionView extends ItemView {
     const translations =
       this.translations ??
       (await this.store.getSessionTranslations(this.sessionFile));
-    translations.displayMode = active ? "translation" : "source";
+    this.store.requireTranslationCommand(this.sessionFile, translations, { operations: [{ type: "display", mode: active ? "translation" : "source" }] });
     this.translations = translations;
     this.translationViewActive = active;
     await this.store.saveSessionTranslations(this.sessionFile, translations, {
@@ -3134,6 +3134,7 @@ export class ChatSessionView extends ItemView {
 
   private attachTranslationBubbleEditing(bubble: HTMLElement): void {
     bubble.addEventListener("input", () => {
+      for (const b of this.trEdit?.blocks ?? []) b.edit.text = b.el.textContent ?? b.edit.text;
       if (this.guard.isComposing) return; // IME 조합 중 커밋 금지
       this.scheduleTranslationBubbleCommit();
     });
@@ -3155,7 +3156,7 @@ export class ChatSessionView extends ItemView {
         window.clearTimeout(st.timer);
         st.timer = null;
       }
-      void this.commitTranslationBubbleEdit();
+      void this.commitTranslationBubbleEdit().catch(err => new Notice(err instanceof Error ? err.message : String(err)));
     });
   }
 
@@ -3167,32 +3168,31 @@ export class ChatSessionView extends ItemView {
   ): void {
     bubble.empty();
     const blocks: {
+      edit: LinkedTranslationEdit;
+      stamp: string;
       hash: string;
       source: string;
       baseline: string;
       el: HTMLElement;
     }[] = [];
-    for (const token of tokenizeParagraphs(sourceText, prevSource)) {
+    for (const token of projectTranslationDocument(tokenizeParagraphs(sourceText, prevSource), this.translations).segments) {
       if (token.kind === "separator") {
         const sep = bubble.createSpan({ cls: "ggai-chat-tr-sep" });
         sep.setAttr("contenteditable", "false");
         sep.setText(token.text);
         continue;
       }
-      const active = this.translations
-        ? getActiveTranslation(this.translations, token.hash, token.source)
-        : null;
-      // 빈(공백뿐인) 번역은 없는 것으로 취급 — 원문을 편집 대상으로 보여준다.
-      const baseline =
-        active && active.text.trim() !== "" ? active.text : token.source;
+      const baseline = token.text;
       const span = bubble.createSpan({
         cls: "ggai-chat-tr-para",
         attr: { "data-paragraph-hash": token.hash },
       });
       span.setText(baseline);
-      blocks.push({ hash: token.hash, source: token.source, baseline, el: span });
+      blocks.push({ hash: token.hash, source: token.source, stamp: this.translations ? translationStamp(this.translations, token.hash) : "", edit: openTranslationEdit(token, this.translations), baseline, el: span });
     }
-    this.trEdit = { bubble, blocks, timer: null };
+    this.trEdit = { bubble, blocks, timer: null, source: this.session ? {
+      expectedLeafId: this.session.meta.activeLeafId, expectedText: this.store.getSessionText(this.session),
+    } : undefined };
   }
 
   private scheduleTranslationBubbleCommit(): void {
@@ -3201,7 +3201,8 @@ export class ChatSessionView extends ItemView {
     if (st.timer != null) window.clearTimeout(st.timer);
     st.timer = window.setTimeout(() => {
       if (this.trEdit === st) st.timer = null;
-      void this.commitTranslationBubbleEdit();
+      if (this.guard.isComposing) return; // compositionend schedules the completed input.
+      void this.commitTranslationBubbleEdit().catch(err => new Notice(err instanceof Error ? err.message : String(err)));
     }, EDIT_COMMIT_DEBOUNCE_MS);
   }
 
@@ -3209,7 +3210,7 @@ export class ChatSessionView extends ItemView {
   private async commitTranslationBubbleEdit(): Promise<void> {
     const st = this.trEdit;
     if (!st || !this.sessionFile || !this.translations) return;
-    let changed = false;
+    const edits: { block: typeof st.blocks[number]; text: string }[] = [];
     for (const b of st.blocks) {
       // 편집 영역에서 떨어져 나간 스팬(브라우저 정규화)은 읽지 않는다.
       if (!st.bubble.contains(b.el)) continue;
@@ -3217,20 +3218,18 @@ export class ChatSessionView extends ItemView {
       if (text === b.baseline) continue;
       // 내용 있던 문단 → 빈 값은 정규화 아티팩트로 보고 저장하지 않는다.
       if (text.trim() === "" && b.baseline.trim() !== "") continue;
-      recordTranslationVariant(this.translations, {
-        hash: b.hash,
-        source: b.source,
-        text,
-        kind: "user-edit",
-      });
-      // 양방향 번역 — 수정을 반영 대기함에 실체로 기록한다(재시작/실패에도 생존).
-      if (this.bidirectional()) {
-        upsertPendingReflection(this.translations, b.hash, b.source, text);
-      }
-      b.baseline = text;
-      changed = true;
+      edits.push({ block: b, text });
     }
-    if (!changed) return;
+    if (!edits.length) return;
+    for (const { block: b, text } of edits) b.edit.text = text;
+    const command = buildTranslationEditCommand(edits.map(e => e.block.edit), this.bidirectional());
+    command.source = st.source;
+    this.store.requireTranslationCommand(this.sessionFile, this.translations, command);
+    acceptTranslationEdits(edits.map(e => e.block.edit), this.translations);
+    for (const { block: b, text } of edits) {
+      b.baseline = text;
+      b.stamp = b.edit.stamp;
+    }
     await this.store.saveSessionTranslations(this.sessionFile, this.translations, {
       origin: this.storeOrigin,
     });

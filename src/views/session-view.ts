@@ -16,6 +16,8 @@ import { AIService, type GenerationProfileLite } from "../services/ai-service";
 import type { ProSpliceOp } from "../services/pro-service";
 import { StellaStore, type SessionChangeDetail } from "../state/store";
 import { projectTranslationDocument } from "../session/translation-document";
+import { openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, type LinkedTranslationEdit } from "../session/translation-editor";
+import { translationStamp, type TranslationOperation } from "../session/translation-command";
 import type {
   Patch,
   SessionNode,
@@ -115,13 +117,8 @@ import {
   getPendingReflection,
   hasTranslation,
   lastParagraphSource,
-  clearPendingReflections,
-  recordTranslationVariant,
-  redoLastTranslation,
   takeRecentParagraphsByChars,
   tokenizeParagraphs,
-  undoLastTranslation,
-  upsertPendingReflection,
   type ParagraphToken,
 } from "../util/translate-paragraphs";
 import type {
@@ -179,6 +176,8 @@ const IDLE_COMMIT_MS = 1500;
 
 /** 번역 뷰의 문단 편집 블록 하나 (translationBlocks 항목). */
 interface TranslationBlock {
+  edit: LinkedTranslationEdit;
+  stamp: string;
   hash: string;
   source: string;
   baseline: string;
@@ -192,7 +191,7 @@ interface TranslationBlock {
  * `focused` = 재렌더 직전에 편집면이 포커스를 갖고 있었는가(그때만 되돌린다).
  */
 type TranslationCaret =
-  | ({ focused: boolean } & ({ draft: number } | { hash: string; offset: number }))
+  | ({ focused: boolean } & ({ draft: number } | { hash: string; occurrence: number; element: HTMLElement; offset: number }))
   | null;
 /**
  * 일괄 번역이 이 분량을 넘으면 실행 전 확인 다이얼로그 (실수로 전체 텍스트 전송 방지).
@@ -3691,7 +3690,7 @@ export class SessionView extends ItemView {
     if (!this.sessionFile) return;
     const media =
       this.translations ?? (await this.store.getSessionTranslations(this.sessionFile));
-    media.displayMode = this.translationViewActive ? "translation" : "source";
+    this.store.requireTranslationCommand(this.sessionFile, media, { operations: [{ type: "display", mode: this.translationViewActive ? "translation" : "source" }] });
     this.translations = media;
     await this.saveTranslationsSuppressed();
   }
@@ -3720,6 +3719,7 @@ export class SessionView extends ItemView {
    */
   private renderTranslationBlocks(opts?: { force?: boolean }): void {
     if (this.translationRendering) return;
+    if (this.deferWhileComposing("translation-editor", () => this.renderTranslationBlocks(opts))) return;
     this.translationRendering = true;
     try {
       this.rebuildTranslationPanel(opts?.force === true);
@@ -3823,24 +3823,42 @@ export class SessionView extends ItemView {
         : this.bodyWrapEl ?? this.contentEl;
     const scrollTop = scroller.scrollTop;
 
-    root.empty();
-    this.clearTranslationBlocks();
+    const reusable = new Map<string, HTMLElement[]>();
+    for (const b of this.translationBlocks) {
+      const key = JSON.stringify([b.hash, b.source, b.baseline]);
+      const list = reusable.get(key) ?? []; list.push(b.el); reusable.set(key, list);
+    }
+    const separators = new Map<string, HTMLElement[]>();
+    for (const el of Array.from(this.translationEditEl?.querySelectorAll<HTMLElement>(":scope > .ggai-tr-sep") ?? [])) {
+      const key = el.textContent ?? "", list = separators.get(key) ?? [];
+      list.push(el); separators.set(key, list);
+    }
+    const children: HTMLElement[] = [];
+    const oldPending = this.proPendingEl;
+    this.translationBlocks = [];
 
     // 번역 뷰 전체가 하나의 편집 영역 — 문단을 넘는 드래그 선택이 되고, 편집도
     // 본문과 똑같이 자연스럽다. 문단 텍스트는 편집 상태를 상속하고, 구분자(줄바꿈)와
     // 재번역 버튼은 contenteditable=false 원자 위젯이라 caret 이 그 안으로 들어가지
     // 않아 편집이 항상 문단 안에서만 일어난다.
-    const editEl = root.createEl("div", { cls: "ggai-tr-edit" });
+    let editEl = this.translationEditEl;
+    if (!editEl || editEl.parentElement !== root) {
+    editEl = root.createEl("div", { cls: "ggai-tr-edit" });
     editEl.setAttr("contenteditable", "plaintext-only");
     editEl.setAttr("spellcheck", "false");
     this.translationEditEl = editEl;
     attachTapToEdit(editEl); // 본문과 같은 모바일 탭 게이트
     editEl.addEventListener("input", () => {
+      const focus = root.ownerDocument.getSelection()?.focusNode;
+      const block = focus ? this.translationBlocks.find(b => b.el.contains(focus)) : undefined;
+      if (block) block.edit.text = block.el.textContent ?? block.edit.text;
       this.restoreMissingProPending();
       this.scheduleTranslationCommit();
       if (this.bidirectionalWriting()) this.onProPendingInput();
     });
-    editEl.addEventListener("blur", () => this.flushTranslationEdits());
+    editEl.addEventListener("blur", () => {
+      try { this.flushTranslationEdits(); } catch (err) { new Notice(err instanceof Error ? err.message : String(err)); }
+    });
     // 문단 통째 삭제 = 원문(본문)에서도 삭제 — 양방향 번역과 무관한 번역 보기의 기본
     // 동작이다(끄고 켜는 것에 따라 지운 문단이 되살아나면 안 된다).
     editEl.addEventListener("keydown", (e) => this.onTranslationDeleteKeydown(e));
@@ -3851,13 +3869,17 @@ export class SessionView extends ItemView {
     editEl.addEventListener("beforeinput", (e) =>
       this.onTranslationBeforeInput(e as InputEvent)
     );
+    }
 
+    this.translationEditSource = { expectedLeafId: this.session.meta.activeLeafId, expectedText: this.baselineText };
     const document = projectTranslationDocument(this.getParagraphTokens(), this.translations);
     for (const token of document.segments) {
       if (token.kind === "separator") {
-        const sep = editEl.createEl("span", { cls: "ggai-tr-sep" });
+        const sep = separators.get(token.text)?.shift() ?? root.ownerDocument.createElement("span");
+        sep.className = "ggai-tr-sep";
         sep.setAttr("contenteditable", "false");
-        sep.setText(token.text);
+        if (sep.textContent !== token.text) sep.setText(token.text);
+        children.push(sep);
         continue;
       }
       const active = token.translation;
@@ -3872,19 +3894,23 @@ export class SessionView extends ItemView {
       // 저장으로 오인되지 않는다. 편집 후 저장되는 variant text 도 이 표시 텍스트다.
       const baseline = applyMacros(rawText, this.displayMacroCtx);
 
-      const span = editEl.createEl("span", {
-        cls: "ggai-tr-paragraph",
-        attr: { "data-paragraph-hash": token.hash },
-      });
-      this.appendMarkdownRun(span, baseline, "", false);
-      // 집필 프로 — 직접 수정돼 영어판 반영을 기다리는 문단 표시(불변식: active=user-edit).
-      if (this.bidirectionalWriting() && translated && active!.kind === "user-edit") {
-        span.addClass("ggai-tr-propending-block");
+      const key = JSON.stringify([token.hash, token.source, baseline]);
+      let span = reusable.get(key)?.shift();
+      if (!span) {
+        span = root.ownerDocument.createElement("span");
+        span.className = "ggai-tr-paragraph";
+        span.setAttr("data-paragraph-hash", token.hash);
+        this.appendMarkdownRun(span, baseline, "", false);
       }
+      children.push(span);
+      // 집필 프로 — 직접 수정돼 영어판 반영을 기다리는 문단 표시(불변식: active=user-edit).
+      span.toggleClass("ggai-tr-propending-block", this.bidirectionalWriting() && translated && active!.kind === "user-edit");
 
       const block = {
+        edit: openTranslationEdit(token, this.translations, baseline),
         hash: token.hash,
         source: token.source,
+        stamp: this.translations ? translationStamp(this.translations, token.hash) : "",
         baseline,
         offset: token.sourceFrom,
         el: span,
@@ -3897,9 +3923,19 @@ export class SessionView extends ItemView {
     // (보기 전환·재렌더 같은 "내가 시키지 않은" 순간에 AI 가 도는 원인이었다) —
     // 대기함에 그대로 있다가 이어쓰기를 누를 때 한 번에 반영된다.
     if (this.bidirectionalWriting()) {
-      this.renderProPendingRegion(editEl);
+      if (oldPending && oldPending.textContent === this.proPendingDraft) this.proPendingEl = oldPending;
+      else this.renderProPendingRegion(editEl);
+      if (this.proPendingEl) children.push(this.proPendingEl);
     } else {
       this.proPendingEl = null;
+    }
+    // Reconcile in place. Existing paragraph nodes and the editing host stay connected.
+    const wanted = new Set<Node>(children);
+    for (const child of Array.from(editEl.childNodes)) if (!wanted.has(child)) child.remove();
+    let cursor = editEl.firstChild;
+    for (const child of children) {
+      if (child === cursor) cursor = cursor.nextSibling;
+      else editEl.insertBefore(child, cursor);
     }
     // 인라인 위젯(번역 패널) — 스크롤 복원 전에 꽂아 높이를 이전과 같게.
     this.renderInlineWidgets();
@@ -3938,6 +3974,9 @@ export class SessionView extends ItemView {
       );
       const pending =
         this.bidirectionalWriting() && translated && active!.kind === "user-edit";
+      if ((block.el.textContent ?? "") !== block.baseline) continue;
+      block.stamp = this.translations ? translationStamp(this.translations, block.hash) : "";
+      block.edit = openTranslationEdit(paragraph, this.translations, next);
       block.el.toggleClass("ggai-tr-propending-block", pending);
       if (next === block.baseline) continue;
       block.el.empty();
@@ -3945,6 +3984,8 @@ export class SessionView extends ItemView {
       block.baseline = next;
       changed = true;
     }
+    if (this.session && blocks.every(b => (b.el.textContent ?? "") === b.baseline))
+      this.translationEditSource = { expectedLeafId: this.session.meta.activeLeafId, expectedText: this.baselineText };
     if (changed) this.restoreTranslationCaret(caret);
     return true;
   }
@@ -3965,7 +4006,7 @@ export class SessionView extends ItemView {
       b.el.contains(range.startContainer)
     );
     if (!block) return null;
-    return { focused, hash: block.hash, offset: this.caretOffsetWithin(block.el) };
+    return { focused, hash: block.hash, occurrence: this.translationBlocks.filter(b => b.hash === block.hash).indexOf(block), element: block.el, offset: this.caretOffsetWithin(block.el) };
   }
 
   /**
@@ -3985,9 +4026,12 @@ export class SessionView extends ItemView {
       this.setCaretInProPending(caret.draft);
       return;
     }
-    const block = this.translationBlocks.find((b) => b.hash === caret.hash);
+    const block = this.translationBlocks.find(b => b.el === caret.element)
+      ?? this.translationBlocks.filter(b => b.hash === caret.hash)[caret.occurrence];
     if (block) this.setCaretWithin(block.el, caret.offset);
   }
+
+  private translationEditSource: { expectedLeafId: string; expectedText: string } | undefined;
 
   private clearTranslationBlocks(): void {
     if (this.translationCommitTimer != null) {
@@ -4006,45 +4050,9 @@ export class SessionView extends ItemView {
     }
     this.translationCommitTimer = window.setTimeout(() => {
       this.translationCommitTimer = null;
-      this.flushTranslationEdits();
+      if (isImeComposing()) { runWhenImeIdle(() => this.scheduleTranslationCommit()); return; }
+      try { this.flushTranslationEdits(); } catch (err) { new Notice(err instanceof Error ? err.message : String(err)); }
     }, IDLE_COMMIT_MS);
-  }
-
-  /**
-   * 문단 스팬의 현재 텍스트를 새 user-edit 번역 variant 로 기록 (translations 동기 변경).
-   * 변경이 없으면 false. 저장(saveTranslationsSuppressed)은 호출자가 처리.
-   */
-  private commitTranslationEditSync(block: {
-    hash: string;
-    source: string;
-    baseline: string;
-    el: HTMLElement;
-    timer: number | null;
-  }): boolean {
-    if (!this.translations) return false;
-    // 편집 영역에서 떨어져 나간 스팬(브라우저 정규화)은 읽지 않는다 — 오독으로 번역이
-    // 통째로 지워지던 회귀 방지.
-    if (this.translationEditEl && !this.translationEditEl.contains(block.el)) {
-      return false;
-    }
-    // 재번역 버튼(svg 아이콘뿐)은 textContent 에 안 잡히므로 문단 텍스트만 읽힌다.
-    const text = block.el.textContent ?? "";
-    if (text === block.baseline) return false;
-    // 내용이 있던 문단이 빈 값으로 바뀌는 건 정규화 아티팩트로 보고 저장하지 않는다.
-    if (text.trim() === "" && block.baseline.trim() !== "") return false;
-    recordTranslationVariant(this.translations, {
-      hash: block.hash,
-      source: block.source,
-      text,
-      kind: "user-edit",
-    });
-    // 집필 — 수정을 반영 대기함에도 실체로 기록한다. 재렌더/재시작/변환 실패
-    // 어디에서도 "영어판 반영 대상"이라는 사실이 사라지지 않는다.
-    if (this.bidirectionalWriting()) {
-      upsertPendingReflection(this.translations, block.hash, block.source, text);
-    }
-    block.baseline = text;
-    return true;
   }
 
   /** Preserve the local draft/baseline on rejection so callers cannot redraw it away. */
@@ -4067,13 +4075,19 @@ export class SessionView extends ItemView {
       window.clearTimeout(this.translationCommitTimer);
       this.translationCommitTimer = null;
     }
-    // 입력마다 동기화한 proPendingDraft를 사용한다. DOM이 한 박자 낡아도 초고를 보존한다.
-    // Reject draft conflicts before mutating paragraph variants or clearing the editor.
-    let changed = this.bidirectionalWriting() ? this.commitProDraft(this.proPendingDraft) : false;
-    for (const block of this.translationBlocks) {
-      if (this.commitTranslationEditSync(block)) changed = true;
-    }
-    if (changed) {
+    if (!this.sessionFile || !this.translations) return;
+    const edits = this.translationBlocks.filter(b => this.translationEditEl?.contains(b.el));
+    for (const b of edits) b.edit.text = b.el.textContent ?? b.edit.text;
+    const command = buildTranslationEditCommand(edits.map(b => b.edit), this.bidirectionalWriting());
+    if (command.operations.length) command.source = this.translationEditSource;
+    const draftChanged = this.bidirectionalWriting() && this.proPendingDraft !== this.proSavedDraft;
+    if (draftChanged) command.operations.unshift({ type: "draft", expectedDraft: this.proSavedDraft, draft: this.proPendingDraft });
+    if (!command.operations.length) return;
+    this.store.requireTranslationCommand(this.sessionFile, this.translations, command);
+    acceptTranslationEdits(edits.map(b => b.edit), this.translations);
+    for (const b of edits) { b.baseline = b.edit.baseline; b.stamp = b.edit.stamp; }
+    if (draftChanged) this.proSavedDraft = this.proPendingDraft;
+    {
       void this.saveTranslationsSuppressed();
       this.updateViewToggleBtn();
       // 양방향 — 방금 커밋된 수정 문단을 "반영 대기"로 표시만 한다. 실제 반영은
@@ -4558,6 +4572,10 @@ export class SessionView extends ItemView {
     try {
       const r = await this.plugin.pro.convertAndSplice(this.sessionFile, ops, {
         origin: this.storeOrigin,
+        beforeCommit: () => new Promise<void>((resolve, reject) => runWhenImeIdle(() => {
+          try { this.onProPendingInput(); this.flushTranslationEdits(); resolve(); } catch (err) { reject(err); }
+        })),
+        onAccepted: draft => this.applyProConversionResult(draft),
       });
       if (!r.ok) {
         this.unlockProOps();
@@ -4573,7 +4591,6 @@ export class SessionView extends ItemView {
         );
         return false;
       }
-      this.applyProConversionResult();
       return true;
     } catch (err) {
       this.unlockProOps();
@@ -4589,7 +4606,7 @@ export class SessionView extends ItemView {
    * (origin = 이 뷰라 외부 이벤트로는 안 돌아온다). 여기서 baseline 재계산 + 재렌더
    * + 남은 초고/커서 복원까지 마친다 (afterLeafChange 의 로컬 재구성 패턴).
    */
-  private applyProConversionResult(): void {
+  private applyProConversionResult(draftAfter?: string): void {
     if (!this.session) return;
     // 남은 초고와 커서 위치 회수 — 변환에 실려 간 프리픽스만 덜어낸다. 변환 중에도
     // 초고 영역은 편집 가능하므로(잠그지 않는다) 그 사이 이어 쓴 꼬리가 그대로 남는다.
@@ -4605,15 +4622,16 @@ export class SessionView extends ItemView {
       caretInRemainder = Math.max(0, this.caretOffsetWithin(pending) - consumed);
     }
     // 확정된 프리픽스가 개행으로 끝났으니 remainder 선두의 남은 개행은 정리한다.
-    remainder = remainder.replace(/^\n+/, "");
+    if (consumed > 0) remainder = remainder.replace(/^\n+/, "");
+    // A clean local buffer adopts the accepted remainder (which may include another window\'s suffix).
+    // Never rewrite that newer shared draft with the old local copy after a successful conversion.
+    if (draftAfter !== undefined && full === this.proSavedDraft) remainder = draftAfter;
     this.proPendingDraft = remainder;
     // 대기함의 초고도 남은 분량으로 맞춘다 (서비스가 소비 프리픽스를 잘랐지만,
     // 변환 중 이어 쓴 꼬리는 뷰만 안다). 저장은 다음 flush 가 맡는다.
-    if (this.translations) {
-      if (remainder === "") delete this.translations.proDraft;
-      else this.translations.proDraft = remainder;
-      // This legacy successful-PRO writer remains until the conversion command migration.
-      this.proSavedDraft = remainder;
+    if (this.translations && draftAfter !== undefined) {
+      this.proSavedDraft = draftAfter;
+      if (this.commitProDraft(remainder)) void this.saveTranslationsSuppressed();
     }
     this.unlockProOps();
 
@@ -4757,12 +4775,16 @@ export class SessionView extends ItemView {
     }
 
     // 원문 명령이 거절되면 번역·초고도 그대로 둔다. 승인 전에는 변경을 모으기만 한다.
-    const applyTranslationChanges: Array<() => void> = [];
+    const translationOps: TranslationOperation[] = [];
+    const partialTexts = new Map<TranslationBlock, string>();
+    let nextDraft = this.proPendingDraft;
+    let sourceCommand: import("../session/edit-command").SessionEditCommand | undefined;
     // 초고 영역 — 선택에 걸친 부분을 초고에서 잘라낸다.
     if (pendingHit && this.proPendingEl) {
       const draft = this.proPendingEl.textContent ?? this.proPendingDraft;
       const { start, end } = this.selectionOffsetsWithin(range, this.proPendingEl);
-      applyTranslationChanges.push(() => { this.proPendingDraft = draft.slice(0, start) + draft.slice(end); });
+      nextDraft = draft.slice(0, start) + draft.slice(end);
+      translationOps.push({ type: "draft", expectedDraft: this.proSavedDraft, draft: nextDraft });
     }
 
     // 문단 분류: 전부 선택 = 구조 삭제 / 부분 선택(양끝) = 한국어 수정본으로.
@@ -4781,20 +4803,10 @@ export class SessionView extends ItemView {
       if (remain.trim() === "") {
         fullyCovered.push(b); // 남는 게 없으면 통째 삭제로 승격
       } else {
-        applyTranslationChanges.push(() => {
-          recordTranslationVariant(this.translations!, {
-            hash: b.hash,
-            source: b.source,
-            text: remain,
-            kind: "user-edit",
-          });
-          // 부분 삭제로 생긴 수정본도 대기함에 실체로 — 반영 전 유실 방지.
-          // (대기함은 양방향 번역의 원장 반영 큐다. 꺼져 있으면 번역문 수정으로만 남는다.)
-          if (this.bidirectionalWriting()) {
-            upsertPendingReflection(this.translations!, b.hash, b.source, remain);
-          }
-          b.baseline = remain;
-        });
+        partialTexts.set(b, remain);
+        translationOps.push({ type: "record", input: {
+          hash: b.hash, source: b.source, text: remain, kind: "user-edit",
+        }, pending: this.bidirectionalWriting() });
         translationsChanged = true;
         if (!caretInBlock) caretInBlock = { hash: b.hash, offset: start };
       }
@@ -4804,10 +4816,7 @@ export class SessionView extends ItemView {
     if (fullyCovered.length > 0) {
       // 지워지는 문단의 반영 대기 건도 함께 정리 (유령 대기 방지).
       if (this.translations.pendingReflections) {
-        applyTranslationChanges.push(() => clearPendingReflections(
-          this.translations!,
-          fullyCovered.map((b) => b.hash)
-        ));
+        translationOps.push({ type: "clear-pending", hashes: fullyCovered.map(b => b.hash) });
         translationsChanged = true;
       }
       fullyCovered.sort((a, b) => a.offset - b.offset);
@@ -4843,18 +4852,34 @@ export class SessionView extends ItemView {
           .map((r) => ({ op: "delete" as const, from: r.from, to: r.to })),
         createdAt: Date.now(),
       };
-      const accepted = this.store.applySessionEdit(this.session, {
+      sourceCommand = {
         id: node.id, expectedLeafId: node.parent!, expectedText: this.baselineText,
         kind: "user-edit", patches: node.patches, createdAt: node.createdAt,
-      });
-      if (!accepted.ok) {
-        new Notice("본문이 변경되었거나 생성 중이어서 삭제를 취소했습니다.");
-        return;
-      }
+      };
     }
-    for (const apply of applyTranslationChanges) apply();
-    if (fullyCovered.length > 0) await this.persistSession("문단 삭제 저장 실패");
-    if (translationsChanged) await this.saveTranslationsSuppressed();
+    const accepted = this.store.applyTranslationCommand(this.sessionFile, this.translations, {
+      expected: hit.map(b => ({ hash: b.hash, stamp: b.stamp })),
+      operations: translationOps,
+    }, sourceCommand ? { session: this.session, command: sourceCommand } : undefined);
+    if (!accepted.ok) {
+      new Notice("원문이나 번역이 변경되어 삭제를 취소했습니다. 작성 중인 내용은 유지합니다.");
+      return;
+    }
+    this.proPendingDraft = nextDraft;
+    if (pendingHit) this.proSavedDraft = nextDraft;
+    // Rebuild must not recommit stale DOM after the accepted structural transaction.
+    for (const b of hit) {
+      const partial = partialTexts.get(b);
+      if (partial !== undefined) b.el.textContent = partial;
+      b.baseline = b.el.textContent ?? b.baseline;
+      b.stamp = translationStamp(this.translations, b.hash);
+      if (b.edit) { b.edit.baseline = b.baseline; b.edit.text = b.baseline; b.edit.stamp = b.stamp; }
+    }
+    try {
+      if (fullyCovered.length > 0) await this.persistSession("문단 삭제 저장 실패");
+    } finally {
+      if (translationsChanged || pendingHit) await this.saveTranslationsSuppressed();
+    }
 
     // 로컬 재구성 + 커서를 삭제 지점의 다음 문단 머리로.
     const caretOffset = Math.min(...hit.map((b) => b.offset));
@@ -5111,7 +5136,7 @@ export class SessionView extends ItemView {
     const translations =
       this.translations ??
       (await this.store.getSessionTranslations(this.sessionFile));
-    const result = undoLastTranslation(translations);
+    const result = this.store.requireTranslationCommand(this.sessionFile, translations, { operations: [{ type: "undo" }] }).undo;
     if (!result) {
       new Notice("되돌릴 번역이 없습니다.");
       return;
@@ -5136,7 +5161,7 @@ export class SessionView extends ItemView {
     const translations =
       this.translations ??
       (await this.store.getSessionTranslations(this.sessionFile));
-    const result = redoLastTranslation(translations);
+    const result = this.store.requireTranslationCommand(this.sessionFile, translations, { operations: [{ type: "redo" }] }).redo;
     if (!result) {
       new Notice("다시 적용할 번역이 없습니다.");
       return;
@@ -5917,7 +5942,7 @@ export class SessionView extends ItemView {
         const anchor = this.currentAnchor();
         this.translations = await this.store.getSessionTranslations(this.sessionFile);
         this.translationViewActive = true;
-        this.translations.displayMode = "translation";
+        this.store.requireTranslationCommand(this.sessionFile, this.translations, { operations: [{ type: "display", mode: "translation" }] });
         await this.saveTranslationsSuppressed();
         this.applyDisplayMode();
         if (anchor) this.restoreToAnchor(anchor);
@@ -6317,7 +6342,7 @@ export class SessionView extends ItemView {
         const anchor = this.currentAnchor();
         this.translations = await this.store.getSessionTranslations(this.sessionFile);
         this.translationViewActive = true;
-        this.translations.displayMode = "translation";
+        this.store.requireTranslationCommand(this.sessionFile, this.translations, { operations: [{ type: "display", mode: "translation" }] });
         await this.saveTranslationsSuppressed();
         this.applyDisplayMode();
         if (anchor) this.restoreToAnchor(anchor);

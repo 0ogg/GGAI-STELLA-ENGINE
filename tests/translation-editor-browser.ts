@@ -1,0 +1,101 @@
+import { projectTranslationDocument } from "../src/session/translation-document";
+import { openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits } from "../src/session/translation-editor";
+import { prepareTranslationCommand, publishTranslationCommand, translationStamp } from "../src/session/translation-command";
+import { createEmptySessionTranslations } from "../src/types/media";
+import { tokenizeParagraphs, getActiveTranslation } from "../src/util/translate-paragraphs";
+
+const assert = (ok: unknown, message: string) => { if (!ok) throw new Error("Translation editor: " + message); };
+export async function testTranslationEditor() {
+  (HTMLElement.prototype as any).empty = function() { this.replaceChildren(); };
+  const root = document.createElement("div"); document.body.append(root);
+  root.style.cssText = "height:260px;width:640px;overflow:auto;white-space:pre-wrap";
+  const doc = createEmptySessionTranslations();
+  let source = Array.from({length: 3000}, (_, i) => "문단 " + i).join("\n");
+  let saves = 0, composing = false, deferred: (() => void) | null = null;
+  const deps = { projectTranslationDocument, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, translationStamp,
+    applyMacros: (text: string) => text, attachTapToEdit() {}, beginEdit: (el: HTMLElement) => el.focus({ preventScroll: true }),
+    Notice: class {}, IDLE_COMMIT_MS: 1500 };
+  const view: any = (window as any).createTranslationProbe(deps);
+  Object.assign(view, { translationEl: root, session: { meta: { activeLeafId: "root" } }, sessionFile: "s", translations: doc, outputMode: "split-h",
+    translationBlocks: [], translationEditEl: null, proPendingEl: null, proPendingDraft: "", proSavedDraft: "", translationCommitTimer: null,
+    displayMacroCtx: {}, translationRendering: false, getParagraphTokens: () => tokenizeParagraphs(source),
+    bidirectionalWriting: () => false, appendMarkdownRun: (el: HTMLElement, text: string) => { el.textContent = text; },
+    renderInlineWidgets() {}, renderAiStartMarkerTranslation() {}, updateViewToggleBtn() {}, isProPendingBlock: () => false,
+    restoreMissingProPending() {}, onTranslationDeleteKeydown() {}, onTranslationBeforeInput() {},
+    scheduleProConvert() {}, saveTranslationsSuppressed: async () => { saves++; },
+    deferWhileComposing: (_key: string, run: () => void) => { if (!composing) return false; deferred = run; return true; },
+    store: { requireTranslationCommand: (_file: string, data: any, command: any) => {
+      const result = prepareTranslationCommand(data, command);
+      if (!result.ok) throw new Error(result.reason);
+      publishTranslationCommand(data, result); return result.value;
+    } },
+  });
+  Object.defineProperty(view, "baselineText", { get: () => source });
+  view.renderTranslationBlocks();
+  const host = view.translationEditEl as HTMLElement, first = view.translationBlocks[0].el as HTMLElement;
+  const middle = view.translationBlocks[100].el as HTMLElement;
+  host.focus(); document.getSelection()!.collapse(middle.firstChild, 2);
+  root.scrollTop = 1500;
+  const keptTop = root.scrollTop;
+  source += "\n끝 추가";
+  const mutations = new MutationObserver(() => {}); mutations.observe(host, { childList: true });
+  view.renderTranslationBlocks();
+  const removed = mutations.takeRecords().flatMap(r => Array.from(r.removedNodes));
+  assert(view.translationEditEl === host && first.isConnected && view.translationBlocks[0].el === first, "structural append keeps host and unchanged paragraph nodes");
+  assert(!removed.includes(first) && !removed.includes(middle), "unchanged paragraphs never detach");
+  assert(document.activeElement === host && document.getSelection()!.anchorNode === middle.firstChild, "focus/caret survives structural append");
+  assert(root.scrollTop === keptTop, "reading scroll survives");
+  middle.firstChild!.textContent = "직접 수정😀";
+  document.getSelection()!.collapse(middle.firstChild, 4);
+  host.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "😀" }));
+  assert(view.translationBlocks[100].edit.text === "직접 수정😀", "input lives in shared edit buffer");
+  view.flushTranslationEdits();
+  const key = view.translationBlocks[100].hash;
+  assert(getActiveTranslation(doc, key)?.text === "직접 수정😀" && saves === 1, "actual novel flush uses common command");
+  middle.firstChild!.textContent = "local conflict";
+  const external = prepareTranslationCommand(doc, { operations: [{ type: "record", input: { hash: key, source: view.translationBlocks[100].source, text: "외부 수정" } }] });
+  if (!external.ok) throw Error("setup");
+  publishTranslationCommand(doc, external);
+  view.renderTranslationBlocks(); // same layout: dirty node must remain untouched
+  assert(middle.textContent === "local conflict", "external repaint does not erase dirty text");
+  let rejected = false; try { view.flushTranslationEdits(); } catch { rejected = true; }
+  assert(rejected && middle.textContent === "local conflict" && getActiveTranslation(doc, key)?.text === "외부 수정", "conflict preserves both versions");
+  // Copy local text elsewhere, then represent the clean accepted state for subsequent lifecycle tests.
+  middle.textContent = view.translationBlocks[100].baseline;
+  view.renderTranslationBlocks();
+  composing = true; source += "\n조합 뒤 추가";
+  const count = view.translationBlocks.length;
+  view.renderTranslationBlocks();
+  assert(view.translationBlocks.length === count && deferred, "IME defers structural work before touching DOM");
+  composing = false; (deferred as (() => void) | null)?.();
+  assert(view.translationBlocks.length === count + 1, "composition completion resumes latest model");
+  mutations.disconnect();
+  // Repeated legacy keys must not restore the second occurrence's caret to the first.
+  source = "A\nB\nA\nB";
+  view.renderTranslationBlocks();
+  const repeated = view.translationBlocks[3].el;
+  host.focus(); document.getSelection()!.collapse(repeated.firstChild, 1);
+  view.renderTranslationBlocks({ force: true });
+  assert(document.getSelection()!.anchorNode === repeated.firstChild, "repeated key keeps its own occurrence caret");
+  root.remove();
+  const chat: any = (window as any).createChatTranslationProbe({ ...deps, tokenizeParagraphs });
+  const bubble = document.createElement("div"); document.body.append(bubble);
+  let reflections = 0;
+  Object.assign(chat, { sessionFile: "s", session: view.session, translations: doc,
+    store: { ...view.store, getSessionText: () => source, saveSessionTranslations: async () => { saves++; } },
+    bidirectional: () => true, scheduleBidiReflect: () => reflections++ });
+  chat.beginTranslationBubbleEdit(bubble, source, "");
+  const editBlock = chat.trEdit.blocks[1];
+  editBlock.el.textContent = "챗에서도 같은 편집";
+  await chat.commitTranslationBubbleEdit();
+  assert(getActiveTranslation(doc, editBlock.hash)?.text === "챗에서도 같은 편집" && reflections === 1, "actual chat edit uses same linked model and pending command");
+  const sameKey = doc.pendingReflections?.[editBlock.hash];
+  assert(sameKey?.ko === "챗에서도 같은 편집", "chat pending text matches novel command semantics");
+  editBlock.el.textContent = "남겨둘 챗 입력";
+  const stale = prepareTranslationCommand(doc, { operations: [{ type: "record", input: { hash: editBlock.hash, source: editBlock.source, text: "외부 챗 변경" } }] });
+  if (stale.ok) publishTranslationCommand(doc, stale);
+  let chatRejected = false;
+  try { await chat.commitTranslationBubbleEdit(); } catch { chatRejected = true; }
+  assert(chatRejected && editBlock.el.textContent === "남겨둘 챗 입력" && chat.trEdit, "chat conflict retains editor and local text");
+  bubble.remove();
+}

@@ -543,6 +543,7 @@ export function upsertPendingReflection(
   const map = (translations.pendingReflections ??= {});
   const prev = map[hash] ?? map[legacyParagraphKey(hash)];
   map[hash] = {
+    ...prev,
     ko,
     en: source,
     createdAt: prev?.createdAt ?? now,

@@ -4,10 +4,7 @@ import { DEFAULT_GLOSSARY_INTERVAL } from "../../services/pro-glossary-service";
 import type { ProActiveSettings } from "../../types/preset";
 import { PRO_STYLE_TAIL_CHARS_DEFAULT } from "../../services/pro-service";
 import { PRO_STYLE_PAIRS_DEFAULT } from "../../util/pro-convert";
-import {
-  discardPendingReflections,
-  summarizePendingReflections,
-} from "../../util/translate-paragraphs";
+import { summarizePendingReflections } from "../../util/translate-paragraphs";
 import { renderMediaModelPicker, renderMediaPromptPicker } from "./media-prompt-panel";
 import { renderEnableToggle, renderNumberRow } from "./setting-controls";
 
@@ -199,7 +196,7 @@ function renderPendingReflectionRow(
     btn.disabled = true;
     void (async () => {
       const translations = await plugin.store.getSessionTranslations(sessionFile);
-      const { paragraphs, draftChars } = discardPendingReflections(translations);
+      const { paragraphs, draftChars } = plugin.store.requireTranslationCommand(sessionFile, translations, { operations: [{ type: "discard-pending" }] }).discarded!;
       await plugin.store.saveSessionTranslations(sessionFile, translations);
       new Notice(
         `반영 대기를 취소했습니다 — 문단 ${paragraphs}개 · 초고 ${draftChars}자.`

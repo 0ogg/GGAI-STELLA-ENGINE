@@ -41,6 +41,7 @@ const testNames = [
   "translate-key-scope",
   "translation-document",
   "translation-draft-command",
+  "translation-command",
   "pending-reflections",
   "variables",
   "lorebook-template",

@@ -14,6 +14,7 @@
  */
 
 import type StellaEnginePlugin from "../main";
+import { translationStamp } from "../session/translation-command";
 import { isCancelledError } from "./ai-service";
 import { buildSpans, spansToText } from "../util/session-text";
 import { resolveMediaPrompt } from "../util/default-media-prompts";
@@ -31,8 +32,6 @@ import {
   collectUntranslatedParagraphs,
   formatTranslationContext,
   parseTranslationResponse,
-  pushTranslationUndoEntry,
-  recordTranslationVariant,
   TRANSLATION_CONTEXT_SETS_DEFAULT,
   TRANSLATION_IO_INSTRUCTIONS,
 } from "../util/translate-paragraphs";
@@ -109,6 +108,8 @@ export interface TranslateOptions {
 
 /** 미리보기 한 문단의 번역 결과 — 아직 translations.json 에 반영되지 않았다. */
 export interface TranslationPreviewItem {
+  /** Snapshot captured before requesting the preview; older callers may omit it. */
+  expectedStamp?: string;
   hash: string;
   source: string;
   translation: string;
@@ -496,6 +497,7 @@ export class TranslationService {
     // 집필 프로 — 저자 문단 쌍 문체 예시 (일괄 번역 경로와 동일 규칙).
     const previewTranslations =
       await this.plugin.store.getSessionTranslations(sessionFile);
+    const expected = new Map(targets.map(p => [p.hash, translationStamp(previewTranslations, p.hash)]));
     const pairsText = formatStylePairs(
       collectStylePairs(text, previewTranslations, setup.stylePairsMax),
       "enToKo"
@@ -543,7 +545,7 @@ export class TranslationService {
           }
           if (!chunkTargets.has(item.id)) continue;
           if (!item.translation.trim()) continue;
-          out.push({ hash: item.id, source, translation: item.translation });
+          out.push({ hash: item.id, source, translation: item.translation, expectedStamp: expected.get(item.id) });
         }
         return out;
       },
@@ -569,15 +571,16 @@ export class TranslationService {
     const translations = await this.plugin.store.getSessionTranslations(sessionFile);
     const undoItems: TranslationUndoItem[] = [];
     const updatedHashes: string[] = [];
-    for (const item of items) {
-      const prevActive = translations.paragraphs[item.hash]?.activeVariantId ?? "";
-      const variant = recordTranslationVariant(translations, {
-        hash: item.hash,
-        source: item.source,
-        text: item.translation,
-        modelProfileId: meta.modelProfileId,
-        promptId: meta.promptId,
-      });
+    const previous = items.map(item => translations.paragraphs[item.hash]?.activeVariantId ?? "");
+    const result = this.plugin.store.requireTranslationCommand(sessionFile, translations, {
+      expected: items.filter(item => item.expectedStamp !== undefined).map(item => ({ hash: item.hash, stamp: item.expectedStamp! })),
+      operations: items.map(item => ({ type: "record", input: {
+        hash: item.hash, source: item.source, text: item.translation,
+        modelProfileId: meta.modelProfileId, promptId: meta.promptId,
+      } })),
+    });
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i], prevActive = previous[i], variant = result.variants[i];
       undoItems.push({
         hash: item.hash,
         createdVariantIds: [variant.id],
@@ -586,7 +589,7 @@ export class TranslationService {
       updatedHashes.push(item.hash);
     }
     if (undoItems.length > 0) {
-      pushTranslationUndoEntry(translations, undoItems);
+      this.plugin.store.requireTranslationCommand(sessionFile, translations, { operations: [{ type: "push-undo", items: undoItems }] });
       await this.queueSaveTranslations(sessionFile, translations, meta.origin);
     }
     return { updatedHashes };
@@ -621,6 +624,7 @@ export class TranslationService {
     }
 
     const chunks = chunkParagraphs(targets, CHUNK_PARAGRAPHS, CHUNK_CHARS);
+    const expected = new Map(targets.map(p => [p.hash, translationStamp(translations, p.hash)]));
     // 오류 시 자동 재시도 옵션 + 이번 실행의 누적 오류 수 (10회 도달 시 중단).
     const updatedHashes: string[] = [];
     const errors: string[] = [];
@@ -685,13 +689,13 @@ export class TranslationService {
           // 되돌리기용: 이 문단을 이번 실행에서 처음 건드릴 때의 이전 active 를 기록.
           const prevActive =
             translations.paragraphs[item.id]?.activeVariantId ?? "";
-          const variant = recordTranslationVariant(translations, {
-            hash: item.id,
-            source,
-            text: item.translation,
-            modelProfileId: profile.id,
-            promptId: prompt.id,
+          const result = this.plugin.store.applyTranslationCommand(sessionFile, translations, {
+            expected: [{ hash: item.id, stamp: expected.get(item.id)! }],
+            operations: [{ type: "record", input: { hash: item.id, source, text: item.translation, modelProfileId: profile.id, promptId: prompt.id } }],
           });
+          if (!result.ok) { errors.push("번역 중 수정된 문단을 덮어쓰지 않았습니다."); continue; }
+          const variant = result.value.variants[0];
+          expected.set(item.id, translationStamp(translations, item.id));
           const undo = undoMap.get(item.id);
           if (undo) {
             undo.createdVariantIds.push(variant.id);
@@ -727,7 +731,7 @@ export class TranslationService {
         undoMap,
         ([hash, v]) => ({ hash, ...v })
       );
-      pushTranslationUndoEntry(translations, items);
+      this.plugin.store.requireTranslationCommand(sessionFile, translations, { operations: [{ type: "push-undo", items }] });
       await this.queueSaveTranslations(sessionFile, translations, opts?.origin);
     }
     return {

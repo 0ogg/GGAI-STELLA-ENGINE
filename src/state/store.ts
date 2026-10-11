@@ -49,6 +49,7 @@ import { patchSessionMetadata, selectSessionPersona, activeSessionSettingsPatch,
 import type { ActiveSettings } from "../types/preset";
 import { patchSessionControls, setSessionNodeFavorite, type SessionControlPatch } from "../session/control-command";
 import { setTranslationDraft, type SetTranslationDraft, type TranslationDraftResult } from "../session/translation-draft-command";
+import { prepareTranslationCommand, publishTranslationCommand, type TranslationCommand, type TranslationCommandResult, type TranslationOutcome } from "../session/translation-command";
 import { pruneSessionTree, type PruneSessionTree, type PruneSessionTreeResult } from "../session/tree-command";
 import { setSessionNodeSpeaker, type SetSessionNodeSpeaker, type SetSessionNodeSpeakerResult } from "../session/message-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
@@ -444,6 +445,7 @@ export class StellaStore extends Events {
 
   /** 세션 번역 (translations.json) 캐시 — key 는 sessionFile 경로. */
   private translationsBySessionFile = new Map<string, SessionTranslations>();
+  private translationReadEpoch = new Map<string, number>();
 
   /** 세션 요약 (summaries.json) 캐시 — key 는 sessionFile 경로. */
   private summariesBySessionFile = new Map<string, SessionSummaries>();
@@ -1543,6 +1545,9 @@ export class StellaStore extends Events {
   async getSessionTranslations(sessionFile: string): Promise<SessionTranslations> {
     const cached = this.translationsBySessionFile.get(sessionFile);
     if (cached) return cached;
+    const readEpoch = this.translationReadEpoch.get(sessionFile) ?? 0;
+    const owner = this.vault.getAbstractFileByPath(sessionFile);
+    if (!(owner instanceof TFile)) throw new Error("세션이 삭제되거나 이동되어 번역을 불러올 수 없습니다.");
     const path = translationsFileOfSessionFile(sessionFile);
     let translations = createEmptySessionTranslations();
     if (path) {
@@ -1554,9 +1559,14 @@ export class StellaStore extends Events {
           );
         } catch (err) {
           console.warn("[GGAI Stella] translations.json 로드 실패:", err);
+          throw new Error("번역 파일을 읽지 못했습니다. 빈 번역으로 덮어쓰지 않습니다.");
         }
       }
     }
+    const newer = this.translationsBySessionFile.get(sessionFile);
+    if (newer) return newer;
+    if ((this.translationReadEpoch.get(sessionFile) ?? 0) !== readEpoch) throw new Error("번역을 읽는 동안 파일이 바뀌었습니다. 다시 불러와 주세요.");
+    if (this.vault.getAbstractFileByPath(sessionFile) !== owner) throw new Error("번역을 읽는 동안 세션이 이동되거나 삭제되었습니다.");
     this.cacheTranslations(sessionFile, translations);
     return translations;
   }
@@ -1570,6 +1580,37 @@ export class StellaStore extends Events {
     return setTranslationDraft(translations, command);
   }
 
+  /** Validate both documents before publishing either. No await is allowed in this boundary. */
+  applyTranslationCommand(sessionFile: string, translations: SessionTranslations, command: TranslationCommand,
+    source?: { session: StellaSession; command: SessionEditCommand }): TranslationCommandResult {
+    if (this.translationFiles.get(translations) !== sessionFile
+      || this.translationsBySessionFile.get(sessionFile) !== translations
+      || !(this.vault.getAbstractFileByPath(sessionFile) instanceof TFile))
+      return { ok: false, reason: "detached-document" };
+    if (!command) return { ok: false, reason: "invalid-command" };
+    if (command.source) {
+      const session = this.sessionByFile.get(sessionFile);
+      if (!session || session.meta.activeLeafId !== command.source.expectedLeafId
+        || this.getSessionText(session) !== command.source.expectedText) return { ok: false, reason: "stale-source" };
+    }
+    const prepared = prepareTranslationCommand(translations, command);
+    if (!prepared.ok) return prepared;
+    if (source) {
+      if (this.sessionByFile.get(sessionFile) !== source.session) return { ok: false, reason: "detached-source" };
+      const accepted = this.applySessionEdit(source.session, source.command);
+      if (!accepted.ok) return { ok: false, reason: "stale-source" };
+    }
+    publishTranslationCommand(translations, prepared);
+    return { ok: true, value: prepared.value };
+  }
+
+  /** UI/service adapter: rejection aborts the caller before it clears local edits. */
+  requireTranslationCommand(sessionFile: string, translations: SessionTranslations, command: TranslationCommand): TranslationOutcome {
+    const result = this.applyTranslationCommand(sessionFile, translations, command);
+    if (!result.ok) throw new Error("번역이 변경되었거나 세션 연결이 바뀌어 반영하지 않았습니다. 입력을 보관한 뒤 최신 내용과 비교해 주세요. (" + result.reason + ")");
+    return result.value;
+  }
+
   async saveSessionTranslations(
     sessionFile: string,
     translations: SessionTranslations,
@@ -1579,11 +1620,15 @@ export class StellaStore extends Events {
     sessionFile = this.translationFiles.get(translations) ?? sessionFile;
     const path = translationsFileOfSessionFile(sessionFile);
     if (!path) throw new Error("Invalid session path");
-    this.cacheTranslations(sessionFile, translations);
+    // Legacy import/new-document writers may register a fresh object only into an empty cache.
+    if (!this.translationFiles.has(translations) && !this.translationsBySessionFile.has(sessionFile)) this.cacheTranslations(sessionFile, translations);
+    if (this.translationFiles.get(translations) !== sessionFile || this.translationsBySessionFile.get(sessionFile) !== translations)
+      throw new Error("오래된 번역 사본을 저장하지 않았습니다. 작성 중인 내용을 보관해 주세요.");
     await this.sessionWrites.run(path, async () => {
       if (!(this.vault.getAbstractFileByPath(sessionFile) instanceof TFile)) {
         throw new Error("세션이 삭제되거나 이동되어 번역을 저장할 수 없습니다.");
       }
+      if (this.translationsBySessionFile.get(sessionFile) !== translations) throw new Error("번역 저장 중 외부 사본이 변경되었습니다.");
       this.markSelfWrite(path);
       const body = JSON.stringify(translations, null, 2);
       const f = this.vault.getAbstractFileByPath(path);
@@ -3091,6 +3136,7 @@ export class StellaStore extends Events {
     // translations.json 변경 (문단 번역)
     if (path.endsWith("/translations.json")) {
       const sessionFile = `${path.slice(0, -"/translations.json".length)}/session.json`;
+      this.translationReadEpoch.set(sessionFile, (this.translationReadEpoch.get(sessionFile) ?? 0) + 1);
       this.translationsBySessionFile.delete(sessionFile);
       this.trigger("session-translations-changed", sessionFile);
       return;
