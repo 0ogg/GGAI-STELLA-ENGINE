@@ -4634,6 +4634,10 @@ export class SessionView extends ItemView {
     // Never rewrite that newer shared draft with the old local copy after a successful conversion.
     if (draftAfter !== undefined && full === this.proSavedDraft) remainder = draftAfter;
     this.proPendingDraft = remainder;
+    // Rebuild flushes the live editor before reconciling its blocks. Publish the
+    // accepted remainder to that editor first, or it saves the consumed prefix again.
+    // beforeCommit has settled IME; this is conversion completion, not typing.
+    if (pending && full !== remainder) this.setProPendingContent(pending, remainder, caretInRemainder);
     // 대기함의 초고도 남은 분량으로 맞춘다 (서비스가 소비 프리픽스를 잘랐지만,
     // 변환 중 이어 쓴 꼬리는 뷰만 안다). 저장은 다음 flush 가 맡는다.
     if (this.translations && draftAfter !== undefined) {

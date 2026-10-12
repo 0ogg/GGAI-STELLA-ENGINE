@@ -32,7 +32,7 @@ function methods(file: string, names: string[]) {
 }
 class TFile {}
 const notices: string[] = [];
-const scope: any = { exports: {}, spansToText: () => "", setTranslationDraft, prepareTranslationCommand, publishTranslationCommand, buildTranslationEditCommand, acceptTranslationEdits, TFile,
+const scope: any = { exports: {}, spansToText: () => "", adoptTranslationBoundaryText() {}, isImeComposing: () => false, setTranslationDraft, prepareTranslationCommand, publishTranslationCommand, buildTranslationEditCommand, acceptTranslationEdits, TFile,
   Notice: class { constructor(text: string) { notices.push(text); } }, window: { clearTimeout() {} } };
 vm.runInNewContext(ts.transpileModule(`export class StoreProbe {
   ${methods("src/state/store.ts", ["setSessionTranslationDraft", "applyTranslationCommand", "requireTranslationCommand"])}
@@ -95,17 +95,23 @@ async function main() {
   view.flushTranslationEdits();
   assert.equal(translations.proDraft, "next"); assert.equal(view.proSavedDraft, "next");
   for (const [full, saved, accepted, wanted] of [
+    ["초고", "초고", "", ""],
     ["초고", "초고", "다른 창이 덧붙인 꼬리", "다른 창이 덧붙인 꼬리"],
     ["초고로컬 꼬리", "초고", "", "로컬 꼬리"],
     ["수정한 초고", "초고", "", "수정한 초고"],
   ]) {
     translations.proDraft = accepted;
+    const pendingEl = { textContent: full };
     Object.assign(view, { session: {}, proInFlightTailPrefix: "초고", proPendingDraft: full, proSavedDraft: saved,
-      readProPendingText: () => full, proPendingEl: null, unlockProOps() {}, refreshDisplayBaseline() {},
-      activeScroller: () => null, renderBodySpans() {}, updateToolbar() {}, translationViewActive: false });
+      readProPendingText: () => pendingEl.textContent, proPendingEl: pendingEl,
+      translationEditEl: { querySelectorAll: () => [pendingEl], contains: () => false },
+      selectionStartWithin: () => false, setProPendingContent: (el: any, text: string) => { el.textContent = text; },
+      unlockProOps() {}, refreshDisplayBaseline() {},
+      activeScroller: () => null, renderBodySpans() { view.flushTranslationEdits(); }, updateToolbar() {}, translationViewActive: false });
     store.getSessionSpans = () => [];
     view.applyProConversionResult(accepted);
     assert.equal(view.proPendingDraft, wanted);
+    assert.equal(pendingEl.textContent, wanted, "accepted draft reaches DOM before render flush rereads it");
     assert.equal(translations.proDraft ?? "", wanted, "accepted prefix never overwrites remote suffix or loses local edits");
   }
   console.log("Translation draft command: CAS, actual store/view ownership, conflict, rename, PRO local/remote suffix adoption passed");

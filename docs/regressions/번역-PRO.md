@@ -1,5 +1,7 @@
 # 번역 회귀 방지 규칙
 
+- **변환 승인된 초고는 재렌더가 다시 읽기 전에 DOM에도 반영한다.** — `applyProConversionResult`에서 메모리의 초고만 비우면 번역 재구성의 `flushTranslationEdits`가 옛 DOM을 읽어 소비한 초고를 되살린다. IME 확정 후 승인된 remainder와 커서를 `setProPendingContent`로 먼저 맞추며 변환 중 로컬/외부 꼬리는 보존한다. `translation-draft-command`는 렌더 중 실제 flush를 호출해 재저장을 검사한다.
+
 - **문단 경계 붙여넣기를 저장 대상에서 누락하지 않는다.** — Chromium은 편집 호스트 끝의 붙여넣기를 문단 span 밖의 Text 형제로 만들 수 있다. `flushTranslationEdits`는 `adoptTranslationBoundaryText`로 바로 인접한 문단/PRO 초고에 원래 Text 노드를 연결한 뒤 공통 명령을 만든다. 구분자·위젯을 넘어 추측하지 않고, 모호하면 변경 전 거절한다. 조합 중 노드를 옮기지 않으며 커서·선택과 기존 이력/키를 보존한다. `translation-editor-browser`의 `insertText` 대조와 `insertHTML` 실패 재현을 함께 유지한다.
 
 - **번역 쓰기는 store 승인 경계를 우회하지 않는다.** — 소설·챗 연결 편집 버퍼는 대상 번역/대기 stamp와 원문/리프를 검사한 일괄 명령으로 확정한다. 변경하지 않은 버퍼는 표시를 갱신하지 않은 채 stamp만 전진시키지 않는다. 다른 입력을 가진 반복 키는 조용히 합치지 않고 거절한다. 명령 준비는 원본을 변경하지 않으며 기존 미지 필드·variant 이력과 문단 인덱스 정체성을 보존한다.

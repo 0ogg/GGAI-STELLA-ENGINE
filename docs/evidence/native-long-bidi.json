@@ -1,0 +1,46 @@
+{
+  "beforeFix": {
+    "sdkVersion": 1,
+    "vault": "t",
+    "checks": [
+      "native-long-novel-render-edit-save-scroll-reconnect",
+      "native-long-novel-render-edit-save-scroll-reconnect",
+      "native-long-novel-render-edit-save-scroll-reconnect",
+      "native-novel-bidirectional-draft-saved-source-unchanged"
+    ],
+    "runs": [
+      {
+        "name": "longNovel",
+        "status": "passed"
+      },
+      {
+        "name": "longNovel",
+        "status": "passed"
+      },
+      {
+        "name": "longNovel",
+        "status": "passed"
+      },
+      {
+        "name": "bidirectional",
+        "status": "failed",
+        "error": "양방향 명시 변환 미완료"
+      }
+    ],
+    "longNovel": {
+      "paragraphs": 30000,
+      "utf16Length": 1279074,
+      "displayLength": 1279074,
+      "mountedLines": 18,
+      "appendSaveRenderIncluding400msWait": 1427.4000000059605,
+      "dispatchAndFlushMs": 1116.2999999821186
+    }
+  },
+  "afterFix": {
+    "checks": [
+      "native-bidi-consumes-draft-and-preserves-authored",
+      "native-bidi-repeat-flush-no-duplicate"
+    ],
+    "status": "passed"
+  }
+}
