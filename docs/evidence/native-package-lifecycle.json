@@ -1,0 +1,38 @@
+{
+  "checks": [
+    "manifest-discovered",
+    "package-loaded",
+    "initial-sdk-connected",
+    "engine-instance-replaced",
+    "native-engine-ready-reconnected",
+    "package-unloaded",
+    "both-sdk-connections-closed",
+    "unloaded-listener-inactive",
+    "package-reenable-no-duplicate-route",
+    "session-bytes-preserved",
+    "not-enabled-on-next-start"
+  ],
+  "reports": [
+    {
+      "events": [
+        "package-loaded",
+        "engine-connected-and-route-registered",
+        "old-connection-closed",
+        "engine-connected-and-route-registered",
+        "old-connection-closed",
+        "package-unloaded"
+      ],
+      "errors": []
+    },
+    {
+      "events": [
+        "package-loaded",
+        "engine-connected-and-route-registered",
+        "old-connection-closed",
+        "package-unloaded"
+      ],
+      "errors": []
+    }
+  ],
+  "status": "passed"
+}

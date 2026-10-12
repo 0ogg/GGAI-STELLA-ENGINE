@@ -1,0 +1,15 @@
+{
+  "checks": [
+    "stale-edit-rejected",
+    "stale-translation-rejected",
+    "missing-node-navigation-rejected",
+    "snapshot-unchanged",
+    "translation-unchanged",
+    "session-disk-unchanged",
+    "disposed-write-rejected",
+    "disposed-read-rejected",
+    "native-view-restored-after-engine-reload",
+    "media-present-after-engine-reload"
+  ],
+  "status": "passed"
+}
