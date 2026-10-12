@@ -1,4 +1,5 @@
 import { projectTranslationDocument } from "../src/session/translation-document";
+import { adoptTranslationBoundaryText } from "../src/views/translation-boundary";
 import { openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits } from "../src/session/translation-editor";
 import { prepareTranslationCommand, publishTranslationCommand, translationStamp } from "../src/session/translation-command";
 import { createEmptySessionTranslations } from "../src/types/media";
@@ -13,6 +14,7 @@ export async function testTranslationEditor() {
   let source = Array.from({length: 3000}, (_, i) => "문단 " + i).join("\n");
   let saves = 0, composing = false, deferred: (() => void) | null = null;
   const deps = { projectTranslationDocument, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, translationStamp,
+    adoptTranslationBoundaryText, isImeComposing: () => composing,
     applyMacros: (text: string) => text, attachTapToEdit() {}, beginEdit: (el: HTMLElement) => el.focus({ preventScroll: true }),
     Notice: class {}, IDLE_COMMIT_MS: 1500 };
   const view: any = (window as any).createTranslationProbe(deps);
@@ -88,6 +90,38 @@ export async function testTranslationEditor() {
   document.execCommand("insertText", false, " [tail input]");
   view.flushTranslationEdits();
   assert(getActiveTranslation(doc, tail.hash)?.text === "boundary last [tail input]", "host-boundary input must persist in the adjacent paragraph");
+  host.focus(); document.getSelection()!.collapse(host, host.childNodes.length);
+  document.execCommand("insertHTML", false, " [pasted tail]");
+  const pasted = host.lastChild!;
+  const pastedOffset = document.getSelection()!.focusOffset;
+  view.flushTranslationEdits();
+  assert(getActiveTranslation(doc, tail.hash)?.text === "boundary last [tail input] [pasted tail]", "pasted host-boundary input must persist");
+  assert(pasted.parentNode === tail.el && document.getSelection()!.focusNode === pasted && document.getSelection()!.focusOffset === pastedOffset, "adoption preserves pasted node and caret");
+  view.renderTranslationBlocks({ force: true });
+  assert(view.translationBlocks[1].el.textContent === "boundary last [tail input] [pasted tail]", "rebuild keeps committed boundary input");
+  const ime = document.createTextNode("한글😀\n붙여넣기"); host.append(ime);
+  composing = true;
+  let imeBlocked = false; try { view.flushTranslationEdits(); } catch { imeBlocked = true; }
+  assert(imeBlocked && ime.parentNode === host, "IME boundary nodes are not moved during composition");
+  composing = false; view.flushTranslationEdits();
+  assert(getActiveTranslation(doc, tail.hash)?.text?.endsWith("한글😀\n붙여넣기"), "composition completion captures multiline boundary text");
+  const selectedTail = document.createTextNode("selected"); host.append(selectedTail);
+  document.getSelection()!.setBaseAndExtent(host, host.childNodes.length, selectedTail, 0);
+  view.flushTranslationEdits();
+  assert(document.getSelection()!.toString() === "selected", "backward selection from a host boundary survives adoption");
+  const before = document.createTextNode("머리 "); host.prepend(before);
+  view.flushTranslationEdits();
+  assert(getActiveTranslation(doc, view.translationBlocks[0].hash)?.text === "머리 boundary first", "leading boundary input belongs to following paragraph");
+  const barrier = document.createElement("span"); barrier.contentEditable = "false"; host.append(barrier);
+  const ambiguous = document.createTextNode("unowned"); host.append(ambiguous);
+  const savedBefore = JSON.stringify(doc);
+  let boundaryBlocked = false; try { view.flushTranslationEdits(); } catch { boundaryBlocked = true; }
+  assert(boundaryBlocked && ambiguous.parentNode === host && JSON.stringify(doc) === savedBefore, "unknown boundary refuses save without discarding text or crossing widget");
+  ambiguous.remove(); barrier.remove();
+  const draftHost = document.createElement("div"), draft = document.createElement("span");
+  draft.className = "ggai-tr-propending"; draft.textContent = "초고"; draftHost.append(draft, document.createTextNode(" 뒤"));
+  adoptTranslationBoundaryText(draftHost, [draft], false);
+  assert(draft.textContent === "초고 뒤", "PRO draft tail retains its own ownership");
   root.remove();
   const chat: any = (window as any).createChatTranslationProbe({ ...deps, tokenizeParagraphs });
   const bubble = document.createElement("div"); document.body.append(bubble);

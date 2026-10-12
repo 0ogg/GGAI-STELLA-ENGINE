@@ -1,4 +1,5 @@
 import { isSessionGenerating } from "./session-host";
+import { adoptTranslationBoundaryText } from "./translation-boundary";
 import { NovelEditor, type NovelMark, type NovelWidget } from "./novel-editor";
 import { nodeImageAttachments } from "../session/media-contributions";
 import { buildChatMessages } from "../util/chat-messages";
@@ -4076,6 +4077,12 @@ export class SessionView extends ItemView {
       this.translationCommitTimer = null;
     }
     if (!this.sessionFile || !this.translations) return;
+    if (this.translationEditEl) {
+      const pending = this.bidirectionalWriting()
+        ? Array.from(this.translationEditEl.querySelectorAll<HTMLElement>(":scope > .ggai-tr-propending")) : [];
+      adoptTranslationBoundaryText(this.translationEditEl, [...this.translationBlocks.map(b => b.el), ...pending], isImeComposing());
+      if (pending.length) this.proPendingDraft = this.readProPendingText();
+    }
     const edits = this.translationBlocks.filter(b => this.translationEditEl?.contains(b.el));
     for (const b of edits) b.edit.text = b.el.textContent ?? b.edit.text;
     const command = buildTranslationEditCommand(edits.map(b => b.edit), this.bidirectionalWriting());
