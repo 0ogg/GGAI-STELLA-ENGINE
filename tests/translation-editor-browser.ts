@@ -77,6 +77,17 @@ export async function testTranslationEditor() {
   host.focus(); document.getSelection()!.collapse(repeated.firstChild, 1);
   view.renderTranslationBlocks({ force: true });
   assert(document.getSelection()!.anchorNode === repeated.firstChild, "repeated key keeps its own occurrence caret");
+  // A click just after the last inline span can put the caret on the host.
+  // Exercise Chromium's editing operation, not a synthetic span.textContent edit.
+  source = "boundary first\nboundary last";
+  view.renderTranslationBlocks();
+  const tail = view.translationBlocks[1];
+  const run = document.createElement("span"); run.textContent = tail.baseline;
+  tail.el.replaceChildren(run); tail.el.style.position = "relative";
+  host.focus(); document.getSelection()!.collapse(host, host.childNodes.length);
+  document.execCommand("insertText", false, " [tail input]");
+  view.flushTranslationEdits();
+  assert(getActiveTranslation(doc, tail.hash)?.text === "boundary last [tail input]", "host-boundary input must persist in the adjacent paragraph");
   root.remove();
   const chat: any = (window as any).createChatTranslationProbe({ ...deps, tokenizeParagraphs });
   const bubble = document.createElement("div"); document.body.append(bubble);
