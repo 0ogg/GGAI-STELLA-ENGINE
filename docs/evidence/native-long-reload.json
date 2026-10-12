@@ -1,0 +1,11 @@
+{
+  "operation": "t window Ctrl+R reload, not full process restart",
+  "leaf": "f6d93450-e01c-4a64-b512-2af97a9ce1ce",
+  "length": 1279074,
+  "end": true,
+  "baselineMatches": true,
+  "displayMatches": true,
+  "mounted": 13,
+  "restoredLeaf": "9a49e262-cf1f-47ef-8e1b-b98fe8039150",
+  "restoredDisplay": "translation"
+}
