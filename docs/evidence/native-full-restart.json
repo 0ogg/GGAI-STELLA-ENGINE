@@ -1,0 +1,21 @@
+{
+  "fullProcessExitObserved": true,
+  "leaf": "f6d93450-e01c-4a64-b512-2af97a9ce1ce",
+  "length": 1279074,
+  "end": true,
+  "baselineMatches": true,
+  "displayMatches": true,
+  "mounted": 13,
+  "diagnosticInactive": true,
+  "restoreBranch": {
+    "ok": true,
+    "applied": true,
+    "persisted": true
+  },
+  "restoreDisplay": {
+    "ok": true,
+    "applied": true,
+    "persisted": true
+  },
+  "restoredLeaf": "9a49e262-cf1f-47ef-8e1b-b98fe8039150"
+}
