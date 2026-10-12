@@ -1,0 +1,13 @@
+{
+  "baseline": "2cb2577",
+  "trackedChanges": 22,
+  "untrackedFiles": 529,
+  "baselineMatches": 43,
+  "untrackedOutsideTarget": 508,
+  "potentialOverwriteConflicts": 0,
+  "sourceModified": false,
+  "mergePerformed": false,
+  "fullLocalInventory": "C:/Users/solah/AppData/Local/Temp/stella-native-smoke-FOMvgj/integration.json",
+  "reproduce": "node scripts/audit-runtime-integration.mjs ORIGINAL_CHECKOUT NEW_REPORT",
+  "policy": "Keep the original checkout and its untracked files intact. Mobile acceptance precedes release integration."
+}

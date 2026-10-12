@@ -1,0 +1,12 @@
+{
+  "status": "passed",
+  "sessions": 26,
+  "nodes": 1051,
+  "branches": 302,
+  "addonFiles": 42,
+  "backupFiles": 680,
+  "sourceUnchanged": true,
+  "legacy": "original checkout source text reconstruction, not an old Obsidian binary",
+  "scope": "all session.json and existing known addon files in approved t/GGAI copy; original vault never written",
+  "temporary": "C:\\Users\\solah\\AppData\\Local\\Temp\\stella-real-corpus-p70ZlE"
+}

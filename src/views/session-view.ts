@@ -3003,11 +3003,11 @@ export class SessionView extends ItemView {
             ? "AI response is empty. Check profile / prompt / token settings."
             : "Core returned empty text. See console for the raw response.");
         },
-        onError: (error, aborted, state) => {
+        onError: (error, aborted) => {
           if (aborted) {
-            new Notice(hasVisibleText(state.accumulatedText)
-              ? "Generation stopped. Partial text was kept."
-              : "Generation stopped before any text was produced.");
+            // 이음새 보정 전에는 누적 표시가 비어도 raw 응답이 남아 있을 수 있다.
+            // 저장도 아직 시작 전이므로 내용 유무나 저장 성공을 미리 단정하지 않는다.
+            new Notice("생성을 중단했습니다. 받은 내용이 있으면 정리 후 저장합니다.");
           } else {
             new Notice("Generation failed: " + ((error as Error)?.message ?? String(error)));
           }

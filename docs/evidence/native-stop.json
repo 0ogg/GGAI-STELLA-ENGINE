@@ -1,0 +1,22 @@
+{
+  "status": "passed",
+  "streamReached": true,
+  "partialSaved": true,
+  "diskLeafMatches": true,
+  "uiReleased": true,
+  "fallbackUsed": false,
+  "notices": [
+    "생성을 중단했습니다. 받은 내용이 있으면 정리 후 저장합니다."
+  ],
+  "correctNotice": true,
+  "restoreBranch": {
+    "ok": true,
+    "applied": true,
+    "persisted": true
+  },
+  "restoreDisplay": {
+    "ok": true,
+    "applied": true,
+    "persisted": true
+  }
+}

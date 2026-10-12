@@ -38,6 +38,7 @@ const testNames = [
   "session-generation-response",
   "session-generation-completion",
   "session-generation-execution",
+  "session-generation-notice",
   "session-view-logic",
   "novel-editor-model",
   "translate-key-scope",

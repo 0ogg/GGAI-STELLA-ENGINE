@@ -1,0 +1,46 @@
+{
+  "checks": [
+    {
+      "name": "novel-partial-cancel",
+      "saved": true,
+      "oldNodesPreserved": true,
+      "uiReleased": true
+    },
+    {
+      "name": "novel-disk-failure-retry",
+      "rejectedWrites": 1,
+      "memoryRetained": true,
+      "diskUnchangedOnFailure": true,
+      "retryPersisted": true
+    },
+    {
+      "name": "novel-bidirectional-cancel",
+      "sourcePreserved": true,
+      "translationsAndDraftPreserved": true,
+      "notices": [
+        "집필 변환이 중단됐습니다(요청 시간 초과/취소) — 초고는 대기 상태로 남아 있습니다."
+      ]
+    },
+    {
+      "name": "chat-partial-cancel",
+      "saved": true,
+      "oldNodesPreserved": true,
+      "uiReleased": true
+    },
+    {
+      "name": "chat-disk-failure-retry",
+      "rejectedWrites": 1,
+      "memoryRetained": true,
+      "diskUnchangedOnFailure": true,
+      "retryPersisted": true
+    },
+    {
+      "name": "chat-bidirectional-cancel",
+      "sourcePreserved": true,
+      "translationsAndDraftPreserved": true,
+      "notices": []
+    }
+  ],
+  "status": "passed",
+  "mechanism": "real views/store; scoped injected transport and vault.modify failures"
+}

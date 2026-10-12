@@ -1,0 +1,16 @@
+{
+  "unicodeInputSaved": true,
+  "copyMatchesDisplay": true,
+  "compositionEvents": 0,
+  "limitation": "Automation Hangul key unsupported; Unicode insertion and keyboard copy are not Korean IME composition.",
+  "restoreBranch": {
+    "ok": true,
+    "applied": true,
+    "persisted": true
+  },
+  "restoreDisplay": {
+    "ok": true,
+    "applied": true,
+    "persisted": true
+  }
+}
