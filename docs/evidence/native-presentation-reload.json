@@ -1,0 +1,13 @@
+{
+  "scope": "t synthetic novel; missing presentation ID across window reload; routing-only reregistration, not installed package lifecycle",
+  "selectionPreserved": true,
+  "nodesPreserved": true,
+  "textPreserved": true,
+  "modePreserved": true,
+  "leafPreserved": true,
+  "fallbackVisible": true,
+  "reregisterRoutes": true,
+  "unregisterFallsBack": true,
+  "selectionSurvivesUnregister": true,
+  "restored": true
+}
