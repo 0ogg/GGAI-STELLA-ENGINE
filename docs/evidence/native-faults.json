@@ -1,0 +1,67 @@
+{
+  "kind": "controlled transport fault injection; real view/store; zero output",
+  "runs": [
+    {
+      "mode": "novel",
+      "kind": "failure",
+      "calls": 1,
+      "nodesPreserved": true,
+      "textPreserved": true,
+      "leafPreserved": true,
+      "generationCleared": true,
+      "workReleased": true,
+      "status": "passed",
+      "newNotices": [
+        "Generation failed: STELLA_ISOLATED_FAILURE",
+        "AI 응답에 표시할 내용이 없어 새 분기를 저장하지 않았습니다."
+      ],
+      "noticePolicyPassed": true
+    },
+    {
+      "mode": "novel",
+      "kind": "cancel",
+      "calls": 1,
+      "nodesPreserved": true,
+      "textPreserved": true,
+      "leafPreserved": true,
+      "generationCleared": true,
+      "workReleased": true,
+      "status": "passed",
+      "newNotices": [
+        "Generation stopped before any text was produced."
+      ],
+      "noticePolicyPassed": true
+    },
+    {
+      "mode": "chat",
+      "kind": "failure",
+      "calls": 1,
+      "nodesPreserved": true,
+      "textPreserved": true,
+      "leafPreserved": true,
+      "generationCleared": true,
+      "workReleased": true,
+      "status": "passed",
+      "newNotices": [
+        "생성 실패: STELLA_ISOLATED_FAILURE",
+        "AI 응답이 비어 있어 저장하지 않았습니다."
+      ],
+      "noticePolicyPassed": true
+    },
+    {
+      "mode": "chat",
+      "kind": "cancel",
+      "calls": 1,
+      "nodesPreserved": true,
+      "textPreserved": true,
+      "leafPreserved": true,
+      "generationCleared": true,
+      "workReleased": true,
+      "status": "passed",
+      "newNotices": [],
+      "noticePolicyPassed": true
+    }
+  ],
+  "status": "passed",
+  "limitations": "Injected zero-output transport failures/AbortSignal, not physical cancel clicks, provider outages, partial output or disk failures"
+}
