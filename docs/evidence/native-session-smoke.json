@@ -1,0 +1,20 @@
+{
+  "sdkVersion": 1,
+  "vault": "t",
+  "checks": [
+    "native-sdk-view-load",
+    "native-sdk-input-flush-reconnect",
+    "native-sdk-stale-write-rejected",
+    "native-sdk-addon-read",
+    "native-sdk-view-reopen",
+    "native-sdk-undo-redo-source-restored",
+    "native-sdk-unregistered-fallback-selection-preserved",
+    "native-sdk-original-nodes-and-mode-preserved",
+    "native-illustration-two-images-select-source-preserved",
+    "native-helper-frame-mounted-sandboxed",
+    "native-helper-script-and-triggerSlash",
+    "native-helper-following-message-retains-frame-and-state",
+    "native-helper-disable-removes-frame",
+    "native-helper-settings-and-original-branch-restored"
+  ]
+}
