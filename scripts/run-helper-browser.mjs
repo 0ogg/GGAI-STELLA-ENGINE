@@ -16,6 +16,8 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 try {
   await build({ entryPoints: ["tests/helper-browser.ts"], bundle: true, platform: "browser", format: "iife", target: "es2020", minify: true, outfile: path.join(dir, "test.js") });
   const script = await readFile(path.join(dir, "test.js"), "utf8");
+  const imageStyles = [...(await readFile("styles.css", "utf8")).matchAll(/\.(?:ggai-chat-message-images|ggai-session-images|ggai-tr-paragraph \.ggai-rendered-asset-tag)[^{]*\{[^}]*\}/g)]
+    .map(match => match[0]).join("\n");
   // Exercise the real view methods, substituting only Obsidian/service boundaries.
   const source = await readFile("src/views/chat-session-view.ts", "utf8");
   const parsed = ts.createSourceFile("chat.ts", source, ts.ScriptTarget.Latest, true);
@@ -30,8 +32,14 @@ try {
   const novelSource = await readFile("src/views/session-view.ts", "utf8");
   const novelAst = ts.createSourceFile("novel.ts", novelSource, ts.ScriptTarget.Latest, true);
   const novelClass = novelAst.statements.find(ts.isClassDeclaration);
+  const imageMethod = novelClass.members.find(m => m.name?.getText(novelAst) === "renderSessionImages").getText(novelAst);
+  probe += ts.transpileModule(`window.createSessionImagesProbe = (deps) => {
+    const {pathToLeaf, buildChatMessages, nodeImageAttachments, inlineAnchorOffset,
+      createSessionImageWidget, placeSessionImageWidget, isInlineWidgetNode, Menu, Notice} = deps;
+    return new class { ${imageMethod} };
+  };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
   const translationNames = new Set(["renderTranslationBlocks", "rebuildTranslationPanel", "syncTranslationBlocks", "translationPlanMatches", "baselineParagraphPlan",
-    "captureTranslationCaret", "restoreTranslationCaret", "caretOffsetWithin", "setCaretWithin", "flushTranslationEdits", "scheduleTranslationCommit"]);
+    "captureTranslationCaret", "restoreTranslationCaret", "caretOffsetWithin", "setCaretWithin", "flushTranslationEdits", "scheduleTranslationCommit", "translationAssetTags", "appendTranslationText"]);
   const translationMethods = novelClass.members.filter(m => m.name && translationNames.has(m.name.getText(novelAst))).map(m => m.getText(novelAst)).join("\n");
   probe += ts.transpileModule(`window.createTranslationProbe = (deps) => {
     const {projectTranslationDocument, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, translationStamp,
@@ -53,7 +61,7 @@ try {
     const {projectTranslationDocument, tokenizeParagraphs, translationStamp, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits} = deps;
     return new class { ${chatEditMethods} };
   };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  await writeFile(path.join(dir, "test.html"), `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><body><script>${(probe + script).replace(/<\/script/gi, "<\\/script")}</script></body>`);
+  await writeFile(path.join(dir, "test.html"), `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>${imageStyles}</style><body><script>${(probe + script).replace(/<\/script/gi, "<\\/script")}</script></body>`);
   processHandle = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", `--user-data-dir=${path.join(dir, "profile")}`, "--remote-debugging-port=0", "about:blank"], { windowsHide: true, stdio: "ignore" });
   let port;
   for (let attempt = 0; attempt < 100; attempt++) {

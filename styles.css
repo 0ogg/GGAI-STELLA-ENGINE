@@ -7702,6 +7702,24 @@ body.is-mobile .ggai-dash-page {
   aspect-ratio: auto;
   max-height: 480px;
 }
+/* Novel assets are full-width illustrations, not a two-column chat attachment tile. */
+.ggai-tr-paragraph .ggai-rendered-asset-tag {
+  display: none;
+}
+.ggai-session-images.ggai-session-asset {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 0.55em auto 1.6em;
+  text-indent: 0;
+}
+.ggai-session-images.ggai-session-asset img:only-child {
+  width: 100%;
+  height: auto;
+  max-height: 70vh;
+  object-fit: contain;
+  aspect-ratio: auto;
+}
 .ggai-ctx-image-note {
   margin-top: 8px;
   color: var(--text-muted);

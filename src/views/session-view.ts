@@ -6,7 +6,7 @@ import { buildChatMessages } from "../util/chat-messages";
 import { inlineAnchorOffset } from "../util/illustration-anchors";
 import { buildCharacterAssetMacros } from "../util/character-assets";
 import { createSessionImageWidget, placeSessionImageWidget, type SessionImageItem } from "./session-image-widget";
-import { ItemView, Notice, Platform, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import { ItemView, Menu, Notice, Platform, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import {
   VIEW_TYPE_CHAT_SESSION,
   VIEW_TYPE_DASHBOARD,
@@ -3826,7 +3826,7 @@ export class SessionView extends ItemView {
 
     const reusable = new Map<string, HTMLElement[]>();
     for (const b of this.translationBlocks) {
-      const key = JSON.stringify([b.hash, b.source, b.baseline]);
+      const key = JSON.stringify([b.hash, b.source, b.baseline, b.el.dataset.assetSignature ?? "[]"]);
       const list = reusable.get(key) ?? []; list.push(b.el); reusable.set(key, list);
     }
     const separators = new Map<string, HTMLElement[]>();
@@ -3895,13 +3895,14 @@ export class SessionView extends ItemView {
       // 저장으로 오인되지 않는다. 편집 후 저장되는 variant text 도 이 표시 텍스트다.
       const baseline = applyMacros(rawText, this.displayMacroCtx);
 
-      const key = JSON.stringify([token.hash, token.source, baseline]);
+      const assetTags = this.translationAssetTags(baseline);
+      const key = JSON.stringify([token.hash, token.source, baseline, JSON.stringify(assetTags)]);
       let span = reusable.get(key)?.shift();
       if (!span) {
         span = root.ownerDocument.createElement("span");
         span.className = "ggai-tr-paragraph";
         span.setAttr("data-paragraph-hash", token.hash);
-        this.appendMarkdownRun(span, baseline, "", false);
+        this.appendTranslationText(span, baseline, assetTags);
       }
       children.push(span);
       // 집필 프로 — 직접 수정돼 영어판 반영을 기다리는 문단 표시(불변식: active=user-edit).
@@ -3979,9 +3980,10 @@ export class SessionView extends ItemView {
       block.stamp = this.translations ? translationStamp(this.translations, block.hash) : "";
       block.edit = openTranslationEdit(paragraph, this.translations, next);
       block.el.toggleClass("ggai-tr-propending-block", pending);
-      if (next === block.baseline) continue;
+      const assetTags = this.translationAssetTags(next);
+      if (next === block.baseline && block.el.dataset.assetSignature === JSON.stringify(assetTags)) continue;
       block.el.empty();
-      this.appendMarkdownRun(block.el, next, "", false);
+      this.appendTranslationText(block.el, next, assetTags);
       block.baseline = next;
       changed = true;
     }
@@ -3989,6 +3991,29 @@ export class SessionView extends ItemView {
       this.translationEditSource = { expectedLeafId: this.session.meta.activeLeafId, expectedText: this.baselineText };
     if (changed) this.restoreTranslationCaret(caret);
     return true;
+  }
+
+  private translationAssetTags(text: string): string[] {
+    if (!this.plugin.isExtensionEnabled("stella:character-assets")) return [];
+    return [...text.matchAll(/\{\{\s*img::([^}]+?)\s*\}\}/gi)]
+      .filter(match => this.baselineText.includes(match[0]) &&
+        this.store.resolveCharacterAssetResource(this.characterAssetFolders, match[1]))
+      .map(match => match[0]);
+  }
+
+  private appendTranslationText(el: HTMLElement, text: string, assetTags: string[]): void {
+    el.dataset.assetSignature = JSON.stringify(assetTags);
+    let from = 0;
+    for (const match of text.matchAll(/\{\{\s*img::([^}]+?)\s*\}\}/gi)) {
+      if (!assetTags.includes(match[0])) continue;
+      this.appendMarkdownRun(el, text.slice(from, match.index!), "", false);
+      const tag = el.ownerDocument.createElement("span");
+      tag.className = "ggai-rendered-asset-tag";
+      tag.setAttribute("contenteditable", "false");
+      tag.textContent = match[0]; el.appendChild(tag);
+      from = match.index! + match[0].length;
+    }
+    this.appendMarkdownRun(el, text.slice(from), "", false);
   }
 
   /** 재렌더 전 커서 자리 — 초고 안이면 offset, 문단 안이면 문단 키 + offset. */
@@ -5346,11 +5371,14 @@ export class SessionView extends ItemView {
     this.renderSessionImages();
   }
 
-  /** Local images are zero-text siblings, not HTML replacements of the editable source. */
+  /** Asset tags remain in the model; only the source editor presentation replaces them. */
   private renderSessionImages(): void {
     if (this.generation || this.deferWhileComposing("session-images", () => this.renderSessionImages())) return;
     if (!this.session || !this.sessionFile || !this.bodyEl) return;
-    const plans: { key: string; offset: number; items: SessionImageItem[] }[] = [];
+    const plans: { key: string; offset: number; items: SessionImageItem[];
+      tag?: { from: number; to: number; text: string } }[] = [];
+    const imageSession = this.session, imageFile = this.sessionFile;
+    const imageSource = this.store.captureSessionRangeSource(imageSession, this.baselineText);
     let offset = 0;
     const hasAttachments = pathToLeaf(this.session, this.session.meta.activeLeafId).some(node => node.attachments?.length);
     for (const message of hasAttachments ? buildChatMessages(this.session) : []) {
@@ -5367,7 +5395,8 @@ export class SessionView extends ItemView {
         const src = this.store.resolveCharacterAssetResource(this.characterAssetFolders, match[1]);
         const key = "asset:" + index++;
         if (src) plans.push({ key, offset: inlineAnchorOffset(this.baselineText, match.index! + match[0].length),
-          items: [{ src, caption: match[1] }] });
+          items: [{ src, caption: match[1] }],
+          tag: { from: match.index!, to: match.index! + match[0].length, text: match[0] } });
       }
     }
     const used = new Set<string>();
@@ -5381,7 +5410,23 @@ export class SessionView extends ItemView {
         entry = { el: createSessionImageWidget(plan.items), sig };
         this.sessionImagePool.set(key, entry);
       }
-      if (prefix === "b") bodyWidgets.push({ at: this.rawOffsetToDisplayOffset(plan.offset), el: entry.el });
+      entry.el.classList.toggle("ggai-session-asset", !!plan.tag);
+      entry.el.oncontextmenu = plan.tag && imageSource ? event => {
+        event.preventDefault(); event.stopPropagation();
+        const tag = plan.tag!;
+        new Menu().addItem(item => item.setTitle("본문에서 이미지 삭제").setIcon("trash")
+          .onClick(async () => {
+            try {
+              if (this.session !== imageSession || this.sessionFile !== imageFile) return;
+              await this.plugin.flushSessionEdits(imageFile, { convert: false });
+              if (this.session !== imageSession || this.sessionFile !== imageFile) return;
+              await this.applyParagraphRegen(tag.from, tag.to, tag.text, "", imageSource);
+            } catch (error) { new Notice("이미지 삭제 실패: " + String(error)); }
+          })).showAtMouseEvent(event);
+      } : null;
+      if (prefix === "b") bodyWidgets.push(plan.tag
+        ? { at: this.rawOffsetToDisplayOffset(plan.tag.from), replaceTo: this.rawOffsetToDisplayOffset(plan.tag.to), el: entry.el }
+        : { at: this.rawOffsetToDisplayOffset(plan.offset), el: entry.el });
       else {
         const ref = this.translationInsertRef(this.translationBlocks.find(b => b.offset >= plan.offset));
         placeSessionImageWidget(host, entry.el, ref, isInlineWidgetNode);

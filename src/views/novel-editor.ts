@@ -1,11 +1,18 @@
 import { ChangeSet, Compartment, EditorState, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, keymap, ViewPlugin, WidgetType } from "@codemirror/view";
-import { defaultKeymap } from "@codemirror/commands";
+import { standardKeymap, insertNewline, moveLineUp, moveLineDown, copyLineUp, copyLineDown,
+  selectLine, indentLess, indentMore, deleteLine, simplifySelection } from "@codemirror/commands";
 import type { TextDiff } from "../util/session-diff";
 import { planSessionRender } from "../session/render-plan";
 
 export interface NovelMark { from: number; to: number; cls: string }
-export interface NovelWidget { at: number; el: HTMLElement }
+export interface NovelWidget { at: number; el: HTMLElement; replaceTo?: number }
+// Prose Enter must not inherit code indentation or bracket expansion.
+// Consume the key while read-only too, so the fallback keymap cannot edit.
+const proseNewline = (view: EditorView): boolean => {
+  if (!view.state.readOnly) insertNewline(view);
+  return true;
+};
 const paint = StateEffect.define<DecorationSet>();
 const streaming = StateEffect.define<number | null>();
 const streamStart = StateField.define<number | null>({
@@ -46,7 +53,8 @@ const decorations = StateField.define<DecorationSet>({
     for (const effect of tr.effects) if (effect.is(paint)) value = effect.value;
     return value;
   },
-  provide: field => EditorView.decorations.from(field),
+  provide: field => [EditorView.decorations.from(field), EditorView.atomicRanges.of(view =>
+    view.state.field(field).update({ filter: (_from, _to, value) => value.spec.assetReplacement === true }))],
 });
 class MediaWidget extends WidgetType {
   constructor(readonly el: HTMLElement) { super(); }
@@ -70,7 +78,22 @@ export class NovelEditor {
     this.baseline = Text.of(text.split("\n"));
     this.edits = ChangeSet.empty(text.length);
     this.view = new EditorView({ parent, state: EditorState.create({ doc: this.baseline, extensions: [
-      decorations, streamStart, streamPaint, EditorView.lineWrapping, keymap.of(defaultKeymap),
+      decorations, streamStart, streamPaint, EditorView.lineWrapping,
+      // Platform text editing comes from the engine; prose helpers are opt-in.
+      // Do not import defaultKeymap: it also installs code-only commands.
+      keymap.of([
+        ...standardKeymap.filter(binding => binding.key !== "Enter"),
+        { key: "Enter", run: proseNewline, shift: proseNewline },
+        { key: "Alt-ArrowUp", run: moveLineUp },
+        { key: "Alt-ArrowDown", run: moveLineDown },
+        { key: "Shift-Alt-ArrowUp", run: copyLineUp },
+        { key: "Shift-Alt-ArrowDown", run: copyLineDown },
+        { key: "Alt-l", mac: "Ctrl-l", run: selectLine },
+        { key: "Mod-[", run: indentLess },
+        { key: "Mod-]", run: indentMore },
+        { key: "Shift-Mod-k", run: deleteLine },
+        { key: "Escape", run: simplifySelection },
+      ]),
       this.writable.of(EditorState.readOnly.of(false)),
       EditorView.contentAttributes.of({ "aria-label": "소설 본문", spellcheck: "false" }),
       EditorView.theme({
@@ -135,8 +158,8 @@ export class NovelEditor {
   }
   setWidgets(group: string, widgets: NovelWidget[]) {
     const plan = planSessionRender(this.widgetRenderState.get(group) ?? new Map<string, NovelWidget>(),
-      widgets.map((w, i) => ({ key: String(i), value: { at: w.at, el: w.el } })),
-      (a, b) => a.at === b.at && a.el === b.el);
+      widgets.map((w, i) => ({ key: String(i), value: { at: w.at, el: w.el, replaceTo: w.replaceTo } })),
+      (a, b) => a.at === b.at && a.el === b.el && a.replaceTo === b.replaceTo);
     if (this.widgetRenderState.has(group) && !plan.changed.size && !plan.removed.size) return;
     this.widgets.set(group, [...plan.snapshot.values()]);
     this.repaint();
@@ -147,7 +170,12 @@ export class NovelEditor {
       .map(m => Decoration.mark({ class: m.cls }).range(m.from, m.to));
     for (const widgets of this.widgets.values()) for (const widget of widgets) {
       const at = Math.max(0, Math.min(widget.at, this.length));
-      ranges.push(Decoration.widget({ widget: new MediaWidget(widget.el), block: true, side: -1 }).range(at));
+      if (widget.replaceTo != null && widget.replaceTo > at && widget.replaceTo <= this.length) {
+        ranges.push(Decoration.replace({ widget: new MediaWidget(widget.el), block: true,
+          inclusive: false, assetReplacement: true }).range(at, widget.replaceTo));
+      } else {
+        ranges.push(Decoration.widget({ widget: new MediaWidget(widget.el), block: true, side: -1 }).range(at));
+      }
     }
     this.view.dispatch({ effects: paint.of(Decoration.set(ranges, true)) });
   }

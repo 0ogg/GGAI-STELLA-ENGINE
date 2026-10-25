@@ -98,10 +98,11 @@ const small = "one\ntwo", smallTokens = tokenizeParagraphs(small), smallData = f
 Object.assign(probe, { translations: smallData, proPendingEl: null, displayMacroCtx: {},
   getParagraphTokens: () => smallTokens, bidirectionalWriting: () => false, translationPlanMatches: () => true,
   captureTranslationCaret: () => ({ saved: true }), restoreTranslationCaret: () => restores++,
-  appendMarkdownRun: (el: any, text: string) => { el.textContent = text; writes++; },
+  translationAssetTags: () => [],
+  appendTranslationText: (el: any, text: string) => { el.textContent = text; el.dataset.assetSignature = "[]"; writes++; },
   translationBlocks: projectTranslationDocument(smallTokens, null).paragraphs.map(p => ({
     hash: p.hash, source: p.source, offset: p.sourceFrom, baseline: p.source,
-    el: { textContent: p.source, empty() {}, toggleClass() {} },
+    el: { textContent: p.source, dataset: { assetSignature: "[]" }, empty() {}, toggleClass() {} },
   })),
 });
 assert.equal(probe.syncTranslationBlocks(), true);

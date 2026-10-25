@@ -13,6 +13,40 @@ const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test: () => boolean) { for (let n = 0; n < 100; n++) { if (test()) return; await pause(25); } throw new Error("browser condition timed out: " + JSON.stringify((window as any).debug)); }
 async function main() {
   await testNovelEditor();
+  // Actual native view wiring: duplicate asset occurrences must delete only the selected range.
+  let removeImage: (() => Promise<void>) | undefined;
+  const menuItem: any = { setTitle: () => menuItem, setIcon: () => menuItem,
+    onClick: (fn: () => Promise<void>) => { removeImage = fn; return menuItem; } };
+  const imageProbe: any = (window as any).createSessionImagesProbe({
+    pathToLeaf: () => [], inlineAnchorOffset: (_text: string, at: number) => at,
+    createSessionImageWidget, placeSessionImageWidget,
+    Menu: class { addItem(fn: (item: any) => void) { fn(menuItem); return this; } showAtMouseEvent() {} }, Notice: class {},
+  });
+  const tag = "{{img::photo.png}}", imageText = `앞\n${tag}\n중간\n${tag}\n뒤`, imageSource = {};
+  let widgets: any[] = [], deleted: any[] = [];
+  Object.assign(imageProbe, { session: { meta: { activeLeafId: "root" } }, sessionFile: "test", bodyEl: document.createElement("div"), baselineText: imageText,
+    generation: null, deferWhileComposing: () => false, characterAssetFolders: [], sessionImagePool: new Map(),
+    plugin: { isExtensionEnabled: () => true, flushSessionEdits: async () => {} },
+    store: { captureSessionRangeSource: () => imageSource, resolveCharacterAssetResource: () => "image.png" },
+    rawOffsetToDisplayOffset: (n: number) => n,
+    novelEditor: { setWidgets: (_group: string, values: any[]) => { widgets = values; } },
+    applyParagraphRegen: async (...args: any[]) => { deleted.push(args); },
+  });
+  imageProbe.renderSessionImages();
+  imageProbe.bodyEl.style.width = "600px"; document.body.append(imageProbe.bodyEl);
+  imageProbe.bodyEl.append(widgets[0].el);
+  assert(widgets[0].el.getBoundingClientRect().width === 600 &&
+    widgets[0].el.querySelector("img").getBoundingClientRect().width === 600 &&
+    getComputedStyle(widgets[0].el.querySelector("img")).objectFit === "contain",
+    "real asset CSS uses full paragraph width without cropping or a half-empty grid");
+  imageProbe.bodyEl.remove();
+  assert(widgets.length === 2 && widgets[1].replaceTo === imageText.lastIndexOf(tag) + tag.length, "asset tags have independent replacement ranges");
+  widgets[1].el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  await removeImage!();
+  assert(deleted.length === 1 && deleted[0][0] === imageText.lastIndexOf(tag) && deleted[0][2] === tag && deleted[0][3] === "" && deleted[0][4] === imageSource,
+    "context deletion uses captured range and normal edit path, not an asset file deletion");
+  imageProbe.sessionFile = "other"; await removeImage!();
+  assert(deleted.length === 1, "stale menu cannot delete in another session");
   await testChatRenderer();
   await testTranslationEditor();
   await testSdkView();

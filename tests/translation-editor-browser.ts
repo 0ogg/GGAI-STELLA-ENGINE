@@ -21,7 +21,8 @@ export async function testTranslationEditor() {
   Object.assign(view, { translationEl: root, session: { meta: { activeLeafId: "root" } }, sessionFile: "s", translations: doc, outputMode: "split-h",
     translationBlocks: [], translationEditEl: null, proPendingEl: null, proPendingDraft: "", proSavedDraft: "", translationCommitTimer: null,
     displayMacroCtx: {}, translationRendering: false, getParagraphTokens: () => tokenizeParagraphs(source),
-    bidirectionalWriting: () => false, appendMarkdownRun: (el: HTMLElement, text: string) => { el.textContent = text; },
+    plugin: { isExtensionEnabled: () => false },
+    bidirectionalWriting: () => false, appendMarkdownRun: (el: HTMLElement, text: string) => { el.append(document.createTextNode(text)); },
     renderInlineWidgets() {}, renderAiStartMarkerTranslation() {}, updateViewToggleBtn() {}, isProPendingBlock: () => false,
     restoreMissingProPending() {}, onTranslationDeleteKeydown() {}, onTranslationBeforeInput() {},
     scheduleProConvert() {}, saveTranslationsSuppressed: async () => { saves++; },
@@ -122,6 +123,19 @@ export async function testTranslationEditor() {
   draft.className = "ggai-tr-propending"; draft.textContent = "초고"; draftHost.append(draft, document.createTextNode(" 뒤"));
   adoptTranslationBoundaryText(draftHost, [draft], false);
   assert(draft.textContent === "초고 뒤", "PRO draft tail retains its own ownership");
+  source = "앞 {{img::photo_name.png}} 뒤\n{{img::missing.png}}";
+  view.plugin.isExtensionEnabled = () => true;
+  view.store.resolveCharacterAssetResource = (_folders: string[], name: string) => name === "photo_name.png" ? "image.png" : null;
+  view.renderTranslationBlocks();
+  const assetParagraph = view.translationBlocks[0].el as HTMLElement;
+  assert(assetParagraph.textContent === view.translationBlocks[0].baseline && assetParagraph.querySelector(".ggai-rendered-asset-tag")?.textContent === "{{img::photo_name.png}}",
+    "translation hides asset markup without changing its edit baseline");
+  assert(getComputedStyle(assetParagraph.querySelector(".ggai-rendered-asset-tag")!).display === "none", "real CSS hides translated asset tag");
+  assert(!view.translationBlocks[1].el.querySelector(".ggai-rendered-asset-tag"), "unresolved asset tag remains editable");
+  const beforeAssetFlush = JSON.stringify(doc); view.flushTranslationEdits();
+  assert(JSON.stringify(doc) === beforeAssetFlush, "asset presentation alone never writes a translation variant");
+  view.plugin.isExtensionEnabled = () => false; view.renderTranslationBlocks();
+  assert(!view.translationBlocks[0].el.querySelector(".ggai-rendered-asset-tag"), "disabling assets reveals tags without changing text");
   root.remove();
   const chat: any = (window as any).createChatTranslationProbe({ ...deps, tokenizeParagraphs });
   const bubble = document.createElement("div"); document.body.append(bubble);
