@@ -104,3 +104,31 @@ export function stripGlobalScope(
   }
   return out;
 }
+
+/**
+ * ST addLocalVariable 과 같은 더하기 — 저장값이 JSON 배열이면 항목 추가, 둘 중 하나라도 숫자가
+ * 아니면 글자 이어 붙이기, 둘 다 숫자면 덧셈. `result` 는 명령이 돌려주는 값(String(새 값)).
+ * 비어 있던 변수는 0 으로 본다(`getLocalVariable(name) || 0`).
+ */
+export function addStVariable(current: string | undefined, value: string): { stored: string; result: string } {
+  const raw = current ?? "";
+  const typed: string | number = raw.trim() === "" || Number.isNaN(Number(raw)) ? raw : Number(raw);
+  const base: string | number = typed || 0;
+  try {
+    const parsed = JSON.parse(String(base));
+    if (Array.isArray(parsed)) {
+      parsed.push(value);
+      return { stored: JSON.stringify(parsed), result: String(parsed) };
+    }
+  } catch {
+    // 배열이 아닌 값은 아래 규칙으로.
+  }
+  const increment = Number(value);
+  if (Number.isNaN(increment) || Number.isNaN(Number(base))) {
+    const text = String(base || "") + value;
+    return { stored: text, result: text };
+  }
+  const next = Number(base) + increment;
+  if (Number.isNaN(next)) return { stored: raw, result: "" };
+  return { stored: String(next), result: String(next) };
+}

@@ -258,6 +258,8 @@ export class SessionView extends ItemView {
    */
   private bodyDirty = false;
   private idleTimer: number | null = null;
+  /** 편집 거절을 이미 알린 기준 원문. 같은 충돌 상태에서 멈출 때마다 알림이 반복되지 않게 한다. */
+  private rejectedEditBaseline: string | null = null;
   /** 되돌린 노드 id 스택(redo 후보). 새 편집이나 분기 이동이 일어나면 비운다. */
   private get redoStack(): readonly string[] {
     return this.session ? this.store.getSessionRedoStack(this.session) : [];
@@ -357,6 +359,8 @@ export class SessionView extends ItemView {
   private translationBlocks: TranslationBlock[] = [];
   /** 번역 뷰 단일 편집 영역 (문단을 넘는 드래그 선택 + 직접 편집). */
   private translationEditEl: HTMLElement | null = null;
+  /** 본문·번역 편집면의 편집 허용 상태(생성·준비 중 잠금). 새로 만든 편집면에도 적용한다. */
+  private bodyEditable = true;
   /** 번역 편집 커밋 디바운스 타이머 (편집 영역 전체 공용). */
   private translationCommitTimer: number | null = null;
   /** 번역 패널을 다시 만드는 중 — 자기 자신을 재귀 호출하지 않기 위한 표식. */
@@ -953,10 +957,12 @@ export class SessionView extends ItemView {
       }, 0);
       return;
     }
-    this.translations = await this.store.getSessionTranslations(this.sessionFile);
-    this.illustrations = await this.store.getSessionIllustrations(this.sessionFile);
-    this.notes = await this.store.getSessionNotes(this.sessionFile);
-    this.nodeMeta = await this.store.getSessionNodeMeta(this.sessionFile);
+    // 부가 파일 하나가 손상돼도 본문은 연다 — 손상 항목은 표시 전용 빈 문서, 저장은 store 가 막는다.
+    const addons = await this.store.loadSessionAddonsForView(this.sessionFile);
+    this.translations = addons.translations;
+    this.illustrations = addons.illustrations;
+    this.notes = addons.notes;
+    this.nodeMeta = addons.nodeMeta;
     // 집필 — 반영 전에 닫았던 초고를 대기함에서 복원 (재시작 생존).
     this.proPendingDraft = this.bidirectionalWriting()
       ? this.translations.proDraft ?? ""
@@ -1124,16 +1130,12 @@ export class SessionView extends ItemView {
       return;
     }
 
-    if (this.pendingDiff) {
-      new Notice("새로 저장된 내용을 반영하며 진행 중이던 편집은 취소되었습니다.");
-      // 버려지는 편집이 DOM 에 남아 있다 = 화면이 렌더 계획과 다르다. 증분 렌더가
-      // 그 편집을 살려 두지 않도록 이번만 전체 렌더로 되돌린다.
-
-    }
+    // 작성 중인 초안은 버리지 않는다. 편집기가 새 본문 위로 초안을 옮겨 얹고(setDocument 의 rebase),
+    // 아래에서 새 기준으로 초안을 다시 읽어 저장을 예약한다. 커서도 편집기가 변경에 맞춰 옮긴다.
+    const hadDraft = !!this.novelEditor?.dirty;
     this.pendingDiff = null;
     this.clearIdleTimer();
     const shouldRestoreCaret = this.isBodyActive();
-    const caret = shouldRestoreCaret ? (this.getCaretOffset() ?? 0) : 0;
     // 재렌더 전 매핑 기준으로 보던 지점을 잡아 둔다 — 분기 패널에서 노드를 옮겨도
     // (본문 DOM 이 통째로 새로 그려져 scrollTop 이 0이 되어도) 맨 위로 튀지 않는다.
     const keepRaw = this.currentViewRawOffset();
@@ -1143,14 +1145,17 @@ export class SessionView extends ItemView {
     this.refreshDisplayBaseline();
     this.suppressEvents = true;
     this.preserveReadingPosition(() => this.renderBodySpans(), keepRaw);
-    if (shouldRestoreCaret) {
-      this.setCaretOffset(Math.min(caret, this.displayText.length));
-      // renderBodySpans 의 body.empty() 로 contenteditable DOM 포커스가 풀린다 —
-      // caret(Selection) 만 복원하면 다음 입력이 씹히므로 포커스도 되돌린다
-      // (redrawBodyPreservingCaret 과 동일).
-      if (this.novelEditor) beginEdit(this.novelEditor.content);
-    }
+    // 편집기가 변경에 맞춰 선택 영역을 옮기므로 옛 좌표로 커서를 다시 심지 않는다
+    // (옛 좌표 복원은 바뀐 본문에서 엉뚱한 위치, 위젯 포커스 시엔 문서 맨 앞이 된다).
+    if (shouldRestoreCaret && this.novelEditor && !this.novelEditor.view.hasFocus) beginEdit(this.novelEditor.content);
     this.suppressEvents = false;
+    if (hadDraft) {
+      this.syncPendingDiff();
+      if (this.pendingDiff) {
+        this.rejectedEditBaseline = null;
+        this.scheduleIdleCommit();
+      }
+    }
     this.updateToolbar();
     this.outputMode = this.session.meta.translation?.output ?? "replace";
     this.applyDisplayMode();
@@ -1228,7 +1233,13 @@ export class SessionView extends ItemView {
     ) {
       return;
     }
-    this.translations = await this.store.getSessionTranslations(this.sessionFile);
+    try {
+      this.translations = await this.store.getSessionTranslations(this.sessionFile);
+    } catch (err) {
+      // 손상·이동은 store 가 알리고 저장을 막는다. 화면은 마지막으로 읽은 상태를 유지한다.
+      console.warn("[GGAI Stella] 번역 다시 읽기 실패:", err);
+      return;
+    }
     // 외부에서 대기함이 비워졌으면(설정 패널의 '반영 대기 취소') 뷰가 들고 있는 초고도
     // 함께 비운다 — 안 그러면 다음 flush 가 초고를 대기함에 다시 써 넣어 취소가 되살아난다.
     // 미저장 타이핑이 있으면(뷰 초고 ≠ 마지막 확정본) 건드리지 않는다(저자 원고 유실 금지).
@@ -1404,7 +1415,7 @@ export class SessionView extends ItemView {
     this.renderBodySpans();
     // 모바일 — 스크롤 끝에서 편집이 열리지 않도록 제자리 탭에만 반응하게 잠근다.
     attachTapToEdit(this.novelEditor.content);
-    this.novelEditor.content.addEventListener("blur", () => void this.commitPending());
+    this.novelEditor.content.addEventListener("blur", () => this.commitPendingInBackground());
     body.addEventListener("keydown", (e) => this.onKeydown(e));
     // IME(한글) 조합 중에는 커밋/재구성을 미룬다 — 조합 끝나면 밀린 편집을 반영.
     body.addEventListener("compositionstart", () => {
@@ -2034,6 +2045,9 @@ export class SessionView extends ItemView {
     const body = this.bodyEl;
     if (!body) return null;
     const sRect = scroller.getBoundingClientRect();
+    // 숨은 탭(레이아웃 없음)에서는 계산 실패다. 편집기의 좌표 조회는 실패 대신 가장 가까운
+    // 위치(문서 맨 앞)를 돌려주므로, 여기서 null 로 끊어야 읽던 위치가 맨 앞으로 덮이지 않는다.
+    if (sRect.width <= 0 || sRect.height <= 0 || scroller.clientHeight <= 0) return null;
     if (this.novelEditor) {
       const at = this.novelEditor.point(sRect.left + sRect.width / 2, sRect.top + sRect.height / 2);
       return at == null ? null : this.displayToRawOffset(at);
@@ -2399,7 +2413,7 @@ export class SessionView extends ItemView {
     const end = fresh.from + fresh.inserted.length;
     // 조합 중이거나 편집 없는 순수 커서 이동이면 여기서 끝난다 — 커밋 안 함.
     if (caret < fresh.from || caret > end) {
-      void this.commitPending();
+      this.commitPendingInBackground();
     }
   }
 
@@ -2407,6 +2421,12 @@ export class SessionView extends ItemView {
   private syncPendingDiff(): void {
     const body = this.bodyEl;
     if (!body) return;
+    // 초안 좌표는 편집기 기준값에 대한 것이다. 화면 기준(displayText)이 그 사이 바뀌었다면
+    // (외부 변경·커밋 뒤 매크로 치환 등) 먼저 초안을 새 기준 위로 옮긴다 — 안 그러면
+    // 옛 기준 좌표가 새 매핑으로 해석돼 엉뚱한 위치에 저장된다.
+    if (this.novelEditor && !this.novelEditor.hasBaseline(this.displayText)) {
+      this.novelEditor.setDocument(this.displayText);
+    }
     this.pendingDiff = this.novelEditor?.pending() ?? null;
     // 현재 DOM 상태를 pendingDiff 에 반영했으니 dirty 를 내린다.
     this.bodyDirty = false;
@@ -2438,8 +2458,13 @@ export class SessionView extends ItemView {
     this.clearIdleTimer();
     this.idleTimer = window.setTimeout(() => {
       this.idleTimer = null;
-      void this.commitPending();
+      this.commitPendingInBackground();
     }, IDLE_COMMIT_MS);
+  }
+
+  /** 타이핑 경로(blur/idle/커서 이동)의 커밋. 거절은 commitPending 이 이미 알렸으므로 기록만 한다. */
+  private commitPendingInBackground(): void {
+    void this.commitPending().catch((err) => console.warn("[GGAI Stella] 본문 편집 커밋 보류:", err));
   }
 
   private clearIdleTimer(): void {
@@ -2526,7 +2551,13 @@ export class SessionView extends ItemView {
       createdAt: Date.now(),
     });
     if (!result.ok) {
-      new Notice("다른 곳에서 원문이 변경되어 편집을 저장하지 않았습니다. 작성 중인 내용은 화면에 보존했습니다.");
+      // 초안은 지우지 않는다(회귀 규칙). 같은 기준 원문에서의 거절은 한 번만 알리고,
+      // 타이핑 경로의 자동 재시도도 멈춘다 — 원문이 다시 읽히면 기준이 바뀌어 다시 판정된다.
+      this.clearIdleTimer();
+      if (this.rejectedEditBaseline !== this.baselineText) {
+        this.rejectedEditBaseline = this.baselineText;
+        new Notice("다른 곳에서 원문이 변경되어 편집을 저장하지 않았습니다. 작성 중인 내용은 화면에 보존했습니다.");
+      }
       throw new Error(`Session edit rejected: ${result.reason}`);
     }
     this.pendingDiff = null;
@@ -2807,6 +2838,10 @@ export class SessionView extends ItemView {
     const work = this.store.acquireSessionWork(session);
     if (!work) return;
     this.preparing = true;
+    // 준비(확정·QR·로어북 선별) 동안 본문을 잠근다. 잠그지 않으면 그 사이 친 글이 곧이어
+    // 시작되는 스트리밍과 같은 자리를 다투다 덮이거나 저장되지 않는다. 잠금은 생성 시작
+    // 콜백이 이어받고, 생성 없이 끝나면 아래 finally 가 푼다. 확정은 잠근 뒤라도 초안을 읽는다.
+    this.setBodyEditable(false);
     try {
       this.updateToolbar();
       await this.flushPendingEdits({ convert: false });
@@ -2828,6 +2863,7 @@ export class SessionView extends ItemView {
     } finally {
       work.release();
       this.preparing = false;
+      if (!this.generation) this.setBodyEditable(true);
       this.updateToolbar();
     }
   }
@@ -2842,6 +2878,10 @@ export class SessionView extends ItemView {
     const work = this.store.acquireSessionWork(session);
     if (!work) return;
     this.preparing = true;
+    // 준비(확정·QR·로어북 선별) 동안 본문을 잠근다. 잠그지 않으면 그 사이 친 글이 곧이어
+    // 시작되는 스트리밍과 같은 자리를 다투다 덮이거나 저장되지 않는다. 잠금은 생성 시작
+    // 콜백이 이어받고, 생성 없이 끝나면 아래 finally 가 푼다. 확정은 잠근 뒤라도 초안을 읽는다.
+    this.setBodyEditable(false);
     try {
       this.updateToolbar();
       await this.flushPendingEdits({ convert: false });
@@ -2858,6 +2898,7 @@ export class SessionView extends ItemView {
     } finally {
       work.release();
       this.preparing = false;
+      if (!this.generation) this.setBodyEditable(true);
       this.updateToolbar();
     }
   }
@@ -3035,9 +3076,10 @@ export class SessionView extends ItemView {
             session.meta.activeLeafId === completionLeaf && session.nodes[completionLeaf] === completionNode;
           return {
             isCurrent: completionIsCurrent,
-            save: () => this.persistSession(
-              aborted ? "Partial generation save failed" : "AI generation save failed", true
-            ),
+            // 탭을 닫거나 다른 세션으로 바꿔도 받은 글은 그 세션에 저장한다(뷰가 아닌 세션 기준).
+            canSave: () => this.store.ownsSessionWork(session, work) && !this.store.getSessionRuntimeState(session).deleted,
+            save: () => this.saveGeneratedSession(session,
+              aborted ? "Partial generation save failed" : "AI generation save failed"),
             beforeComplete: () => this.maybeGenerateSessionTitle({
               generatedText, parentText, profile, scenarioName, params: settings.params,
             }, completionIsCurrent),
@@ -3130,11 +3172,15 @@ export class SessionView extends ItemView {
   }
 
   private setBodyEditable(editable: boolean): void {
+    this.bodyEditable = editable;
     if (!this.bodyEl) return;
     // 모바일 탭 게이트가 contenteditable 을 소유하므로 직접 setAttr 하지 않는다 —
     // "허용"은 곧 열림이 아니라 탭을 기다리는 상태다.
     this.novelEditor?.setEditable(editable);
     if (this.novelEditor) setEditAllowed(this.novelEditor.content, editable);
+    // 번역 보기도 같은 원문의 편집면이다. 생성·준비 중에 번역을 고치면 그 편집의 기준 원문이
+    // 생성으로 바뀌어 저장이 거절되고 번역 화면 재구성이 막힌다 — 본문과 함께 잠근다.
+    if (this.translationEditEl) setEditAllowed(this.translationEditEl, editable);
   }
 
   /** 최신 지점으로 이동 — activeLeaf 를 이 분기의 가장 최근 leaf 로 옮긴다. */
@@ -3223,6 +3269,19 @@ export class SessionView extends ItemView {
    * - origin=storeOrigin 을 실어 보내 자기 저장의 session-changed 에코를 걸러낸다.
    * - silent=true 면 오류 시 Notice 대신 콘솔 경고만(부수적 저장 실패).
    */
+  /** 생성 결과 저장 — 화면이 지금 보고 있는 세션이 아니라 생성이 속한 세션 객체를 저장한다. */
+  private async saveGeneratedSession(session: StellaSession, errorPrefix: string): Promise<boolean> {
+    const file = this.store.getSessionRuntimeState(session).file;
+    if (!file) return false;
+    try {
+      await this.store.saveSession(file, session, { origin: this.storeOrigin });
+      return true;
+    } catch (err) {
+      console.warn("[GGAI Stella] " + errorPrefix + ":", err);
+      return false;
+    }
+  }
+
   private async persistSession(
     errorPrefix: string,
     silent = false
@@ -3687,10 +3746,24 @@ export class SessionView extends ItemView {
     await this.persistDisplayMode();
   }
 
+  /**
+   * 번역 명령 대상 — 뷰가 쥔 사본이 아니라 store 의 현재 문서. 외부 변경으로 캐시가
+   * 교체된 직후에도 옛 사본으로 명령해 조용히 실패하지 않게 하고, 읽기 실패는 알린다.
+   */
+  private async currentTranslations(action: string): Promise<SessionTranslations | null> {
+    if (!this.sessionFile) return null;
+    try {
+      return await this.store.getSessionTranslations(this.sessionFile);
+    } catch (err) {
+      new Notice(`${action} 실패: ` + (err instanceof Error ? err.message : String(err)));
+      return null;
+    }
+  }
+
   private async persistDisplayMode(): Promise<void> {
     if (!this.sessionFile) return;
-    const media =
-      this.translations ?? (await this.store.getSessionTranslations(this.sessionFile));
+    const media = await this.currentTranslations("번역 보기 전환");
+    if (!media) return;
     this.store.requireTranslationCommand(this.sessionFile, media, { operations: [{ type: "display", mode: this.translationViewActive ? "translation" : "source" }] });
     this.translations = media;
     await this.saveTranslationsSuppressed();
@@ -3849,6 +3922,7 @@ export class SessionView extends ItemView {
     editEl.setAttr("spellcheck", "false");
     this.translationEditEl = editEl;
     attachTapToEdit(editEl); // 본문과 같은 모바일 탭 게이트
+    if (this.bodyEditable === false) setEditAllowed(editEl, false);
     editEl.addEventListener("input", () => {
       const focus = root.ownerDocument.getSelection()?.focusNode;
       const block = focus ? this.translationBlocks.find(b => b.el.contains(focus)) : undefined;
@@ -4799,6 +4873,10 @@ export class SessionView extends ItemView {
     }
     // 본문(영어판) 미커밋 편집 먼저 확정 — 블록 offset 은 커밋된 baseline 기준.
     await this.commitPending({ force: true });
+    // 다른 문단에 고치던 번역도 먼저 확정한다. 이 삭제가 원문을 바꾸면 그 편집의 기준 원문이
+    // 낡아 저장이 거절되고, 번역 화면이 지운 문단을 그대로 보여 주는 상태로 굳는다.
+    try { this.flushTranslationEdits(); }
+    catch (err) { new Notice(err instanceof Error ? err.message : String(err)); return; }
     // 커밋/외부 변경으로 블록이 낡았으면(원문 불일치) 취소 — 어긋난 삭제 방지.
     for (const b of hit) {
       if (
@@ -5169,9 +5247,8 @@ export class SessionView extends ItemView {
   private async handleUndoTranslate(): Promise<void> {
     if (!this.sessionFile || this.translating) return;
     this.flushTranslationEdits();
-    const translations =
-      this.translations ??
-      (await this.store.getSessionTranslations(this.sessionFile));
+    const translations = await this.currentTranslations("번역 되돌리기");
+    if (!translations) return;
     const result = this.store.requireTranslationCommand(this.sessionFile, translations, { operations: [{ type: "undo" }] }).undo;
     if (!result) {
       new Notice("되돌릴 번역이 없습니다.");
@@ -5194,9 +5271,8 @@ export class SessionView extends ItemView {
   private async handleRedoTranslate(): Promise<void> {
     if (!this.sessionFile || this.translating) return;
     this.flushTranslationEdits();
-    const translations =
-      this.translations ??
-      (await this.store.getSessionTranslations(this.sessionFile));
+    const translations = await this.currentTranslations("번역 다시 적용");
+    if (!translations) return;
     const result = this.store.requireTranslationCommand(this.sessionFile, translations, { operations: [{ type: "redo" }] }).redo;
     if (!result) {
       new Notice("다시 적용할 번역이 없습니다.");

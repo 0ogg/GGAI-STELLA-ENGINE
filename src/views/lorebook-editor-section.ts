@@ -4,6 +4,7 @@ import {
   StellaLorebook,
   StellaLorebookEntry,
   defaultLorebookEntry,
+  normalizeSelectiveLogic,
 } from "../types/lorebook";
 import { uuidv4 } from "../util/uuid";
 import {
@@ -374,10 +375,21 @@ export class LorebookEditorSection {
         options: [
           { value: "before_char", label: "캐릭터 정의 앞" },
           { value: "after_char", label: "캐릭터 정의 뒤 (기본)" },
-          { value: "before_examples", label: "예시 대화 앞" },
-          { value: "after_examples", label: "예시 대화 뒤" },
+          { value: "before_author_note", label: "작가 노트 위" },
+          { value: "after_author_note", label: "작가 노트 아래" },
+          { value: "before_examples", label: "예시 대화 위" },
+          { value: "after_examples", label: "예시 대화 아래" },
           { value: "at_depth", label: "메시지 깊이 지정" },
+          { value: "outlet", label: "아울렛 ({{outlet::이름}} 자리)" },
         ],
+      },
+      {
+        kind: "text",
+        key: "outletName",
+        label: "아울렛 이름",
+        rows: 1,
+        placeholder: "프롬프트에 {{outlet::이 이름}} 을 쓴 자리에 들어갑니다",
+        visibleWhen: (v) => v.position === "outlet",
       },
       {
         kind: "number",
@@ -420,7 +432,19 @@ export class LorebookEditorSection {
         kind: "tags",
         key: "secondaryKeys",
         label: "보조 키워드",
-        hint: "키워드와 함께 발견되어야 활성.",
+        hint: "아래 논리에 따라 키워드와 함께 판정됩니다.",
+        visibleWhen: (v) => v.selective === true,
+      },
+      {
+        kind: "select",
+        key: "selectiveLogic",
+        label: "보조 키워드 논리",
+        options: [
+          { value: "0", label: "하나라도 있으면 (AND ANY)" },
+          { value: "1", label: "모두 있지는 않으면 (NOT ALL)" },
+          { value: "2", label: "하나도 없으면 (NOT ANY)" },
+          { value: "3", label: "모두 있으면 (AND ALL)" },
+        ],
         visibleWhen: (v) => v.selective === true,
       },
     ];
@@ -453,7 +477,8 @@ export class LorebookEditorSection {
     ];
 
     const onChange = (key: string, value: any) => {
-      (entry as any)[key] = value;
+      // 드롭다운은 문자열을 준다 — 논리 번호는 ST 와 같은 숫자로 저장한다.
+      (entry as any)[key] = key === "selectiveLogic" ? normalizeSelectiveLogic(Number(value)) : value;
       this.queueSave();
     };
     const onCommit = () => void this.flushNow();

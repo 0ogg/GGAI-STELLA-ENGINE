@@ -1,5 +1,5 @@
 import type { SessionMeta, StellaSession } from "../types/session";
-import type { ActiveSettings } from "../types/preset";
+import { ACTIVE_SETTINGS_KEYS, type ActiveSettings } from "../types/preset";
 import { rememberSessionPersona } from "../util/session-persona";
 
 const keys = [
@@ -34,11 +34,10 @@ export function selectSessionPersona(session: StellaSession, file: string | unde
   return true;
 }
 
-/** Keep the legacy active-settings whitelist and undefined-as-no-op semantics. */
+/** Active-settings keys come from the single ACTIVE_SETTINGS_KEYS list; undefined stays a no-op. */
 export function activeSessionSettingsPatch(patch: Partial<ActiveSettings>): SessionMetadataPatch {
   const out: SessionMetadataPatch = {};
-  for (const key of ["modelProfileId", "params", "promptSetId", "translation", "illustration",
-    "summarize", "lorebookPlus", "pro", "naiFormat", "continueAnchor", "trimIncomplete"] as const) {
+  for (const key of ACTIVE_SETTINGS_KEYS) {
     if (patch[key] !== undefined) (out as Record<string, unknown>)[key] = patch[key];
   }
   return out;

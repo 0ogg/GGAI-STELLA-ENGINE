@@ -224,6 +224,53 @@ export class StellaStore extends Events {
   private readonly sessionTopologyPaths = new Set<string>();
   private readonly invalidatedSessions = new Set<string>();
   private readonly sessionReadEpoch = new Map<string, number>();
+  /** 읽기에 실패한 데이터 파일(세션 부가·폰·변수·기본 페르소나). 파일이 다시 바뀌기 전까지 어떤 저장도 덮어쓰지 않는다. */
+  private readonly unreadableAddons = new Set<string>();
+
+  private addonReadFailed(path: string, label: string, err: unknown): Error {
+    console.warn(`[GGAI Stella] ${label} 로드 실패:`, err);
+    if (!this.unreadableAddons.has(path)) {
+      this.unreadableAddons.add(path);
+      this.trigger("session-file-unreadable", path, label);
+    }
+    return new Error(`${label} 파일을 읽지 못했습니다. 원본 파일을 보존하고 덮어쓰지 않습니다.`);
+  }
+
+  private assertAddonWritable(path: string, label: string): void {
+    if (this.unreadableAddons.has(path)) {
+      throw new Error(`${label} 파일이 손상되어 있어 저장하지 않았습니다. 파일을 복구한 뒤 다시 시도해 주세요.`);
+    }
+  }
+
+  /**
+   * 세션 화면을 여는 데 필요한 부가 문서 묶음. 한 파일이 손상돼도 본문은 열리도록
+   * 실패한 항목은 표시 전용 빈 문서로 대신한다(알림은 `session-file-unreadable` 이벤트). 대신한
+   * 빈 문서는 `unreadableAddons` 때문에 저장 경로가 거부하므로 원본을 덮지 않는다.
+   */
+  async loadSessionAddonsForView(sessionFile: string): Promise<{
+    translations: SessionTranslations;
+    illustrations: SessionIllustrations;
+    notes: SessionNotes;
+    nodeMeta: SessionNodeMetaMap;
+  }> {
+    // 손상으로 판정된 파일만 빈 문서로 대신한다. 이동·경합 같은 다른 실패는 그대로 올린다 —
+    // 그때 빈 번역을 쥐여 주면 저장 경로가 새 문서로 등록해 실제 파일을 덮을 수 있다.
+    const load = async <T>(path: string | null, read: () => Promise<T>, empty: () => T): Promise<T> => {
+      try { return await read(); } catch (err) {
+        if (!path || !this.unreadableAddons.has(path)) throw err;
+        return empty();
+      }
+    };
+    const translations = await load(translationsFileOfSessionFile(sessionFile),
+      () => this.getSessionTranslations(sessionFile), createEmptySessionTranslations);
+    const illustrations = await load(illustrationsFileOfSessionFile(sessionFile),
+      () => this.getSessionIllustrations(sessionFile), createEmptySessionIllustrations);
+    const notes = await load(notesFileOfSessionFile(sessionFile),
+      () => this.getSessionNotes(sessionFile), createEmptySessionNotes);
+    const nodeMeta = await load(nodeMetaFileOfSessionFile(sessionFile),
+      () => this.getSessionNodeMeta(sessionFile), createEmptyNodeMetaMap);
+    return { translations, illustrations, notes, nodeMeta };
+  }
 
   /** Rare topology operations serialize with each other; ordinary writes keep their per-file queue. */
   private runSessionFileOperation<T>(work: () => Promise<T>): Promise<T> {
@@ -237,6 +284,14 @@ export class StellaStore extends Events {
       if (this.sessionFileOperation === run) this.sessionFileOperation = null;
     }).catch(() => undefined);
     return run;
+  }
+
+  /** 이 경로가 진행 중인 우리 파일 작업이 표시한 경로이거나 그 아래인지. */
+  private isOwnTopologyPath(path: string): boolean {
+    for (const marked of this.sessionTopologyPaths) {
+      if (path === marked || path.startsWith(marked + "/")) return true;
+    }
+    return false;
   }
 
   private markTopologyPath(path: string): void {
@@ -271,6 +326,13 @@ export class StellaStore extends Events {
     const summaries = this.summariesBySessionFile.get(oldFile);
     this.summariesBySessionFile.delete(oldFile);
     if (summaries) this.summariesBySessionFile.set(newFile, summaries);
+    // 손상 판정은 파일과 함께 이동한다. 새 경로에서 저장 보호가 풀리면 깨진 원본을 덮는다.
+    const oldFolder = sessionFolderOfSessionFilePath(oldFile), newFolder = sessionFolderOfSessionFilePath(newFile);
+    if (oldFolder && newFolder) for (const path of [...this.unreadableAddons]) {
+      if (!path.startsWith(oldFolder + "/")) continue;
+      this.unreadableAddons.delete(path);
+      this.unreadableAddons.add(newFolder + path.slice(oldFolder.length));
+    }
   }
 
   getSessionRuntimeState(session: StellaSession): SessionRuntimeState {
@@ -787,32 +849,8 @@ export class StellaStore extends Events {
     await this.vault.createFolder(newFolder);
     await this.vault.createFolder(`${newFolder}/SESSIONS`);
 
-    const cloned: StellaScenario = JSON.parse(JSON.stringify(item.scenario));
-    cloned.data.name = newName;
-    const extensions = (cloned.data.extensions = cloned.data.extensions ?? {});
-    const oldThumb = extensions.stella?.thumbnail ?? null;
-    const newScenarioId = uuidv4();
-    extensions.stella = {
-      ...(extensions.stella ?? {}),
-      id: newScenarioId,
-      favorite: false,
-      lastPlayedAt: 0,
-      playCount: 0,
-      thumbnail: oldThumb,
-    };
-
-    const newScenarioFile = `${newFolder}/scenario.json`;
-    this.markSelfWrite(newScenarioFile);
-    await this.vault.create(newScenarioFile, JSON.stringify(cloned, null, 2));
-    const sourceFolderObj = this.vault.getAbstractFileByPath(sourceFolder);
-    if (sourceFolderObj instanceof TFolder) {
-      await copyFolderChildren(this.vault, sourceFolderObj, newFolder, [
-        "scenario.json",
-        "SESSIONS",
-      ]);
-    } else {
-      await copyNamedFileIfExists(this.vault, sourceFolder, newFolder, oldThumb);
-    }
+    const { newScenarioFile, newScenarioId } = await this.writeScenarioClone(
+      { folder: sourceFolder, scenario: item.scenario }, newFolder, newName, (p) => this.markSelfWrite(p));
 
     const copiedSessions: Array<{ oldFile: string; newFile: string }> = [];
     for (const oldFile of sessionFiles) {
@@ -1032,7 +1070,7 @@ export class StellaStore extends Events {
     const epochs = new Map(this.sessionReadEpoch);
     list = await scanSessions(this.vault, scenarioFolder);
     // 세션 객체도 file-cache 에 채워두되, 이미 있는 건 덮어쓰지 않는다 (다른 view 가 들고 있는 참조 보호).
-    list = this.acceptSessionList(list, epochs);
+    list = await this.acceptSessionList(list, epochs);
     this.sessionsByFolder.set(scenarioFolder, list);
     return list;
   }
@@ -1054,20 +1092,31 @@ export class StellaStore extends Events {
     let list = await scanSessions(this.vault, scenarioFolder, {
       reuse: (file) => this.sessionByFile.get(file),
     });
-    list = this.acceptSessionList(list, epochs);
+    list = await this.acceptSessionList(list, epochs);
     this.sessionsByFolder.set(scenarioFolder, list);
     return list;
   }
 
-  private acceptSessionList(list: SessionListItem[], epochs: Map<string, number>): SessionListItem[] {
-    return list.filter((item) => {
+  /**
+   * 스캔 결과를 공유 세션 객체 기준으로 확정한다. 스캔 도중 파일이 바뀐(epoch 변경)
+   * 항목은 옛 스캔본을 버리되 목록에서 빼지 않고 최신 파일로 다시 읽는다 — 빼면
+   * 그 세션이 다음 변경 전까지 목록 캐시에서 사라진다.
+   */
+  private async acceptSessionList(list: SessionListItem[], epochs: Map<string, number>): Promise<SessionListItem[]> {
+    const accepted: SessionListItem[] = [];
+    for (const item of list) {
       const existing = this.sessionByFile.get(item.sessionFile);
-      if (existing) { item.session = existing; return true; }
-      if ((this.sessionReadEpoch.get(item.sessionFile) ?? 0) !== (epochs.get(item.sessionFile) ?? 0) ||
-        !(this.vault.getAbstractFileByPath(item.sessionFile) instanceof TFile)) return false;
+      if (existing) { item.session = existing; accepted.push(item); continue; }
+      if (!(this.vault.getAbstractFileByPath(item.sessionFile) instanceof TFile)) continue;
+      if ((this.sessionReadEpoch.get(item.sessionFile) ?? 0) !== (epochs.get(item.sessionFile) ?? 0)) {
+        const current = await this.getSession(item.sessionFile);
+        if (current) { item.session = current; accepted.push(item); }
+        continue;
+      }
       this.cacheSession(item.sessionFile, item.session);
-      return true;
-    });
+      accepted.push(item);
+    }
+    return accepted;
   }
 
   async getSession(file: string): Promise<StellaSession | null> {
@@ -1107,8 +1156,21 @@ export class StellaStore extends Events {
       if (existing) {
         if (this.sessionRuntime.read(existing) !== state || this.hasPendingSessionWrites(file) ||
           this.isRecentSelfWrite(file)) return existing;
-        if (!this.invalidatedSessions.has(file) &&
-          (fresh.meta?.modifiedAt ?? 0) <= (existing.meta?.modifiedAt ?? 0)) return existing;
+        const invalidated = this.invalidatedSessions.has(file);
+        const diskAt = fresh.meta?.modifiedAt ?? 0;
+        const memAt = existing.meta?.modifiedAt ?? 0;
+        // 외부 modify인데 디스크가 메모리보다 오래됐으면, 동기화 도구가 옛 사본을 되돌렸는지
+        // 사용자가 버전 기록·백업으로 일부러 되돌렸는지 파일만으로는 구분할 수 없다.
+        // 최신 메모리를 유지하고 디스크는 건드리지 않은 채 사용자에게 고르게 한다
+        // (adoptDiskSessionVersion / keepSessionVersion). 같은 시각이면 내용이 다를 때만(직접 편집) 반영한다.
+        const adopt = invalidated
+          ? diskAt > memAt || (diskAt === memAt && JSON.stringify(fresh) !== JSON.stringify(existing))
+          : diskAt > memAt;
+        if (!adopt) {
+          this.invalidatedSessions.delete(file);
+          if (invalidated && diskAt < memAt) this.trigger("session-older-disk-version", file);
+          return existing;
+        }
         assignSessionInPlace(existing, fresh);
         this.clearSessionHistory(existing);
         this.sessionRuntime.reloaded(existing);
@@ -1120,8 +1182,49 @@ export class StellaStore extends Events {
       return fresh;
     } catch (err) {
       console.error("[GGAI Stella] session 로드 실패:", err);
+      // 손상된 외부 사본은 한 번만 알리고 메모리본을 유지한다. 무효화 표시를 남겨 두면
+      // 이후 모든 getSession 이 같은 깨진 파일을 다시 읽는다.
+      if (cached && this.invalidatedSessions.delete(file)) this.trigger("session-file-unreadable", file, "session.json");
       return cached ?? null;
     }
+  }
+
+  /**
+   * 디스크에 들어온 더 오래된 세션 버전을 사용자가 고른 경우에만 반영한다.
+   * 저장 대기·생성 중이면 반영하지 않는다 — 그 메모리 변경을 조용히 버리게 된다.
+   */
+  async adoptDiskSessionVersion(file: string): Promise<"adopted" | "busy" | "missing" | "unreadable"> {
+    const existing = this.sessionByFile.get(file);
+    const f = this.vault.getAbstractFileByPath(file);
+    if (!existing || !(f instanceof TFile)) return "missing";
+    const busy = () => {
+      const persistence = this.sessionRuntime.read(existing).persistence;
+      return this.hasPendingSessionWrites(file) || this.sessionGenerations.isActive(existing) ||
+        persistence === "dirty" || persistence === "saving" || persistence === "failed";
+    };
+    if (busy()) return "busy";
+    const state = this.sessionRuntime.read(existing);
+    let fresh: StellaSession;
+    try { fresh = parseSessionDocument(await this.vault.read(f)); } catch { return "unreadable"; }
+    if (this.sessionByFile.get(file) !== existing || this.sessionRuntime.read(existing) !== state || busy()) return "busy";
+    assignSessionInPlace(existing, fresh);
+    this.clearSessionHistory(existing);
+    this.sessionRuntime.reloaded(existing);
+    this.invalidatedSessions.delete(file);
+    this.scenariosCache = null;
+    this.trigger("session-changed", file);
+    const scenarioFolder = scenarioFolderOfSessionFile(file);
+    if (scenarioFolder) {
+      this.sessionsByFolder.delete(scenarioFolder);
+      this.trigger("sessions-changed", scenarioFolder);
+    }
+    return "adopted";
+  }
+
+  /** 디스크의 더 오래된 버전 대신 지금 화면의 최신 내용을 디스크에 다시 저장한다. */
+  async keepSessionVersion(file: string): Promise<void> {
+    const session = this.sessionByFile.get(file);
+    if (session) await this.saveSession(file, session);
   }
 
   async createSession(
@@ -1573,8 +1676,7 @@ export class StellaStore extends Events {
             parseSessionAddonDocument(await this.vault.read(f), "paragraphs")
           );
         } catch (err) {
-          console.warn("[GGAI Stella] translations.json 로드 실패:", err);
-          throw new Error("번역 파일을 읽지 못했습니다. 빈 번역으로 덮어쓰지 않습니다.");
+          throw this.addonReadFailed(path, "번역", err);
         }
       }
     }
@@ -1635,6 +1737,7 @@ export class StellaStore extends Events {
     sessionFile = this.translationFiles.get(translations) ?? sessionFile;
     const path = translationsFileOfSessionFile(sessionFile);
     if (!path) throw new Error("Invalid session path");
+    this.assertAddonWritable(path, "번역");
     // Legacy import/new-document writers may register a fresh object only into an empty cache.
     if (!this.translationFiles.has(translations) && !this.translationsBySessionFile.has(sessionFile)) this.cacheTranslations(sessionFile, translations);
     if (this.translationFiles.get(translations) !== sessionFile || this.translationsBySessionFile.get(sessionFile) !== translations)
@@ -1675,7 +1778,8 @@ export class StellaStore extends Events {
       try {
         messages = normalizePhoneMessages(JSON.parse(await this.vault.read(f)));
       } catch (err) {
-        console.warn("[GGAI Stella] 폰 messages.json 로드 실패:", err);
+        // 화면은 빈 문자함으로 열되, 이 파일로의 저장은 막는다(빈 내용이 원본을 덮지 않게).
+        this.addonReadFailed(path, "폰 문자함", err);
       }
     }
     this.phoneMessagesByPersona.set(personaId, messages);
@@ -1687,6 +1791,7 @@ export class StellaStore extends Events {
     messages: PhoneMessagesFile
   ): Promise<void> {
     const path = phoneMessagesPath(personaId);
+    this.assertAddonWritable(path, "폰 문자함");
     this.phoneMessagesByPersona.set(personaId, messages);
     await this.ensureFolderPath(`${BASE_FOLDER}/PHONE/${personaId}`);
     this.markSelfWrite(path);
@@ -1710,7 +1815,7 @@ export class StellaStore extends Events {
       try {
         feed = normalizeSnsFeed(JSON.parse(await this.vault.read(f)));
       } catch (err) {
-        console.warn("[GGAI Stella] sns.json 로드 실패:", err);
+        this.addonReadFailed(path, "SNS 피드", err);
       }
     }
     this.snsFeedCache = feed;
@@ -1718,6 +1823,7 @@ export class StellaStore extends Events {
   }
 
   async saveSnsFeed(feed: SnsFeedFile): Promise<void> {
+    this.assertAddonWritable(SNS_FEED_PATH, "SNS 피드");
     // 피드 비대 방지 — **서버(리스트)마다** 최신 게시글만 유지한다. 볼트 전체
     // 200개로 자르면 활발한 서버가 조용한 서버의 글을 밀어내 버린다.
     if (feed.posts.length > 200) {
@@ -1760,7 +1866,8 @@ export class StellaStore extends Events {
       try {
         accounts = normalizePhoneAccounts(JSON.parse(await this.vault.read(f)));
       } catch (err) {
-        console.warn("[GGAI Stella] 폰 accounts.json 로드 실패:", err);
+        // 백필한 구조로 화면은 열되 저장은 막는다 — 백필본이 손상된 원본 계정 DB 를 덮지 않게.
+        this.addonReadFailed(PHONE_ACCOUNTS_PATH, "SNS 계정", err);
       }
     }
     if (!accounts) {
@@ -1771,6 +1878,7 @@ export class StellaStore extends Events {
   }
 
   async savePhoneAccounts(accounts: PhoneAccountsFile): Promise<void> {
+    this.assertAddonWritable(PHONE_ACCOUNTS_PATH, "SNS 계정");
     this.phoneAccountsCache = accounts;
     await this.ensureFolderPath(`${BASE_FOLDER}/PHONE`);
     this.markSelfWrite(PHONE_ACCOUNTS_PATH);
@@ -1793,7 +1901,7 @@ export class StellaStore extends Events {
       try {
         gallery = normalizePhoneGallery(JSON.parse(await this.vault.read(f)));
       } catch (err) {
-        console.warn("[GGAI Stella] 폰 gallery.json 로드 실패:", err);
+        this.addonReadFailed(PHONE_GALLERY_PATH, "폰 갤러리", err);
       }
     }
     this.phoneGalleryCache = gallery;
@@ -1801,6 +1909,7 @@ export class StellaStore extends Events {
   }
 
   async savePhoneGallery(gallery: PhoneGalleryFile): Promise<void> {
+    this.assertAddonWritable(PHONE_GALLERY_PATH, "폰 갤러리");
     this.phoneGalleryCache = gallery;
     await this.ensureFolderPath(`${BASE_FOLDER}/PHONE`);
     this.markSelfWrite(PHONE_GALLERY_PATH);
@@ -2011,8 +2120,7 @@ export class StellaStore extends Events {
             parseSessionAddonDocument(await this.vault.read(f), "anchors")
           );
         } catch (err) {
-          console.warn("[GGAI Stella] summaries.json 로드 실패:", err);
-          throw new Error("요약 파일을 읽지 못했습니다. 기존 파일을 보존합니다.");
+          throw this.addonReadFailed(path, "요약", err);
         }
       }
     }
@@ -2026,6 +2134,7 @@ export class StellaStore extends Events {
   ): Promise<void> {
     const path = summariesFileOfSessionFile(sessionFile);
     if (!path) throw new Error("Invalid session path");
+    this.assertAddonWritable(path, "요약");
     this.summariesBySessionFile.set(sessionFile, summaries);
     this.markSelfWrite(path);
     const body = JSON.stringify(summaries, null, 2);
@@ -2050,8 +2159,7 @@ export class StellaStore extends Events {
         try {
           return normalizeSessionNotes(parseSessionAddonDocument(await this.vault.read(f), "notes", true));
         } catch (err) {
-          console.warn("[GGAI Stella] notes.json 로드 실패:", err);
-          throw new Error("노트 파일을 읽지 못했습니다. 기존 파일을 보존합니다.");
+          throw this.addonReadFailed(path, "노트", err);
         }
       }
     }
@@ -2064,6 +2172,7 @@ export class StellaStore extends Events {
   ): Promise<void> {
     const path = notesFileOfSessionFile(sessionFile);
     if (!path) throw new Error("Invalid session path");
+    this.assertAddonWritable(path, "노트");
     this.markSelfWrite(path);
     const body = JSON.stringify(notes, null, 2);
     const f = this.vault.getAbstractFileByPath(path);
@@ -2095,8 +2204,7 @@ export class StellaStore extends Events {
         try {
           return normalizeNodeMetaMap(parseSessionAddonDocument(await this.vault.read(f), "nodes"));
         } catch (err) {
-          console.warn("[GGAI Stella] node-meta.json 로드 실패:", err);
-          throw new Error("노드 부가정보를 읽지 못했습니다. 기존 파일을 보존합니다.");
+          throw this.addonReadFailed(path, "노드 부가정보", err);
         }
       }
     }
@@ -2109,6 +2217,7 @@ export class StellaStore extends Events {
   ): Promise<void> {
     const path = nodeMetaFileOfSessionFile(sessionFile);
     if (!path) throw new Error("Invalid session path");
+    this.assertAddonWritable(path, "노드 부가정보");
     this.markSelfWrite(path);
     const body = JSON.stringify(map, null, 2);
     const f = this.vault.getAbstractFileByPath(path);
@@ -2143,12 +2252,36 @@ export class StellaStore extends Events {
         try {
           return normalizeSessionIllustrations(parseSessionAddonDocument(await this.vault.read(f), "nodes"));
         } catch (err) {
-          console.warn("[GGAI Stella] illustrations.json 로드 실패:", err);
-          throw new Error("삽화 파일을 읽지 못했습니다. 기존 파일을 보존합니다.");
+          throw this.addonReadFailed(path, "삽화", err);
         }
       }
     }
     return createEmptySessionIllustrations();
+  }
+
+  /** 같은 세션 삽화 파일의 읽기-수정-쓰기를 한 줄로 세운다(겹치면 늦게 끝난 쪽이 앞 변경을 덮는다). */
+  private readonly illustrationEdits = new Map<string, Promise<unknown>>();
+
+  /**
+   * illustrations.json 을 **저장 직전의 최신 내용**으로 읽어 고치고 저장한다. 화면이 열 때 읽어 둔
+   * 사본을 통째로 저장하면 그 사이 지운 삽화가 되살아나고 새로 만든 삽화 기록이 사라진다.
+   * `mutate` 가 false 를 돌려주면 저장하지 않는다. 결과값은 그대로 돌려준다.
+   */
+  async updateSessionIllustrations<T>(
+    sessionFile: string,
+    mutate: (doc: SessionIllustrations) => T | false,
+    detail?: SessionChangeDetail
+  ): Promise<T | false> {
+    const previous = this.illustrationEdits.get(sessionFile) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(async () => {
+      const doc = await this.getSessionIllustrations(sessionFile);
+      const result = mutate(doc);
+      if (result !== false) await this.saveSessionIllustrations(sessionFile, doc, detail);
+      return result;
+    });
+    this.illustrationEdits.set(sessionFile, run);
+    void run.finally(() => { if (this.illustrationEdits.get(sessionFile) === run) this.illustrationEdits.delete(sessionFile); }).catch(() => undefined);
+    return run;
   }
 
   async saveSessionIllustrations(
@@ -2158,6 +2291,7 @@ export class StellaStore extends Events {
   ): Promise<void> {
     const path = illustrationsFileOfSessionFile(sessionFile);
     if (!path) throw new Error("Invalid session path");
+    this.assertAddonWritable(path, "삽화");
     this.markSelfWrite(path);
     const body = JSON.stringify(illustrations, null, 2);
     const f = this.vault.getAbstractFileByPath(path);
@@ -2184,7 +2318,7 @@ export class StellaStore extends Events {
         try {
           return normalizeVariableLog(JSON.parse(await this.vault.read(f)));
         } catch (err) {
-          console.warn("[GGAI Stella] variables.json 로드 실패:", err);
+          this.addonReadFailed(path, "변수 기록", err);
         }
       }
     }
@@ -2197,6 +2331,7 @@ export class StellaStore extends Events {
   ): Promise<void> {
     const path = variablesFileOfSessionFile(sessionFile);
     if (!path) throw new Error("Invalid session path");
+    this.assertAddonWritable(path, "변수 기록");
     this.markSelfWrite(path);
     const body = JSON.stringify(log, null, 2);
     const f = this.vault.getAbstractFileByPath(path);
@@ -2776,7 +2911,9 @@ export class StellaStore extends Events {
         this.defaultUserProfile = normalizeUserProfile(raw);
         return this.defaultUserProfile;
       } catch (err) {
-        console.warn("[GGAI Stella] user profile load failed:", err);
+        // 손상된 기본 페르소나를 새 기본값으로 덮지 않는다 — 화면용 기본값만 돌려준다.
+        this.addonReadFailed(path, "기본 페르소나", err);
+        return createDefaultUserProfile();
       }
     }
     const profile = createDefaultUserProfile();
@@ -2947,6 +3084,7 @@ export class StellaStore extends Events {
 
   async saveDefaultUserProfile(profile: StellaUserProfile): Promise<void> {
     const path = defaultUserProfilePath();
+    this.assertAddonWritable(path, "기본 페르소나");
     const next = normalizeUserProfile({ ...profile, modifiedAt: Date.now() });
     if (!(await this.vault.adapter.exists(`${BASE_FOLDER}/USERS`))) {
       await this.vault.createFolder(`${BASE_FOLDER}/USERS`);
@@ -3022,6 +3160,41 @@ export class StellaStore extends Events {
     return this.runSessionFileOperation(() => this.copyScenarioForSessionInner(sourceScenarioFile, sessionFile));
   }
 
+  /**
+   * 시나리오 깊은 복제의 단일 경로. 스텔라 확장 설정(로어북·번역·삽화 연결 등)은 그대로 두고
+   * 식별자·통계만 새로 매기며, scenario.json·SESSIONS 를 뺀 폴더 내용(썸네일·캐릭터 에셋)을 복사한다.
+   */
+  private async writeScenarioClone(
+    source: { folder: string; scenario: StellaScenario },
+    newFolder: string,
+    name: string | null,
+    mark: (path: string) => void
+  ): Promise<{ newScenarioFile: string; newScenarioId: string }> {
+    const cloned: StellaScenario = JSON.parse(JSON.stringify(source.scenario));
+    if (name) cloned.data.name = name;
+    const extensions = (cloned.data.extensions = cloned.data.extensions ?? {});
+    const thumbnail = extensions.stella?.thumbnail ?? null;
+    const newScenarioId = uuidv4();
+    extensions.stella = {
+      ...(extensions.stella ?? {}),
+      id: newScenarioId,
+      favorite: false,
+      lastPlayedAt: 0,
+      playCount: 0,
+      thumbnail,
+    };
+    const newScenarioFile = `${newFolder}/scenario.json`;
+    mark(newScenarioFile);
+    await this.vault.create(newScenarioFile, JSON.stringify(cloned, null, 2));
+    const sourceFolderObj = this.vault.getAbstractFileByPath(source.folder);
+    if (sourceFolderObj instanceof TFolder) {
+      await copyFolderChildren(this.vault, sourceFolderObj, newFolder, ["scenario.json", "SESSIONS"]);
+    } else {
+      await copyNamedFileIfExists(this.vault, source.folder, newFolder, thumbnail);
+    }
+    return { newScenarioFile, newScenarioId };
+  }
+
   private async copyScenarioForSessionInner(
     sourceScenarioFile: string,
     sessionFile: string
@@ -3052,31 +3225,9 @@ export class StellaStore extends Events {
     await this.vault.createFolder(newFolder);
     await this.vault.createFolder(`${newFolder}/SESSIONS`);
 
-    const cloned: StellaScenario = JSON.parse(JSON.stringify(item.scenario));
-    const extensions = (cloned.data.extensions = cloned.data.extensions ?? {});
-    const previousThumb = extensions.stella?.thumbnail ?? null;
-    const newScenarioId = uuidv4();
-    extensions.stella = {
-      id: newScenarioId,
-      favorite: false,
-      lastPlayedAt: 0,
-      playCount: 0,
-      thumbnail: previousThumb,
-    };
-
-    const newScenarioFile = `${newFolder}/scenario.json`;
-    this.markTopologyPath(newScenarioFile);
-    await this.vault.create(newScenarioFile, JSON.stringify(cloned, null, 2));
-
-    if (typeof previousThumb === "string" && previousThumb) {
-      const src = `${sourceFolder}/${previousThumb}`;
-      const srcFile = this.vault.getAbstractFileByPath(src);
-      if (srcFile instanceof TFile) {
-        const target = `${newFolder}/${previousThumb}`;
-        this.markTopologyPath(target);
-        await this.vault.copy(srcFile, target);
-      }
-    }
+    // 일반 '시나리오 복사'와 같은 복제 경로 — 로어북·용어집 연결 등 확장 설정과 캐릭터 에셋을 보존한다.
+    const { newScenarioFile, newScenarioId } = await this.writeScenarioClone(
+      { folder: sourceFolder, scenario: item.scenario }, newFolder, null, (p) => this.markTopologyPath(p));
 
     const sessionFolderName = sessionFolder.split("/").pop()!;
     const newSessionFolder = `${newFolder}/SESSIONS/${sessionFolderName}`;
@@ -3118,10 +3269,15 @@ export class StellaStore extends Events {
     path: string,
     kind: "create" | "delete" | "modify"
   ): void {
+    // 우리 이동·삭제·복사 작업이 표시한 폴더 안의 생성·삭제 알림은 그 작업이 캐시를 직접
+    // 옮긴다. 옵시디언은 폴더 이름 변경 때 안의 파일마다 알림을 보내므로, 여기서 걸러내지
+    // 않으면 번역 캐시·손상 판정이 재지정 전에 지워져 열린 화면의 번역 편집이 고아가 된다.
+    if (kind !== "modify" && this.isOwnTopologyPath(path)) return;
+    // 손상 판정은 그 파일 내용에 대한 것이다. 파일이 바뀌거나 사라지면 다음 읽기에서 다시 판정한다.
+    this.unreadableAddons.delete(path);
     // External deletion is terminal even inside the self-write grace period.
     // Our own topology operations mark paths before moving/deleting them.
     if (kind === "delete") {
-      if (this.sessionTopologyPaths.has(path)) return;
       for (const file of [...this.sessionByFile.keys()]) {
         if (file.startsWith(path + "/")) {
           this.forgetSession(file);

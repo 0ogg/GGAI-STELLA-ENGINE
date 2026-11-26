@@ -248,6 +248,21 @@ export interface ActiveSettings {
 }
 
 /**
+ * 활성 설정 키의 단일 목록 — 세션 메타와 PluginData.current 가 같은 이름으로 담는다.
+ * 저장(patch)·조회(resolve)·전역 사본(mirror)이 모두 이 목록을 쓴다. 목록이 여러 곳에 따로 있으면
+ * 한 곳에서 빠진 키(예: 빠른 답장 세트)가 저장되지 않는다.
+ */
+export const ACTIVE_SETTINGS_KEYS: readonly (keyof ActiveSettings)[] = [
+  "modelProfileId", "params", "promptSetId", "translation", "illustration", "summarize",
+  "lorebookPlus", "quickReply", "pro", "naiFormat", "continueAnchor", "trimIncomplete",
+];
+
+/** 활성 설정 값 하나를 독립 사본으로 — 객체는 얕게 복사해 원본과 참조를 끊는다. */
+export function copyActiveSettingValue<T>(value: T): T {
+  return value && typeof value === "object" && !Array.isArray(value) ? ({ ...value } as T) : value;
+}
+
+/**
  * 프리셋 → 생성 1회용 전송 오버라이드 (프리셋 랜덤 순환 전용).
  * 활성 설정에는 저장하지 않고 planSessionRequest 의 settingsOverride 로만 쓴다.
  *  - 생성에 쓰는 값(모델/파라미터/프롬프트 세트/이어쓰기 보정)만 뽑는다 —

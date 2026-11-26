@@ -10,19 +10,43 @@
  *     id 가 없는 레거시 파일은 read 시 자동 생성 후 write-back.
  */
 
-/** 삽입 위치. SillyTavern position 필드의 의미를 따른다. */
+/** 삽입 위치. SillyTavern world_info_position 의 의미와 번호를 따른다. */
 export type LorebookPosition =
-  | "before_char"       // ST 0
-  | "after_char"        // ST 1 (기본값)
-  | "before_examples"   // ST 2
-  | "after_examples"    // ST 3
-  | "at_depth";         // ST 4 — depth 필드와 함께 사용
+  | "before_char"        // ST 0 before
+  | "after_char"         // ST 1 after (기본값)
+  | "before_author_note" // ST 2 ANTop — 작가 노트 위
+  | "after_author_note"  // ST 3 ANBottom — 작가 노트 아래
+  | "at_depth"           // ST 4 atDepth — depth 필드와 함께 사용
+  | "before_examples"    // ST 5 EMTop — 예시 대화 위
+  | "after_examples"     // ST 6 EMBottom — 예시 대화 아래
+  | "outlet";            // ST 7 outlet — outletName 의 {{outlet::이름}} 자리
+
+/**
+ * ST world_info_position 번호 ↔ 통합 위치. 가져오기·내보내기(월드인포·캐릭터 카드)가 모두 이 표 하나를 쓴다.
+ * 표가 둘로 갈라져 있으면 한쪽만 고쳐져 왕복이 깨진다.
+ */
+export const LOREBOOK_POSITION_BY_ST: Readonly<Record<number, LorebookPosition>> = {
+  0: "before_char", 1: "after_char", 2: "before_author_note", 3: "after_author_note",
+  4: "at_depth", 5: "before_examples", 6: "after_examples", 7: "outlet",
+};
+export const ST_POSITION_BY_LOREBOOK: Readonly<Record<LorebookPosition, number>> = {
+  before_char: 0, after_char: 1, before_author_note: 2, after_author_note: 3,
+  at_depth: 4, before_examples: 5, after_examples: 6, outlet: 7,
+};
 
 /** at_depth 위치일 때의 메시지 역할. */
 export type LorebookRole = "system" | "user" | "assistant";
 
-/** 보조 키워드 논리. */
-export type LorebookSelectiveLogic = 0 /* AND */ | 1 /* NOT */;
+/** 보조 키워드 논리. ST world_info_logic 와 같은 번호. */
+export type LorebookSelectiveLogic =
+  | 0 /* AND ANY — 보조 키워드 중 하나라도 있으면 */
+  | 1 /* NOT ALL — 보조 키워드가 모두 있지는 않으면 */
+  | 2 /* NOT ANY — 보조 키워드가 하나도 없으면 */
+  | 3 /* AND ALL — 보조 키워드가 모두 있으면 */;
+
+export function normalizeSelectiveLogic(value: unknown): LorebookSelectiveLogic {
+  return value === 1 || value === 2 || value === 3 ? value : 0;
+}
 
 /** 원본 임포트 포맷 — 익스포트/디버깅용 추적. */
 export type LorebookSource = "sillytavern" | "novelai" | "charactercard";
@@ -61,6 +85,8 @@ export interface StellaLorebookEntry {
 
   // 삽입 위치
   position: LorebookPosition;
+  /** position=outlet 일 때 {{outlet::이름}} 의 이름 (ST outletName). */
+  outletName?: string;
   depth: number;           // position=at_depth 일 때만 의미
   role: LorebookRole;      // at_depth 시 메시지 역할
   order: number;           // 같은 위치 내 정렬, 큰 값이 우선

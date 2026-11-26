@@ -24,8 +24,10 @@ async function main() {
   const before = JSON.stringify({ session, summaries });
   const cache = new SessionDocumentCache();
   const read = (leaf: string) => cache.read(session, 1, leaf);
-  assert.deepEqual(selectPromptSummaries(session, summaries, "edit", read).anchors, {});
-  assert.deepEqual(selectPromptSummaries(session, summaries, "edit", read).compactions, {});
+  // 요약한 구간 앞부분을 나중에 고쳐도(오타 수정) 요약은 활성 분기 위에 있으므로 계속 보낸다.
+  const edited = selectPromptSummaries(session, summaries, "edit", read);
+  assert.equal(Object.keys(edited.anchors).length, 2, "an edit inside the summarized prefix must not drop the plot summary");
+  assert.equal(Object.keys(edited.compactions ?? {}).length, 1);
   const prior = selectPromptSummaries(session, summaries, "append", read);
   assert.equal(Object.keys(prior.anchors).length, 2, "requested ancestor, not UI leaf, controls applicability");
   assert.deepEqual(compose.composeSummaryParts(session, prior, "append"), compose.composeSummaryParts(session, summaries, "append"));
@@ -70,7 +72,7 @@ async function main() {
   const revised = await extension.reviseContext(input);
   assert.ok(revised); assert.ok(revised[0].text.includes("compact event"));
   assert.ok(!revised[0].text.includes("new event")); assert.ok(revised[1].text.includes("new state"));
-  assert.equal((await extension.contributeContext({ ...input, leafId: "edit" })).length, 0);
+  assert.equal((await extension.contributeContext({ ...input, leafId: "edit" })).length, 2, "an edited prefix keeps sending its summary");
   input.settings.summarize.splitPlacement = false;
   assert.equal((await extension.contributeContext(input)).length, 1);
   assert.equal(session.meta.activeLeafId, "edit");

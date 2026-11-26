@@ -11,6 +11,7 @@ import { SessionDocumentCache } from "../src/session/document-cache";
 import { SessionRangeSources } from "../src/session/range-anchor";
 import * as translationTools from "../src/util/translate-paragraphs";
 import * as translationCommands from "../src/session/translation-command";
+import { buildChatMessages } from "../src/util/chat-messages";
 
 function fixture(mode = "chat"): StellaSession {
   return JSON.parse(JSON.stringify({
@@ -148,10 +149,59 @@ async function main() {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     });
     const exports: any = {};
-    vm.runInNewContext(output.outputText, { exports, ...sessionText, ...translationTools, ...translationCommands,
+    vm.runInNewContext(output.outputText, { exports, ...sessionText, ...translationTools, ...translationCommands, buildChatMessages,
       isSessionGenerating: () => false, reportSessionFailure: () => {},
       uuidv4: () => "host-node", CHAT_MESSAGE_SEPARATOR: "\n\n", Notice: class {} });
     return exports.Host.prototype[name];
+  }
+  // 챗: 편집 뒤 재생성(갈아끼우기)한 답을 다시 재생성하면 같은 범위를 갈아끼운다 — 옛 답이 되살아나지 않는다.
+  {
+    const S = "\n\n";
+    const chat: any = { schemaVersion: 1, meta: { id: "c", rootId: "r", activeLeafId: "r1", mode: "chat" }, nodes: {
+      r: { id: "r", parent: null, kind: "seed", createdAt: 1, patches: [{ op: "append", spans: [{ author: "ai", text: "인사" }] }] },
+      u1: { id: "u1", parent: "r", kind: "user-write", createdAt: 2, patches: [{ op: "append", spans: [{ author: "user", text: S + "반가워." }] }] },
+      a1: { id: "a1", parent: "u1", kind: "ai-continue", createdAt: 3, patches: [{ op: "append", spans: [{ author: "ai", text: S + "옛 답" }] }] },
+      e1: { id: "e1", parent: "a1", kind: "user-edit", createdAt: 4, patches: [{ op: "replace", from: 4, to: 7, spans: [{ author: "user", text: "안녕!" }] }] },
+    } };
+    const flat = sessionText.spansToText(sessionText.buildSpans(chat, "e1"));
+    const from = flat.length - (S + "옛 답").length;
+    chat.nodes.r1 = { id: "r1", parent: "e1", kind: "ai-regen", createdAt: 5,
+      patches: [{ op: "delete", from, to: flat.length }, { op: "append", spans: [{ author: "ai", text: S + "새 답" }] }] };
+    const runs: any[] = [];
+    const host: any = {
+      session: chat, isGenerating: () => false, flushPendingEdits: async () => {}, cancelAutoChain: () => {},
+      chooseSpeaker: () => undefined,
+      store: { getSessionText: (s: StellaSession, leaf?: string) => sessionText.spansToText(sessionText.buildSpans(s, leaf)) },
+      runGeneration: async (parent: string, kind: string, opts: any) => { runs.push({ parent, kind, opts }); },
+    };
+    await hostMethod("src/views/chat-session-view.ts", "regenerateLastAssistant").call(host);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].parent, "e1", "second regenerate is a sibling of the replacement");
+    assert.equal(runs[0].opts.replaceFrom, from, "second regenerate replaces the same old answer range");
+  }
+  // 챗: 생성이 끼어들어 메시지 수정이 거절돼도 고친 내용은 확정 대기로 남고, 알림은 한 번만 뜬다.
+  {
+    const chat: any = { schemaVersion: 1, meta: { id: "c", rootId: "r", activeLeafId: "u1", mode: "chat" }, nodes: {
+      r: { id: "r", parent: null, kind: "seed", createdAt: 1, patches: [{ op: "append", spans: [{ author: "ai", text: "인사" }] }] },
+      u1: { id: "u1", parent: "r", kind: "user-write", createdAt: 2, patches: [{ op: "append", spans: [{ author: "user", text: "\n\n오타" }] }] },
+    } };
+    const bubble: any = { dataset: { index: "1" }, textContent: "고친 글" };
+    const notices: string[] = [];
+    const host: any = {
+      session: chat, sessionFile: "s.json", pendingEditBubble: null,
+      sourceEditBaselines: new Map([[bubble, { nodeId: "u1", text: "오타" }]]),
+      displayTextOf: (m: any) => m.text.replace(/^\n\n/, ""),
+      editKeptNotices: new WeakMap(),
+      noticeEditKept(b: any, message: string) { if (this.editKeptNotices.get(b) === message) return; this.editKeptNotices.set(b, message); notices.push(message); },
+      store: { getSessionText: (s: StellaSession, leaf?: string) => sessionText.spansToText(sessionText.buildSpans(s, leaf)),
+        applySessionEdit: () => ({ ok: false, reason: "busy" }) },
+    };
+    const commit = hostMethod("src/views/chat-session-view.ts", "commitBubbleEdit");
+    for (let i = 0; i < 3; i++) {
+      await assert.rejects(commit.call(host, bubble), /busy/);
+      assert.equal(host.pendingEditBubble, bubble, "busy rejection keeps the edited bubble pending");
+    }
+    assert.equal(notices.length, 1, "repeated rejection is announced once");
   }
   const novelAppend = hostMethod("src/views/session-view.ts", "applyQuickReplyText");
   const chatSend = hostMethod("src/views/chat-session-view.ts", "sendMessage");
@@ -217,6 +267,8 @@ async function main() {
           applySessionEdit: (session: StellaSession, c: any) =>
           rejected ? { ok: false, reason: "busy" } : applySessionEdit(session, c) },
         commitPending: async (options: any) => { assert.equal(options.force, true); },
+        translationFlushes: 0,
+        flushTranslationEdits() { this.translationFlushes++; },
         flushPendingEdits: async () => {},
         persistSession: async () => { calls.push("save"); return true; },
         refreshDisplayBaseline: () => {}, renderBodySpans: () => {},
@@ -281,6 +333,7 @@ async function main() {
     for (const b of blocks as any[]) b.stamp = translationCommands.translationStamp(host.translations, b.hash);
     const before = JSON.stringify(host.translations);
     await hostMethod("src/views/session-view.ts", "performTranslationStructuralDelete").call(host, {}, blocks, true);
+    assert.equal(host.translationFlushes, 1, "other paragraphs' translation edits are confirmed before the source changes");
     assert.equal(sessionText.spansToText(sessionText.buildSpans(host.session)), rejected ? host.baselineText : "First\n\nThird");
     assert.equal(host.proPendingDraft, rejected ? "초고" : "고");
     assert.equal(blocks[0].baseline, rejected ? "첫글" : "글");
@@ -309,10 +362,16 @@ async function main() {
       session: s, sessionFile: "s", app: { workspace: {} }, plugin: {},
       store: { acquireSessionWork: () => ({ release: () => events.push("release") }) },
       updateToolbar: () => {},
-      flushPendingEdits: async () => { if (failFlush) throw new Error("flush"); },
+      editable: true,
+      setBodyEditable(value: boolean) { this.editable = value; },
+      flushPendingEdits: async () => {
+        assert.equal(host.editable, false, "body is locked before preparation can await");
+        if (failFlush) throw new Error("flush");
+      },
       bidirectionalWriting: () => false,
       flushPendingUserText: () => events.push("user"),
       runGeneration: async (parent: string) => {
+        assert.equal(host.editable, false, "typing stays locked until the generation takes over");
         assert.equal(parent, "b");
         assert.equal(s.nodes.a, a); assert.equal(s.nodes.b, b);
         assert.equal(JSON.stringify(s), before);
@@ -324,6 +383,7 @@ async function main() {
     assert.equal(events.includes("generate"), !failFlush);
     assert.equal(events[events.length - 1], "release");
     assert.equal(host.preparing, false);
+    assert.equal(host.editable, true, "preparation that ends without a live generation unlocks the body");
   }
 
   let mutateDuringAi = false;

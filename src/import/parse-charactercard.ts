@@ -3,12 +3,9 @@ import {
   ImportedScenario,
   StellaScenario,
 } from "../types/scenario";
-import {
-  StellaLorebook,
-  StellaLorebookEntry,
-  defaultLorebookEntry,
-} from "../types/lorebook";
+import type { StellaLorebook } from "../types/lorebook";
 import { uuidv4 } from "../util/uuid";
+import { parseSillyTavernWorldInfo } from "./parse-sillytavern";
 
 /**
  * 캐릭터카드 JSON (V3 / V2 / V1) → 통합 시나리오.
@@ -81,34 +78,58 @@ export function parseCharacterCard(data: any): ImportedScenario {
   return { scenario, lorebook };
 }
 
-/** CCv3 character_book → 통합 로어북. */
+/**
+ * CCv3 character_book → 통합 로어북.
+ *
+ * ST 의 convertCharacterBook(world-info.js) 과 같은 대응으로 먼저 월드인포 항목을 만들고,
+ * 월드인포 가져오기(parseSillyTavernWorldInfo)를 그대로 태운다. 카드 경로가 따로 필드를
+ * 고르면 깊이·확률·재귀·그룹·스티키·아울렛 같은 extensions 설정이 빠진다.
+ */
 function ccv3BookToUnified(book: CCv3Lorebook, fallbackName: string): StellaLorebook {
-  const entries: StellaLorebookEntry[] = (book.entries ?? []).map((e) => {
-    const base = defaultLorebookEntry("charactercard");
-    return {
-      ...base,
-      uid: e.id != null ? String(e.id) : uuidv4(),
-      name: e.name ?? e.comment ?? "",
-      keys: Array.isArray(e.keys) ? e.keys.map(String) : [],
-      secondaryKeys: Array.isArray(e.secondary_keys) ? e.secondary_keys.map(String) : [],
+  const worldEntries: Record<string, Record<string, unknown>> = {};
+  const sources = book.entries ?? [];
+  sources.forEach((e, index) => {
+    const x = (e.extensions ?? {}) as Record<string, any>;
+    const id = e.id != null ? String(e.id) : String(index);
+    worldEntries[id] = {
+      key: Array.isArray(e.keys) ? e.keys : [],
+      keysecondary: Array.isArray(e.secondary_keys) ? e.secondary_keys : [],
+      comment: e.comment || e.name || "",
       content: e.content ?? "",
-
-      enabled: e.enabled !== false,
-      constant: !!e.constant,
-
-      position: e.position === "before_char" ? "before_char" : "after_char",
-      order:
-        typeof e.insertion_order === "number"
-          ? e.insertion_order
-          : typeof e.priority === "number"
-          ? e.priority
-          : base.order,
-
-      useRegex: !!e.use_regex,
-      caseSensitive: typeof e.case_sensitive === "boolean" ? e.case_sensitive : null,
-      selective: !!e.selective,
+      constant: e.constant || false,
+      selective: e.selective || false,
+      order: typeof e.insertion_order === "number" ? e.insertion_order
+        : typeof e.priority === "number" ? e.priority : undefined,
+      position: x.position ?? (e.position === "before_char" ? 0 : 1),
+      excludeRecursion: x.exclude_recursion ?? false,
+      preventRecursion: x.prevent_recursion ?? false,
+      delayUntilRecursion: x.delay_until_recursion ?? false,
+      disable: e.enabled === false,
+      addMemo: !!(e.comment || e.name),
+      probability: x.probability ?? 100,
+      depth: x.depth,
+      selectiveLogic: x.selectiveLogic ?? 0,
+      outletName: x.outlet_name ?? "",
+      group: x.group ?? "",
+      groupWeight: x.group_weight,
+      scanDepth: x.scan_depth ?? null,
+      caseSensitive: x.case_sensitive ?? (typeof e.case_sensitive === "boolean" ? e.case_sensitive : null),
+      matchWholeWords: x.match_whole_words ?? null,
+      role: x.role ?? 0,
+      sticky: x.sticky ?? undefined,
+      cooldown: x.cooldown ?? undefined,
+      delay: x.delay ?? undefined,
     };
   });
+  const parsed = parseSillyTavernWorldInfo({ entries: worldEntries }, book.name ?? fallbackName);
+  // 카드 스펙의 use_regex(슬래시 없는 패턴)는 ST 월드인포에 없는 필드라 따로 옮긴다.
+  // 객체 키 순서는 숫자 키가 정렬되므로 배열 순번이 아니라 id 로 원본 항목을 찾는다.
+  const useRegexById = new Map(sources.map((e, index) => [e.id != null ? String(e.id) : String(index), !!e.use_regex]));
+  const entries = parsed.entries.map((entry) => ({
+    ...entry,
+    _source: "charactercard" as const,
+    useRegex: useRegexById.get(entry.uid) ?? false,
+  }));
 
   return {
     meta: {

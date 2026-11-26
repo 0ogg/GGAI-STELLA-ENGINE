@@ -70,7 +70,7 @@ import { createLorebookPlusSettingsPanel } from "./views/detail/panels/lorebook-
 import type { ActiveSettings, MediaPromptLibrary, StellaPreset } from "./types/preset";
 import type { RegexExtensionTarget, RegexScript } from "./types/regex";
 import type { StellaUserProfile } from "./types/user";
-import { presetToActiveSettings } from "./types/preset";
+import { ACTIVE_SETTINGS_KEYS, copyActiveSettingValue, presetToActiveSettings } from "./types/preset";
 import {
   buildDefaultPromptPreset,
   buildNovelAIDefaultPromptPreset,
@@ -402,6 +402,60 @@ export default class StellaEnginePlugin extends Plugin {
     );
     this.register(() => {
       for (const notice of failedSessionNotices.values()) notice.hide();
+    });
+    // store 는 같은 손상 파일을 한 번만 알린다(파일이 바뀌면 다시 판정).
+    this.registerEvent(
+      this.store.on("session-file-unreadable", (path: string, label: string) => {
+        new Notice(
+          label === "session.json"
+            ? `세션 파일이 손상되어 읽지 못했습니다 — 화면에 열린 내용을 그대로 유지하며, 다음 저장 때 이 내용으로 다시 씁니다.\n${path}`
+            : `${label} 파일이 손상되어 읽지 못했습니다 — 원본은 그대로 두고, 고치기 전까지 ${label} 저장을 막습니다. 본문은 정상적으로 쓸 수 있습니다.\n${path}`,
+          10000
+        );
+      })
+    );
+    // 디스크에 더 오래된 세션 버전이 들어왔다 — 동기화 역행인지 사용자의 의도적 복원인지는
+    // 사용자만 안다. 화면 내용은 유지된 상태이며, 고를 때까지 디스크도 건드리지 않는다.
+    const olderVersionNotices = new Map<string, Notice>();
+    this.registerEvent(
+      this.store.on("session-older-disk-version", (file: string) => {
+        if (olderVersionNotices.has(file)) return;
+        const content = document.createDocumentFragment();
+        const name = file.split("/").slice(-2, -1)[0] ?? file;
+        content.createEl("div", {
+          text: `「${name}」 세션 파일이 지금 화면보다 오래된 버전으로 바뀌었습니다. 동기화가 옛 사본을 가져왔거나 직접 이전 버전으로 되돌린 경우입니다. 화면의 내용은 그대로 두었습니다.`,
+        });
+        const row = content.createDiv({ cls: "ggai-notice-actions" });
+        const adopt = row.createEl("button", { text: "그 버전 불러오기" });
+        const keep = row.createEl("button", { text: "지금 내용 유지" });
+        const close = () => {
+          olderVersionNotices.get(file)?.hide();
+          olderVersionNotices.delete(file);
+        };
+        adopt.addEventListener("click", () => {
+          adopt.disabled = keep.disabled = true;
+          void this.store.adoptDiskSessionVersion(file).then((result) => {
+            if (result === "adopted") { close(); new Notice("이전 버전을 불러왔습니다."); return; }
+            adopt.disabled = keep.disabled = false;
+            new Notice(
+              result === "busy" ? "저장 중이거나 생성 중이라 불러오지 않았습니다. 끝난 뒤 다시 눌러 주세요."
+                : result === "unreadable" ? "디스크의 세션 파일을 읽지 못해 불러오지 않았습니다."
+                : "세션 파일을 찾지 못했습니다."
+            );
+          });
+        });
+        keep.addEventListener("click", () => {
+          adopt.disabled = keep.disabled = true;
+          void this.store.keepSessionVersion(file).then(close, (err) => {
+            adopt.disabled = keep.disabled = false;
+            new Notice("저장 실패: " + (err instanceof Error ? err.message : String(err)));
+          });
+        });
+        olderVersionNotices.set(file, new Notice(content, 0));
+      })
+    );
+    this.register(() => {
+      for (const notice of olderVersionNotices.values()) notice.hide();
     });
 
     this.store.bindVaultEvents((ref) => this.registerEvent(ref));
@@ -965,19 +1019,12 @@ export default class StellaEnginePlugin extends Plugin {
     if (sessionFile) {
       const session = await this.store.getSession(sessionFile);
       if (session) {
-        return {
-          modelProfileId: session.meta.modelProfileId,
-          params: session.meta.params,
-          promptSetId: session.meta.promptSetId,
-          translation: session.meta.translation ? { ...session.meta.translation } : undefined,
-          illustration: session.meta.illustration ? { ...session.meta.illustration } : undefined,
-          summarize: session.meta.summarize ? { ...session.meta.summarize } : undefined,
-          lorebookPlus: session.meta.lorebookPlus ? { ...session.meta.lorebookPlus } : undefined,
-          pro: session.meta.pro ? { ...session.meta.pro } : undefined,
-          naiFormat: session.meta.naiFormat,
-          continueAnchor: session.meta.continueAnchor,
-          trimIncomplete: session.meta.trimIncomplete,
-        };
+        const resolved: ActiveSettings = {};
+        for (const key of ACTIVE_SETTINGS_KEYS) {
+          (resolved as Record<string, unknown>)[key] = copyActiveSettingValue(
+            (session.meta as unknown as Record<string, unknown>)[key]);
+        }
+        return resolved;
       }
     }
     return this.data.current ?? {};
@@ -2156,17 +2203,10 @@ function applyActiveSettingsPatch(
   target: ActiveSettings,
   patch: Partial<ActiveSettings>
 ): void {
-  if (patch.modelProfileId !== undefined) target.modelProfileId = patch.modelProfileId;
-  if (patch.params !== undefined) target.params = patch.params;
-  if (patch.promptSetId !== undefined) target.promptSetId = patch.promptSetId;
-  if (patch.translation !== undefined) target.translation = { ...patch.translation };
-  if (patch.illustration !== undefined) target.illustration = { ...patch.illustration };
-  if (patch.summarize !== undefined) target.summarize = { ...patch.summarize };
-  if (patch.lorebookPlus !== undefined) target.lorebookPlus = { ...patch.lorebookPlus };
-  if (patch.pro !== undefined) target.pro = { ...patch.pro };
-  if (patch.naiFormat !== undefined) target.naiFormat = patch.naiFormat;
-  if (patch.continueAnchor !== undefined) target.continueAnchor = patch.continueAnchor;
-  if (patch.trimIncomplete !== undefined) target.trimIncomplete = patch.trimIncomplete;
+  for (const key of ACTIVE_SETTINGS_KEYS) {
+    const value = patch[key];
+    if (value !== undefined) (target as Record<string, unknown>)[key] = copyActiveSettingValue(value);
+  }
 }
 
 /** patch 를 적용하면 target 의 값이 실제로 바뀌는가 — no-op 저장·방송 방지용. */

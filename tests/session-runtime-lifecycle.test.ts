@@ -12,6 +12,11 @@ import { WriteQueue } from "../src/state/write-queue";
 import * as newSession from "../src/util/new-session";
 import * as metadata from "../src/session/metadata-command";
 import * as editing from "../src/session/edit-command";
+import * as media from "../src/types/media";
+import * as note from "../src/types/note";
+import * as nodeMeta from "../src/types/node-meta";
+import * as phone from "../src/types/phone";
+import * as translationCommand from "../src/session/translation-command";
 
 function deferred() {
   let resolve!: () => void;
@@ -61,14 +66,17 @@ class Vault {
     if (this.renameGate) await this.renameGate.promise;
     if (this.failRename) throw new Error("rename failed");
     const old = f.path;
+    const moved: [string, string][] = [];
     for (const [p, obj] of [...this.files]) {
       if (p === old || p.startsWith(old + "/")) {
         const target = path + p.slice(old.length);
         this.files.delete(p); obj.path = target; this.files.set(target, obj);
         if (this.texts.has(p)) { this.texts.set(target, this.texts.get(p)!); this.texts.delete(p); }
+        moved.push([p, target]);
       }
     }
-    this.change(old, "delete"); this.change(path, "create");
+    // Obsidian 은 폴더 이름 변경 때 안의 파일마다 rename 알림을 보낸다(store 는 delete+create 로 받는다).
+    for (const [from, to] of moved) { this.change(from, "delete"); this.change(to, "create"); }
   }
   async trash(f: TFile) {
     for (const p of [...this.files.keys()]) if (p === f.path || p.startsWith(f.path + "/")) {
@@ -85,6 +93,9 @@ const { StellaStore } = moduleAt("src/state/store.ts", {
   "../session/range-anchor": { SessionRangeSources, createRangeAnchor, resolveRangeAnchor },
   "../session/generation": { SessionGenerations }, "../session/work-coordinator": { SessionWorkCoordinator },
   "./write-queue": { WriteQueue }, "../session/metadata-command": metadata, "../session/edit-command": editing,
+  "../types/media": media, "../types/note": note, "../types/node-meta": nodeMeta,
+  "../types/phone": phone, "../constants": { BASE_FOLDER: "GGAI" },
+  "../session/translation-command": translationCommand,
   "../util/session-ops": disk, "../util/uuid": { uuidv4: () => "copy-" + ++uid },
   "../util/scenario-ops": {
     saveScenarioJson: async (v: Vault, p: string, value: unknown) => v.modify(v.files.get(p)!, JSON.stringify(value)),
@@ -264,6 +275,133 @@ async function main() {
   assert.equal(JSON.parse(scenario.vault.texts.get(movedPath)!).meta.scenarioId, movingSession.meta.scenarioId);
   await scenario.store.deleteScenario(movedPath.split("/SESSIONS/")[0]);
   assert.equal(scenario.store.getSessionRuntimeState(movingSession).deleted, true);
+  // 디스크에 더 오래된 버전이 들어오면 메모리를 유지하고 디스크는 건드리지 않은 채 사용자에게 묻는다.
+  const replay = await fixture();
+  const live = await replay.store.getSession(path);
+  const staleCopy = replay.vault.texts.get(path)!;
+  replay.store.patchSessionMetadata(live, { memory: "newest" });
+  await replay.store.saveSession(path, live);
+  noGrace(replay.store);
+  notifications.length = 0;
+  replay.vault.texts.set(path, staleCopy);
+  replay.store.onVaultChange(path, "modify");
+  await replay.store.getSession(path);
+  assert.equal(live.meta.memory, "newest", "older external copy cannot silently replace newer memory");
+  assert.equal(replay.vault.texts.get(path), staleCopy, "older external copy is not auto-overwritten");
+  assert.equal(replay.store.invalidatedSessions.has(path), false);
+  assert.equal(notifications.filter((n) => n[0] === "session-older-disk-version").length, 1);
+  // [지금 내용 유지] → 디스크를 최신으로
+  await replay.store.keepSessionVersion(path);
+  assert.equal(JSON.parse(replay.vault.texts.get(path)!).meta.memory, "newest");
+  // [그 버전 불러오기] → 같은 객체에 옛 버전 반영
+  noGrace(replay.store);
+  replay.vault.texts.set(path, staleCopy);
+  replay.store.onVaultChange(path, "modify");
+  await replay.store.getSession(path);
+  assert.equal(await replay.store.adoptDiskSessionVersion(path), "adopted");
+  assert.equal(await replay.store.getSession(path), live, "adoption keeps shared identity");
+  assert.notEqual(live.meta.memory, "newest", "chosen older version is adopted");
+  replay.store.patchSessionMetadata(live, { memory: "typing" });
+  assert.equal(await replay.store.adoptDiskSessionVersion(path), "busy", "unsaved memory blocks adoption");
+
+  // 손상된 외부 session.json 은 한 번만 알리고 매 조회마다 다시 읽지 않는다.
+  const broken = await fixture();
+  const kept = await broken.store.getSession(path);
+  const silence = console.error; console.error = () => {};
+  try {
+    noGrace(broken.store);
+    notifications.length = 0;
+    broken.vault.texts.set(path, "{");
+    broken.store.onVaultChange(path, "modify");
+    assert.equal(await broken.store.getSession(path), kept);
+    assert.equal(await broken.store.getSession(path), kept);
+    assert.equal(broken.store.invalidatedSessions.has(path), false);
+    assert.equal(notifications.filter((n) => n[0] === "session-file-unreadable").length, 1);
+  } finally { console.error = silence; }
+
+  // 손상된 부가 파일: 화면은 빈 문서로 열리지만 어떤 저장도 원본을 덮지 않는다. 파일이 바뀌면 다시 판정한다.
+  const addon = await fixture();
+  const translationsPath = folder + "/SESSIONS/old/translations.json";
+  const illustrationsPath = folder + "/SESSIONS/old/illustrations.json";
+  await addon.vault.create(translationsPath, "{broken");
+  await addon.vault.create(illustrationsPath, "{broken");
+  const warn = console.warn; console.warn = () => {};
+  try {
+    notifications.length = 0;
+    const opened = await addon.store.loadSessionAddonsForView(path);
+    await addon.store.loadSessionAddonsForView(path);
+    assert.deepEqual(opened.translations.paragraphs, {});
+    assert.deepEqual(opened.illustrations.nodes, {});
+    assert.equal(notifications.filter((n) => n[0] === "session-file-unreadable").length, 2, "each broken file is reported once");
+    await assert.rejects(addon.store.saveSessionTranslations(path, opened.translations), /손상/);
+    await assert.rejects(addon.store.saveSessionIllustrations(path, opened.illustrations), /손상/);
+    assert.equal(addon.vault.texts.get(translationsPath), "{broken");
+    assert.equal(addon.vault.texts.get(illustrationsPath), "{broken");
+    noGrace(addon.store);
+    addon.vault.texts.set(translationsPath, JSON.stringify({ schemaVersion: 1, paragraphs: {} }));
+    addon.store.onVaultChange(translationsPath, "modify");
+    const repaired = await addon.store.getSessionTranslations(path);
+    await addon.store.saveSessionTranslations(path, repaired);
+  } finally { console.warn = warn; }
+
+  // 세션 이름을 바꿔도(하위 파일마다 이동 알림이 와도) 열린 번역 문서와 손상 판정이 새 경로로 따라간다.
+  const renameFix = await fixture();
+  await renameFix.store.getSession(path);
+  const liveTranslations = await renameFix.store.getSessionTranslations(path);
+  await renameFix.vault.create(folder + "/SESSIONS/old/notes.json", "{broken");
+  const hush = console.warn; console.warn = () => {};
+  try { await assert.rejects(renameFix.store.getSessionNotes(path)); } finally { console.warn = hush; }
+  const moved = await renameFix.store.renameSession(path, "renamed");
+  assert.equal(await renameFix.store.getSessionTranslations(moved.newSessionFile), liveTranslations, "translation document follows the rename");
+  assert.equal(renameFix.store.requireTranslationCommand(moved.newSessionFile, liveTranslations, { operations: [{ type: "display", mode: "translation" }] }) !== undefined, true);
+  await assert.rejects(renameFix.store.saveSessionNotes(moved.newSessionFile, note.createEmptySessionNotes()), /손상/, "corruption guard follows the rename");
+
+  // 삽화 고치기는 매번 최신 파일 기준이다 — 창을 열 때의 옛 사본이 지운 삽화를 되살리지 않는다.
+  const gallery = await fixture();
+  const illusPath = folder + "/SESSIONS/old/illustrations.json";
+  await gallery.vault.create(illusPath, JSON.stringify({ schemaVersion: 1, nodes: { n1: { activeVariantId: "a", variants: {
+    a: { id: "a", path: "assets/a.png", createdAt: 1 }, b: { id: "b", path: "assets/b.png", createdAt: 2 },
+  } } } }));
+  await gallery.store.updateSessionIllustrations(path, (doc: any) => { delete doc.nodes.n1.variants.a; return true; });
+  await gallery.store.updateSessionIllustrations(path, (doc: any) => {
+    if (!doc.nodes.n1.variants.b) return false;
+    doc.nodes.n1.variants.b.favorite = true; return true;
+  });
+  const galleryDisk = JSON.parse(gallery.vault.texts.get(illusPath)!);
+  assert.equal(galleryDisk.nodes.n1.variants.a, undefined, "deleted illustration stays deleted");
+  assert.equal(galleryDisk.nodes.n1.variants.b.favorite, true);
+  assert.equal(await gallery.store.updateSessionIllustrations(path, () => false), false, "no-op edits do not write");
+
+  // 폰 문자함이 깨져 있으면 화면은 빈 문자함으로 열되, 새 문자 저장이 원본을 빈 내용으로 덮지 않는다.
+  const phoneFix = await fixture();
+  const inbox = "GGAI/PHONE/p1/messages.json";
+  await phoneFix.vault.createFolder("GGAI"); await phoneFix.vault.createFolder("GGAI/PHONE"); await phoneFix.vault.createFolder("GGAI/PHONE/p1");
+  await phoneFix.vault.create(inbox, "{\"threads\": [ broken");
+  const quiet = console.warn; console.warn = () => {};
+  try {
+    notifications.length = 0;
+    const shown = await phoneFix.store.getPhoneMessages("p1");
+    await assert.rejects(phoneFix.store.savePhoneMessages("p1", shown), /손상/);
+    assert.equal(phoneFix.vault.texts.get(inbox), "{\"threads\": [ broken", "corrupt inbox is never replaced by an empty one");
+    assert.equal(notifications.filter((n) => n[0] === "session-file-unreadable").length, 1);
+  } finally { console.warn = quiet; }
+
+  // 목록 스캔 도중 바뀐 세션은 목록에서 빠지지 않고 최신 파일로 다시 읽힌다.
+  const listRace = await fixture();
+  listRace.vault.scanGate = deferred();
+  const scanning = listRace.store.getSessions(folder);
+  await Promise.resolve();
+  listRace.vault.readGate = deferred();
+  const changed = JSON.parse(listRace.vault.texts.get(path)!);
+  changed.meta.memory = "changed during scan";
+  listRace.vault.texts.set(path, JSON.stringify(changed));
+  listRace.store.onVaultChange(path, "modify");
+  listRace.vault.scanGate.resolve();
+  await new Promise((done) => setTimeout(done, 0));
+  listRace.vault.readGate.resolve(); listRace.vault.readGate = undefined;
+  const listed = await scanning;
+  assert.equal(listed.length, 1, "a session changed during a scan stays listed");
+  assert.equal(listed[0].session.meta.memory, "changed during scan");
   console.log("session-runtime-lifecycle: load/refresh races, identity, rename/move failures, retries, copy and terminal deletion passed");
 }
 void main().catch((error) => { console.error(error); process.exitCode = 1; });

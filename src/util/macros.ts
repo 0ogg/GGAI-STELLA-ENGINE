@@ -5,9 +5,11 @@
  * 재귀 1회 — 치환된 값 안에 또 매크로가 있으면 한 번 더 풀어준다.
  */
 
-import { GLOBAL_VAR_PREFIX } from "./variables";
+import { GLOBAL_VAR_PREFIX, addStVariable } from "./variables";
 
 export interface MacroContext {
+  /** ST {{outlet::이름}} — 같은 아울렛 이름의 로어북 내용(줄바꿈 결합). */
+  outlets?: Record<string, string>;
   char?: string;
   user?: string;
   persona?: string;
@@ -128,6 +130,10 @@ const MACRO_ALIASES: ReadonlyMap<string, keyof MacroContext> = new Map([
 function resolveMacro(match: string, key: string, ctx: MacroContext): string {
   const k = key.trim();
 
+  // ST: {{outlet::이름}} — 없으면 빈 문자열(macros.js getOutletPrompt).
+  const outletMatch = k.match(/^outlet::(.+)$/i);
+  if (outletMatch) return ctx.outlets?.[outletMatch[1].trim()] ?? "";
+
   const imageRandom = k.match(/^img_rand::(.+)$/i);
   if (imageRandom && ctx.imgRandom) return ctx.imgRandom(imageRandom[1].trim());
 
@@ -181,9 +187,8 @@ function resolveMacro(match: string, key: string, ctx: MacroContext): string {
   const addvarMatch = k.match(/^addvar::([^:]+)::(.+)$/);
   if (addvarMatch && ctx.variables) {
     const name = addvarMatch[1].trim();
-    const prev = Number.parseFloat(ctx.variables[name] ?? "0");
-    const add = Number.parseFloat(addvarMatch[2]);
-    ctx.variables[name] = String((Number.isFinite(prev) ? prev : 0) + (Number.isFinite(add) ? add : 0));
+    // ST 와 같은 규칙 — 글자·목록 변수를 0 으로 덮지 않는다.
+    ctx.variables[name] = addStVariable(ctx.variables[name], addvarMatch[2]).stored;
     return "";
   }
 

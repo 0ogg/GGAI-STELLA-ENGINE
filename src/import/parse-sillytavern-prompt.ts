@@ -125,13 +125,10 @@ function toItem(
   src: RawSTPrompt | undefined,
   enabled: boolean
 ): StellaPromptItem {
-  const explicitMarker = bool(src?.marker, false);
-  const marker = explicitMarker || isMarkerIdentifier(identifier);
-
-  if (marker) {
-    const id = (isMarkerIdentifier(identifier)
-      ? identifier
-      : firstMarker(identifier)) as MarkerIdentifier;
+  // Stella 가 아는 자리 표시만 마커로 본다. 모르는 마커(ST 의 personaDescription 등)는 내용 없는
+  // 일반 항목으로 남겨 순서·켜짐을 보존한다 — 다른 마커로 바꿔치면 엉뚱한 내용이 들어간다.
+  if (isMarkerIdentifier(identifier)) {
+    const id = identifier as MarkerIdentifier;
     return {
       id: uuidv4(),
       kind: "marker",
@@ -161,12 +158,6 @@ function toItem(
       : [],
     forbidOverrides: bool(src?.forbid_overrides, false),
   };
-}
-
-function firstMarker(_unused: string): MarkerIdentifier {
-  // 도달 불가 — explicitMarker 가 true 인데 identifier 가 marker 가 아닌
-  // 케이스의 안전한 fallback. enhanceDefinitions 로 떨어뜨려 보존만 한다.
-  return MARKER_IDENTIFIERS[MARKER_IDENTIFIERS.length - 1];
 }
 
 function str(v: unknown): string {

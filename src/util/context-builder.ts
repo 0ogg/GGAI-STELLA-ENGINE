@@ -159,7 +159,12 @@ export function buildContext(
   if (activeMarkers.has("dialogueExamples")) claimedSources.add("mes_example");
 
   // ── 2. 로어북 매칭 ────────────────────────────────────────────────
-  const recentMessages = input.sessionLog.map((m) => m.content);
+  // 스캔 깊이의 단위는 "최근 N개 메시지"다. 소설은 본문 전체가 메시지 하나라 그대로 쓰면 깊이와
+  // 상관없이 이야기 전체를 검색해, 1장에 한 번 나온 항목까지 계속 켜지고 예산을 차지한다.
+  // 소설에서는 문단을 메시지 한 개로 센다(빈 줄은 세지 않는다).
+  const recentMessages = (input.mode ?? "novel") === "novel"
+    ? input.sessionLog.flatMap((m) => m.content.split("\n").filter((line) => line.trim()))
+    : input.sessionLog.map((m) => m.content);
   const timingStates = recordToTimingMap(input.timingStates);
   const matched = matchLorebookEntries(input.lorebooks, {
     recentMessages,
@@ -175,9 +180,12 @@ export function buildContext(
   const lorebookByPos: Record<string, StellaLorebookEntry[]> = {
     before_char: [],
     after_char: [],
+    before_author_note: [],
+    after_author_note: [],
     before_examples: [],
     after_examples: [],
     at_depth: [],
+    outlet: [],
   };
   for (const { entry } of matched) {
     if (lorebookByPos[entry.position] !== undefined) {
@@ -243,7 +251,16 @@ export function buildContext(
   const choices = resolveChoiceMacros(input.preset.choices ?? [], input.choiceValues);
   const shouldAutoInsertPersona = !presetUsesPersonaMacro(input.preset);
   let autoPersonaInserted = false;
+  // ST outlet — 같은 이름끼리 줄바꿈으로 묶어 {{outlet::이름}} 자리에 넣는다(script.js CUSTOM_WI_OUTLET).
+  const outlets: Record<string, string> = {};
+  for (const e of lorebookByPos.outlet) {
+    const name = e.outletName?.trim();
+    const text = formatLorebookEntry(e);
+    if (!name || !text.trim()) continue;
+    outlets[name] = outlets[name] ? `${outlets[name]}\n${text}` : text;
+  }
   const macroCtx: MacroContext = {
+    outlets,
     char: input.scenario.name,
     user: input.persona?.name ?? "User",
     persona: input.persona?.description ?? "",
@@ -446,10 +463,6 @@ export function buildContext(
           }
           break;
         }
-        case "enhanceDefinitions": {
-          trace.push({ id: item.id, identifier: item.identifier, included: false, reason: "empty-marker" });
-          break;
-        }
       }
     } else {
       // text item
@@ -563,12 +576,18 @@ export function buildContext(
         input.memory?.trim()
           ? applyMarkerWrap(memoryWrap, applyMacros(input.memory, macroCtx), "memory", macroCtx)
           : "",
-      authorNote:
+      authorNote: (() => {
         // Author's note is likewise fixed session context. The story builders
         // insert it four paragraphs before the end of the visible body.
-        input.authorNote?.trim()
-          ? applyMarkerWrap(authorNoteWrap, applyMacros(input.authorNote, macroCtx), "authorNote", macroCtx)
-          : "",
+        // ST 처럼 '작가 노트 위/아래' 로어북을 노트 앞뒤에 붙인다(world-info.js ANTop/ANBottom).
+        // 노트가 비어 있어도 그 자리에 로어북만 들어간다.
+        const lore = (list: StellaLorebookEntry[]) => list
+          .map((e) => applyMacros(formatLorebookEntry(e), macroCtx)).filter((s) => s.trim()).join("\n");
+        const note = input.authorNote?.trim() ? applyMacros(input.authorNote, macroCtx) : "";
+        const merged = `${lore(lorebookByPos.before_author_note)}\n${note}\n${lore(lorebookByPos.after_author_note)}`
+          .replace(/(^\n)|(\n$)/g, "");
+        return merged.trim() ? applyMarkerWrap(authorNoteWrap, merged, "authorNote", macroCtx) : "";
+      })(),
       summary:
         // Summary defaults to sitting immediately above the author's note.
         // Explicit placement (chatSummary marker / {{summary}} macro) wins.

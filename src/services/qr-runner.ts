@@ -49,6 +49,7 @@ import {
   diffVariables,
   GLOBAL_VAR_PREFIX,
   withGlobalScope,
+  addStVariable,
 } from "../util/variables";
 import { uuidv4 } from "../util/uuid";
 import { ChoiceModal, PromptModal } from "../views/modals";
@@ -59,7 +60,7 @@ import type { GenerationProfileLite } from "./ai-service";
 import { runQrIllustration } from "./qr-illustration";
 import { setQrEntryField } from "./qr-world-info";
 import { findQrCall } from "../util/qr-call";
-import { QrScope, qrText, type QrValue } from "../util/qr-scope";
+import { QrScope, convertQrValue, qrText, type QrValue } from "../util/qr-scope";
 import { LALIB_VALUE_COMMANDS, runLalibValueCommand } from "../util/qr-lalib";
 import { compileQrExpression } from "../util/qr-expression";
 import { QR_DATA_COMMANDS, runQrDataCommand } from "./qr-data";
@@ -95,8 +96,13 @@ interface QrRunState {
   plugin: StellaEnginePlugin;
   host: QrRunHost;
   vars: Record<string, string>;
-  /** 전역 변수 (접두 없는 이름 → 값). 끝에 한 번만 저장한다. */
+  /** 전역 변수 (접두 없는 이름 → 값). 생성을 넘기기 전과 끝에 바뀐 이름만 저장한다. */
   globals: Record<string, string>;
+  /** 마지막으로 저장·다시 읽은 시점의 값 — 저장은 이것과 다른 이름만 한다. */
+  varsBaseline: Record<string, string>;
+  globalsBaseline: Record<string, string>;
+  sessionFile: string | null;
+  useVariableLog: boolean;
   macro: MacroContext;
   pipe: QrValue;
   /**
@@ -140,11 +146,16 @@ export async function runQuickReplyScript(
         )
       : { ...(session?.meta.variables ?? {}) };
 
+  const initialGlobals = plugin.variables.getGlobals();
   const state: QrRunState = {
     plugin,
     host,
     vars: { ...initialVars },
-    globals: plugin.variables.getGlobals(),
+    globals: { ...initialGlobals },
+    varsBaseline: { ...initialVars },
+    globalsBaseline: { ...initialGlobals },
+    sessionFile: sessionFile ?? null,
+    useVariableLog,
     macro: await buildQrMacroContext(plugin, sessionFile),
     pipe: "",
     implicitPipe: true,
@@ -164,25 +175,7 @@ export async function runQuickReplyScript(
     // ST 명령의 앞선 부작용은 뒤 명령의 실패로 되돌아가지 않는다.
     // 하위 QR 이름 오류가 이미 바꾼 변수만 유실시키지 않게 저장한다.
 
-    if (state.globalsDirty) {
-      await plugin.variables.setGlobals(state.globals);
-    }
-
-    if (state.varsDirty && sessionFile) {
-      if (useVariableLog) {
-        await plugin.variables.setSessionVars(
-          sessionFile,
-          diffVariables(initialVars, state.vars)
-        );
-      } else {
-        // 저장 직전에 다시 읽는다 — 실행 중(모달 대기 / AI 생성) 세션이 바뀌었을 수 있다.
-        const fresh = await plugin.store.getSession(sessionFile).catch(() => null);
-        if (fresh) {
-          plugin.store.patchSessionMetadata(fresh, { variables: state.vars });
-          await plugin.store.saveSession(sessionFile, fresh, { kinds: ["settings"] });
-        }
-      }
-    }
+    await flushQrVariables(state);
   }
 
   if (state.skipped.size > 0) {
@@ -196,6 +189,61 @@ export async function runQuickReplyScript(
 }
 
 /** 파이프라인 하나 — 마지막 커맨드 결과를 반환한다(클로저의 반환값). */
+/**
+ * 생성(프롬프트 조립)을 거치는 명령. ST 는 setvar 가 즉시 chat_metadata 에 반영되므로, 같은 버튼의
+ * 앞 명령이 바꾼 변수를 생성이 봐야 한다 — 넘기기 전에 저장하고, 끝난 뒤 그 사이 생성·자동 QR 이
+ * 바꾼 값을 다시 읽는다.
+ */
+const QR_HANDOFF_COMMANDS = new Set(["gen", "send", "sendas", "impersonate", "trigger"]);
+
+/** 마지막 저장 이후 바꾼 이름만 저장한다 — 실행 중 다른 곳에서 바꾼 다른 이름을 되돌리지 않는다. */
+async function flushQrVariables(state: QrRunState): Promise<void> {
+  const { plugin, sessionFile } = state;
+  if (state.globalsDirty) {
+    const patch = diffVariables(state.globalsBaseline, state.globals);
+    if (Object.keys(patch).length) await plugin.variables.setGlobals(patch);
+    state.globalsBaseline = { ...state.globals };
+    state.globalsDirty = false;
+  }
+  if (state.varsDirty && sessionFile) {
+    const patch = diffVariables(state.varsBaseline, state.vars);
+    if (Object.keys(patch).length) {
+      if (state.useVariableLog) {
+        await plugin.variables.setSessionVars(sessionFile, patch);
+      } else {
+        // 저장 직전에 다시 읽는다 — 실행 중(모달 대기 / AI 생성) 세션이 바뀌었을 수 있다.
+        const fresh = await plugin.store.getSession(sessionFile).catch(() => null);
+        if (fresh) {
+          const merged = { ...(fresh.meta.variables ?? {}) };
+          for (const [key, value] of Object.entries(patch)) {
+            if (value === null) delete merged[key];
+            else merged[key] = value;
+          }
+          plugin.store.patchSessionMetadata(fresh, { variables: merged });
+          await plugin.store.saveSession(sessionFile, fresh, { kinds: ["settings"] });
+        }
+      }
+    }
+    state.varsBaseline = { ...state.vars };
+    state.varsDirty = false;
+  }
+}
+
+/** 넘겨준 생성이 끝난 뒤 저장소의 현재 값을 다시 읽는다(그 사이 바뀐 값을 이어서 쓴다). */
+async function reloadQrVariables(state: QrRunState): Promise<void> {
+  const { plugin, sessionFile } = state;
+  state.globals = plugin.variables.getGlobals();
+  state.globalsBaseline = { ...state.globals };
+  if (!sessionFile) return;
+  const session = await plugin.store.getSession(sessionFile).catch(() => null);
+  if (!session) return;
+  const vars = state.useVariableLog
+    ? plugin.variables.resolveFor(session, await plugin.variables.getLog(sessionFile))
+    : { ...(session.meta.variables ?? {}) };
+  state.vars = { ...vars };
+  state.varsBaseline = { ...vars };
+}
+
 async function runPipeline(
   state: QrRunState,
   commands: QrCommand[]
@@ -204,7 +252,13 @@ async function runPipeline(
   for (const cmd of commands) {
     if (state.host.signal?.aborted) state.aborted = true;
     if (state.aborted || state.breakRequested) break;
-    last = await runCommand(state, cmd);
+    const handoff = QR_HANDOFF_COMMANDS.has(cmd.name);
+    if (handoff) await flushQrVariables(state);
+    try {
+      last = await runCommand(state, cmd);
+    } finally {
+      if (handoff) await reloadQrVariables(state);
+    }
     // `||` 는 파이프 **값**을 지우지 않는다 — 자동 주입만 끈다(ST 원본).
     // 값까지 비우면 `/input … || /setvar key=x {{pipe}}` 같은 흔한 관용구에서
     // 입력값이 통째로 증발한다.
@@ -372,7 +426,7 @@ async function runCommand(state: QrRunState, cmd: QrCommand): Promise<QrValue> {
       return await runInput(state, unquoteQrBody(body()), arg("default"));
 
     case "setvar": {
-      const key = arg("key").trim();
+      const key = (arg("key") || arg("name")).trim();
       if (!key) return "";
       const hasValueArg = cmd.named.value !== undefined;
       const value = hasValueArg ? arg("value") : body();
@@ -382,6 +436,21 @@ async function runCommand(state: QrRunState, cmd: QrCommand): Promise<QrValue> {
       // "비워둔 변수"가 구별되지 않아, `{{getvar::소재}}` 가 ""로 풀리며 스크립트의
       // 취소 판정(`rule=eq right=""`)이 잘못 발동한다. 비우는 건 `/flushvar` 담당.
       if (!hasValueArg && value === "") return "";
+      if (cmd.named.index !== undefined) {
+        // ST setLocalVariable(index=) — JSON 배열·객체의 한 칸만 바꾼다. 없던 변수는 숫자 인덱스면
+        // 배열, 아니면 객체로 만든다. JSON 이 아니면 원본처럼 아무것도 바꾸지 않는다.
+        const index = arg("index");
+        const numeric = Number(index);
+        let container: any;
+        try { container = JSON.parse(state.vars[key] ?? "null"); } catch { return value; }
+        if (container === null) container = Number.isNaN(numeric) ? {} : [];
+        if (typeof container !== "object") return value;
+        container[Number.isNaN(numeric) ? index : numeric] =
+          convertQrValue(value, cmd.named.as !== undefined ? arg("as") : undefined);
+        state.vars[key] = JSON.stringify(container);
+        state.varsDirty = true;
+        return value;
+      }
       state.vars[key] = value;
       state.varsDirty = true;
       return value;
@@ -398,17 +467,14 @@ async function runCommand(state: QrRunState, cmd: QrCommand): Promise<QrValue> {
     }
 
     case "addvar": {
-      // `/addvar key=이름 증가량` — 숫자 더하기 (ST). 숫자가 아니면 0 으로 본다.
-      const key = arg("key").trim();
+      // `/addvar key=이름 값` — ST addLocalVariable: 숫자는 더하고, 글자는 이어 붙이고,
+      // JSON 배열 변수면 항목을 추가한다. 글자·목록 변수를 "0" 으로 덮지 않는다.
+      const key = (arg("key") || arg("name")).trim();
       if (!key) return "";
-      const prev = Number.parseFloat(state.vars[key] ?? "0");
-      const add = Number.parseFloat(body().trim());
-      const next = String(
-        (Number.isFinite(prev) ? prev : 0) + (Number.isFinite(add) ? add : 0)
-      );
-      state.vars[key] = next;
+      const { stored, result } = addStVariable(state.vars[key], body());
+      state.vars[key] = stored;
       state.varsDirty = true;
-      return next;
+      return result;
     }
 
     case "setglobalvar": {
@@ -558,16 +624,81 @@ async function runIf(
   cmd: QrCommand,
   arg: (key: string) => string
 ): Promise<QrValue> {
-  const rule = (cmd.named.rule ?? "eq").toLowerCase();
-  const verdict = compareQrRule(arg("left"), arg("right"), rule);
+  // ST variables.js ifCallback/parseBooleanOperands/evalBoolean 와 같은 의미.
+  const leftKey = ["a", "left", "first", "x"].find((k) => cmd.named[k] !== undefined);
+  const rightKey = ["b", "right", "second", "y"].find((k) => cmd.named[k] !== undefined);
+  const left = leftKey === undefined ? undefined : resolveIfOperand(state, arg(leftKey));
+  const right = rightKey === undefined ? undefined : resolveIfOperand(state, arg(rightKey));
+  const rule = cmd.named.rule !== undefined ? arg("rule").trim().toLowerCase() : undefined;
+  const verdict = left === undefined ? null : evalQrBoolean(rule, left, right);
   if (verdict === null) {
-    // 모르는 비교 규칙 — 조건 자체를 건너뛴다(몸통을 잘못 실행하는 것보다 안전).
-    state.skipped.add(`if(rule=${rule})`);
+    // 원본은 오류로 멈춘다(왼쪽 값 없음·모르는 규칙). 몸통을 잘못 실행하지 않도록 건너뛰고 기록한다.
+    state.skipped.add(`if(rule=${rule ?? ""})`);
     return "";
   }
-  const branch = verdict ? cmd.closures[0] : cmd.closures[1];
-  if (!branch) return "";
-  return await runClosure(state, branch);
+  if (verdict) {
+    const then = cmd.closures[0] ?? (cmd.body.trim() || undefined);
+    return then ? await runClosure(state, then) : "";
+  }
+  // else= 가 원본의 else 자리다. 두 번째 클로저는 Stella 추가 형식으로 계속 받는다.
+  const elseArg = cmd.named.else;
+  const otherwise = elseArg !== undefined && elseArg.trim() !== ""
+    ? unwrapQrClosure(elseArg)
+    : cmd.closures[1];
+  return otherwise ? await runClosure(state, otherwise) : "";
+}
+
+/** ST parseBooleanOperands — 숫자 → 클로저 변수 → 세션 변수 → 전역 변수 → 글자 순서로 해석한다. */
+function resolveIfOperand(state: QrRunState, operand: string): string | number {
+  if (operand === "") return "";
+  const numeric = operand.trim().length ? Number(operand) : NaN;
+  if (!Number.isNaN(numeric)) return numeric;
+  const typed = (v: string) => (v.trim() === "" || Number.isNaN(Number(v)) ? v : Number(v));
+  if (state.scope.locals.has(operand)) return typed(qrText(state.scope.locals.get(operand)));
+  if (state.vars[operand] !== undefined) return typed(state.vars[operand]);
+  if (state.globals[operand] !== undefined) return typed(state.globals[operand]);
+  return operand;
+}
+
+/** ST evalBoolean. 판정할 수 없으면(모르는 규칙) null. */
+function evalQrBoolean(rule: string | undefined, a: string | number, b: string | number | undefined): boolean | null {
+  if (b === undefined) {
+    // 오른쪽 값이 없으면 왼쪽의 참/거짓만 본다.
+    if (rule !== undefined && rule !== "not") return null;
+    const yes = rule !== "not";
+    const text = String(a).trim().toLowerCase();
+    if (["on", "true", "1"].includes(text)) return yes;   // ST isTrueBoolean
+    if (["off", "false", "0"].includes(text)) return !yes; // ST isFalseBoolean
+    return a ? yes : !yes;
+  }
+  const r = rule ?? "eq";
+  if (typeof a === "number" && typeof b === "number") {
+    switch (r) {
+      case "gt": return a > b;
+      case "gte": return a >= b;
+      case "lt": return a < b;
+      case "lte": return a <= b;
+      case "eq": return a === b;
+      case "neq": return a !== b;
+      case "in": case "nin": break; // 글자 비교로 넘어간다.
+      default: return null;
+    }
+  }
+  const as = typeof a === "string" ? a.toLowerCase() : JSON.stringify(a).toLowerCase();
+  const bs = typeof b === "string" ? b.toLowerCase() : JSON.stringify(b).toLowerCase();
+  switch (r) {
+    case "in": return as.includes(bs);
+    case "nin": return !as.includes(bs);
+    case "eq": return as === bs;
+    case "neq": return as !== bs;
+    default: return null;
+  }
+}
+
+/** `{: ... :}` 인자는 안쪽만, 그 밖의 글자는 명령 원문으로 실행한다(ST else 는 둘 다 받는다). */
+function unwrapQrClosure(text: string): string {
+  const t = text.trim();
+  return t.startsWith("{:") && t.endsWith(":}") ? t.slice(2, -2).trim() : t;
 }
 
 /** 호출 프레임만 교체한다. 세션/전역 변수와 중단 상태는 같은 실행을 공유한다. */

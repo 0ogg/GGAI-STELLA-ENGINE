@@ -2590,7 +2590,7 @@ class PhoneController extends Component {
               "계정 글 삭제",
               `${post.author.name}의 게시글과 댓글을 피드에서 모두 삭제합니다.`,
               "삭제",
-              () => this.plugin.phone.deleteSnsAccountPosts(post.author)
+              () => this.plugin.phone.deleteSnsAccountPosts(post.author, post.listId)
             )
           )
       );

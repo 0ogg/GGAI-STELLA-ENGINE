@@ -2223,9 +2223,9 @@ export class DashboardView extends ItemView {
       new Notice("이 세션에 생성된 삽화가 없습니다.");
       return;
     }
-    const illus = await this.store
-      .getSessionIllustrations(session.sessionFile)
-      .catch(() => null);
+    // 창을 열 때 읽은 사본은 화면 표시용이다. 저장은 매번 store 가 최신 내용으로 고친다 —
+    // 옛 사본을 통째로 저장하면 그 사이 지운 삽화가 되살아나고 새로 만든 삽화 기록이 사라진다.
+    const shown = items.reduce((m, item) => (item.nodeId && item.variantId ? m.set(JSON.stringify([item.nodeId, item.variantId]), !!item.favorite) : m), new Map<string, boolean>());
     new IllustrationGalleryModal(this.app, {
       items,
       onJump: (nodeId) =>
@@ -2233,9 +2233,16 @@ export class DashboardView extends ItemView {
       onDelete: (nodeId, variantId) =>
         this.deleteSessionIllustration(session.sessionFile, nodeId, variantId),
       onToggleFavorite: (nodeId, variantId) => {
-        if (!illus) return false;
-        const next = toggleIllustrationFavorite(illus, nodeId, variantId);
-        void this.store.saveSessionIllustrations(session.sessionFile, illus);
+        const key = JSON.stringify([nodeId, variantId]);
+        const next = !(shown.get(key) ?? false);
+        shown.set(key, next);
+        void this.store.updateSessionIllustrations(session.sessionFile, (doc) => {
+          const variant = doc.nodes[nodeId]?.variants?.[variantId];
+          if (!variant) return false; // 그 사이 지워진 삽화는 되살리지 않는다.
+          if (!!variant.favorite === next) return false;
+          toggleIllustrationFavorite(doc, nodeId, variantId);
+          return true;
+        }).catch((err) => new Notice("즐겨찾기 저장 실패: " + (err instanceof Error ? err.message : String(err))));
         return next;
       },
       ...(this.plugin.phone.isPhoneInUse()
@@ -2308,13 +2315,9 @@ export class DashboardView extends ItemView {
     nodeId: string,
     variantId: string
   ): Promise<void> {
-    const illus = await this.store
-      .getSessionIllustrations(sessionFile)
-      .catch(() => null);
-    if (!illus) return;
-    const removed = removeIllustrationVariant(illus, nodeId, variantId);
+    const removed = await this.store.updateSessionIllustrations(sessionFile,
+      (doc) => removeIllustrationVariant(doc, nodeId, variantId) ?? false);
     if (!removed) return;
-    await this.store.saveSessionIllustrations(sessionFile, illus);
     await this.store.deleteSessionAsset(sessionFile, removed.path);
   }
 

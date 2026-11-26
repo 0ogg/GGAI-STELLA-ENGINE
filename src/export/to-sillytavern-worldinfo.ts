@@ -9,16 +9,7 @@
  * 순수 함수 — vault 접근 없음.
  */
 
-import type { StellaLorebook, StellaLorebookEntry } from "../types/lorebook";
-
-/** 통합 position → ST position 번호. */
-const POSITION_NUM: Record<StellaLorebookEntry["position"], number> = {
-  before_char: 0,
-  after_char: 1,
-  before_examples: 2,
-  after_examples: 3,
-  at_depth: 4,
-};
+import { ST_POSITION_BY_LOREBOOK, type StellaLorebook, type StellaLorebookEntry } from "../types/lorebook";
 
 /** 통합 role → ST role 번호. */
 const ROLE_NUM: Record<StellaLorebookEntry["role"], number> = {
@@ -44,7 +35,8 @@ export function entryToSillyTavern(
     selectiveLogic: entry.selectiveLogic,
     addMemo: entry.addMemo,
     order: entry.order,
-    position: POSITION_NUM[entry.position] ?? 1,
+    position: ST_POSITION_BY_LOREBOOK[entry.position] ?? 1,
+    outletName: entry.outletName ?? "",
     disable: !entry.enabled,
     excludeRecursion: entry.excludeRecursion,
     preventRecursion: entry.preventRecursion,

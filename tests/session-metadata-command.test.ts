@@ -37,8 +37,9 @@ for (const key of ["id", "name", "rootId", "activeLeafId", "scenarioId", "mode",
 }
 patchSessionMetadata(session, activeSessionSettingsPatch({ modelProfileId: undefined, params: { temperature: 0 } }));
 assert.equal(meta.params!.temperature, 0);
-assert.deepEqual(activeSessionSettingsPatch({ quickReply: { setIds: ["unused"] } } as any), {},
-  "Retain the legacy active-settings whitelist rather than silently widening preset behavior");
+// 빠른 답장 바의 세트 선택은 세션 활성 설정이다(프리셋은 quickReply 를 담지 않으므로 프리셋 적용 범위는 그대로).
+assert.deepEqual(activeSessionSettingsPatch({ quickReply: { setIds: ["on"] } }), { quickReply: { setIds: ["on"] } },
+  "QR bar set toggles reach the session metadata");
 
 // Run the real next-episode workflow with file/UI boundaries replaced.
 const source = fs.readFileSync("src/views/entity-actions.ts", "utf8");

@@ -12,7 +12,7 @@
  * 순수 함수 — vault 접근 없음.
  */
 
-import type { StellaLorebook, StellaLorebookEntry } from "../types/lorebook";
+import { ST_POSITION_BY_LOREBOOK, type StellaLorebook, type StellaLorebookEntry } from "../types/lorebook";
 import { allocateLorebookEntryIds } from "./to-sillytavern-worldinfo";
 import type {
   CCv3Lorebook,
@@ -28,13 +28,6 @@ const CCDEFAULT_ICON = {
   ext: "png",
 };
 
-const POSITION_NUM: Record<StellaLorebookEntry["position"], number> = {
-  before_char: 0,
-  after_char: 1,
-  before_examples: 2,
-  after_examples: 3,
-  at_depth: 4,
-};
 
 const ROLE_NUM: Record<StellaLorebookEntry["role"], number> = {
   system: 0,
@@ -67,7 +60,8 @@ export function lorebooksToCharacterBook(
     content: entry.content,
     extensions: {
       // ST 가 월드인포로 되돌릴 때 읽는 필드들 (convertCharacterBook 대응).
-      position: POSITION_NUM[entry.position] ?? 1,
+      position: ST_POSITION_BY_LOREBOOK[entry.position] ?? 1,
+      outlet_name: entry.outletName ?? "",
       depth: entry.depth,
       role: ROLE_NUM[entry.role] ?? 0,
       probability: entry.probability,

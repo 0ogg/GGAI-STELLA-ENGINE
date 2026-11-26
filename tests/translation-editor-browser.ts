@@ -15,7 +15,7 @@ export async function testTranslationEditor() {
   let saves = 0, composing = false, deferred: (() => void) | null = null;
   const deps = { projectTranslationDocument, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, translationStamp,
     adoptTranslationBoundaryText, isImeComposing: () => composing,
-    applyMacros: (text: string) => text, attachTapToEdit() {}, beginEdit: (el: HTMLElement) => el.focus({ preventScroll: true }),
+    applyMacros: (text: string) => text, attachTapToEdit() {}, setEditAllowed(el: HTMLElement, value: boolean) { el.contentEditable = value ? "plaintext-only" : "false"; }, beginEdit: (el: HTMLElement) => el.focus({ preventScroll: true }),
     Notice: class {}, IDLE_COMMIT_MS: 1500 };
   const view: any = (window as any).createTranslationProbe(deps);
   Object.assign(view, { translationEl: root, session: { meta: { activeLeafId: "root" } }, sessionFile: "s", translations: doc, outputMode: "split-h",

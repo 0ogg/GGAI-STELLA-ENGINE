@@ -43,7 +43,7 @@ try {
   const translationMethods = novelClass.members.filter(m => m.name && translationNames.has(m.name.getText(novelAst))).map(m => m.getText(novelAst)).join("\n");
   probe += ts.transpileModule(`window.createTranslationProbe = (deps) => {
     const {projectTranslationDocument, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, translationStamp,
-      applyMacros, attachTapToEdit, beginEdit, Notice, IDLE_COMMIT_MS, adoptTranslationBoundaryText, isImeComposing} = deps;
+      applyMacros, attachTapToEdit, setEditAllowed, beginEdit, Notice, IDLE_COMMIT_MS, adoptTranslationBoundaryText, isImeComposing} = deps;
     return new class { ${translationMethods} };
   };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
   const sdkSource = await readFile("src/examples/session-sdk-view.ts", "utf8");

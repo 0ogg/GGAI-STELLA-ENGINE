@@ -16,19 +16,25 @@ export async function testNovelEditor() {
   editor.view.dispatch({ changes: { from: 4, to: 5, insert: "한글😀\n붙여넣기" } });
   const first = editor.pending()!;
   assert(first.from === 4 && first.to === 5 && first.inserted === "한글😀\n붙여넣기", "precise UTF-16 input transaction");
-  editor.setDocument("external replacement");
-  assert(editor.pending()?.inserted === first.inserted, "unaccepted draft survives external redraw");
+  const external = "external replacement";
+  editor.setDocument(external);
+  const rebased = editor.pending()!;
+  const rebasedDoc = editor.view.state.doc.toString();
+  assert(rebasedDoc.includes(first.inserted), "unaccepted draft survives external redraw");
+  assert(external.slice(0, rebased.from) + rebased.inserted + external.slice(rebased.to) === rebasedDoc, "draft is rebased onto the new baseline, not left on the old one");
+  assert(editor.hasBaseline(external), "editor reports the host baseline it now holds");
   editor.view.dispatch({ changes: { from: 5, to: 6, insert: "수정" } });
   const merged = editor.pending()!;
-  assert(text.slice(0, merged.from) + merged.inserted + text.slice(merged.to) === editor.view.state.doc.toString(), "composed local edits reproduce the document");
+  assert(external.slice(0, merged.from) + merged.inserted + external.slice(merged.to) === editor.view.state.doc.toString(), "composed local edits reproduce the document");
   editor.accept(); assert(editor.pending() === null, "accepted command clears only committed draft");
+  editor.setDocument(text); assert(editor.length === text.length && !editor.dirty, "clean editor adopts a long external document");
   editor.scroll(editor.length - 10); await frame();
   assert(host.scrollTop > 1000, "offscreen document position scrolls into view");
   assert(host.querySelectorAll(".cm-line").length < 250, "scroll keeps DOM bounded");
   editor.view.dispatch({ selection: { anchor: 0, head: editor.length } });
   assert(editor.selection.to === editor.length && editor.view.state.sliceDoc(editor.selection.from, editor.selection.to).length === editor.length, "whole-document selection includes unmounted text");
   editor.view.dispatch({ changes: { from: 0, to: editor.length, insert: "first\nsecond\nthird" }, selection: { anchor: 5 } });
-  assert(editor.pending()?.to === text.length + merged.inserted.length - (merged.to - merged.from), "select-all replacement covers the full model");
+  assert(editor.pending()?.to === text.length, "select-all replacement covers the full model");
   editor.accept(); editor.scroll(0); await frame();
   const widget = document.createElement("div"); widget.style.height = "35px"; widget.contentEditable = "false";
   widget.textContent = "media label must never become story text";
@@ -58,6 +64,19 @@ export async function testNovelEditor() {
   editor.setDocument("input test"); editor.view.focus(); editor.select(5);
   document.execCommand("insertText", false, "한글😀"); await frame();
   assert(editor.pending()?.inserted === "한글😀", "native browser editing reaches a precise change transaction");
+  editor.accept();
+  // 실제 사고 재현: 가운데에서 쓰는 중에 다른 곳(다른 탭 생성·동기화)이 본문 뒤에 글을 붙인다.
+  // 초안은 그 자리에 남고, 새 기준으로 계산한 좌표가 그대로 저장 가능한 패치여야 한다.
+  editor.setDocument("앞 문단\n뒤 문단"); editor.select(5);
+  editor.view.dispatch({ changes: { from: 5, insert: "새 글" } });
+  const grown = "앞 문단\n뒤 문단\n다른 탭이 붙인 문단";
+  editor.setDocument(grown);
+  const afterGrow = editor.pending()!;
+  assert(editor.view.state.doc.toString() === "앞 문단\n새 글뒤 문단\n다른 탭이 붙인 문단", "external append and local typing both survive");
+  assert(afterGrow.from === 5 && afterGrow.to === 5 && afterGrow.inserted === "새 글", "draft coordinates follow the new baseline");
+  // 외부에서 초안 앞쪽 글이 지워져도 초안이 옛 좌표로 밀려 엉뚱한 곳에 들어가지 않는다.
+  editor.setDocument("뒤 문단\n다른 탭이 붙인 문단");
+  assert(editor.view.state.doc.toString() === "새 글뒤 문단\n다른 탭이 붙인 문단" && editor.pending()?.from === 0, "draft moves with an external deletion before it");
   editor.accept();
   editor.view.dispatch({ selection: { anchor: 0, head: editor.length } });
   const clipboard = new DataTransfer();

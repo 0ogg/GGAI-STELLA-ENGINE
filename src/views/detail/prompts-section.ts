@@ -704,7 +704,6 @@ export class PromptsSection {
     idx: number
   ): void {
     const macro = MARKER_MACRO[item.identifier];
-    // 내용이 없는 마커(enhanceDefinitions)는 가공 대상이 아니다.
     if (!macro) return;
 
     const row = panel.createDiv({ cls: "ggai-prompt-edit-row" });

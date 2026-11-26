@@ -227,14 +227,37 @@ function haystackMatchesEntry(
   if (!primaryHit) return false;
 
   if (entry.selective && entry.secondaryKeys.length > 0) {
-    const secondaryHit = entry.secondaryKeys.some((k) =>
-      testKey(k, haystack, entry)
-    );
-    if (entry.selectiveLogic === 0 /* AND */) return secondaryHit;
-    /* NOT */ return !secondaryHit;
+    // ST world_info_logic 와 같은 네 가지 판정 (world-info.js matchSecondaryKeys).
+    const hits = entry.secondaryKeys.map((k) => testKey(k, haystack, entry));
+    const any = hits.some(Boolean);
+    const all = hits.every(Boolean);
+    switch (entry.selectiveLogic) {
+      case 1: return !all; // NOT ALL
+      case 2: return !any; // NOT ANY
+      case 3: return all;  // AND ALL
+      default: return any; // AND ANY
+    }
   }
 
   return true;
+}
+
+/**
+ * ST parseRegexFromString 과 같은 규칙: '/패턴/플래그' 모양이면 정규식, 아니면 null.
+ * 구분자 슬래시가 이스케이프되지 않았거나 문법이 틀리면 정규식으로 보지 않는다.
+ */
+export function parseStRegexKey(input: string): RegExp | null {
+  const match = input.match(/^\/([\w\W]+?)\/([gimsuy]*)$/);
+  if (!match) return null;
+  let pattern = match[1];
+  const flags = match[2];
+  if (/(^|[^\\])\//.test(pattern)) return null;
+  pattern = pattern.replace("\\/", "/");
+  try {
+    return new RegExp(pattern, flags);
+  } catch {
+    return null;
+  }
 }
 
 function testKey(
@@ -242,9 +265,17 @@ function testKey(
   text: string,
   entry: StellaLorebookEntry
 ): boolean {
+  // ST: '/패턴/플래그' 키워드는 다른 설정과 무관하게 정규식으로 판정한다.
+  const stRegex = parseStRegexKey(key);
+  if (stRegex) {
+    stRegex.lastIndex = 0;
+    return stRegex.test(text);
+  }
+
   const caseSensitive = entry.caseSensitive ?? false;
   const wholeWords = entry.matchWholeWords ?? false;
 
+  // Stella·캐릭터 카드의 use_regex 플래그 — 슬래시 없이 쓴 패턴.
   if (entry.useRegex) {
     try {
       return new RegExp(key, caseSensitive ? "" : "i").test(text);
@@ -253,15 +284,14 @@ function testKey(
     }
   }
 
+  const hay = caseSensitive ? text : text.toLowerCase();
+  const needle = caseSensitive ? key : key.toLowerCase();
   if (wholeWords) {
-    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    try {
-      return new RegExp(`\\b${escaped}\\b`, caseSensitive ? "" : "i").test(text);
-    } catch {
-      return false;
-    }
+    // ST 와 같은 경계: 여러 단어면 포함 검사, 한 단어면 비단어 문자·양끝을 경계로 본다.
+    // \b 는 한글 같은 비ASCII 글자 옆에서 경계를 못 찾아 한국어 키워드가 걸리지 않는다.
+    if (needle.split(/\s+/).length > 1) return hay.includes(needle);
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|\\W)(${escaped})(?:$|\\W)`).test(hay);
   }
-
-  if (caseSensitive) return text.includes(key);
-  return text.toLowerCase().includes(key.toLowerCase());
+  return hay.includes(needle);
 }

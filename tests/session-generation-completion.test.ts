@@ -68,6 +68,23 @@ async function main() {
   assert.deepEqual(await waiting, { status: "stale", saved: true });
   assert.equal(effects, 0, "late save must not repaint or complete a different session");
 
+  // 탭을 닫아 화면 판정이 거짓이어도 세션이 살아 있으면 받은 글은 저장하고, 화면 효과만 건너뛴다.
+  const closedCalls: string[] = [];
+  const closed = await completeSessionGeneration({
+    isCurrent: () => false, canSave: () => true, hasContent: true, aborted: true,
+    save: async () => { closedCalls.push("save"); return true; },
+    afterSave: () => { closedCalls.push("paint"); },
+    complete: async () => { closedCalls.push("extensions"); },
+  });
+  assert.deepEqual(closed, { status: "stale", saved: true });
+  assert.deepEqual(closedCalls, ["save"], "closed view still persists the kept result");
+  const deleted = await completeSessionGeneration({
+    isCurrent: () => false, canSave: () => false, hasContent: true, aborted: true,
+    save: async () => { throw new Error("deleted session must not be saved"); },
+    complete: async () => {},
+  });
+  assert.deepEqual(deleted, { status: "stale", saved: false });
+
   // File rename is allowed if the caller still owns the same session/node.
   let file = "old.json";
   const files: string[] = [];

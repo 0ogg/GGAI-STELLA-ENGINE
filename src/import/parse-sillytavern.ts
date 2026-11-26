@@ -1,18 +1,11 @@
 import {
   StellaLorebook,
   StellaLorebookEntry,
+  LOREBOOK_POSITION_BY_ST,
   defaultLorebookEntry,
+  normalizeSelectiveLogic,
 } from "../types/lorebook";
 import { uuidv4 } from "../util/uuid";
-
-/** SillyTavern position(number) → 통합 enum. */
-const POSITION_MAP: Record<number, StellaLorebookEntry["position"]> = {
-  0: "before_char",
-  1: "after_char",
-  2: "before_examples",
-  3: "after_examples",
-  4: "at_depth",
-};
 
 /** SillyTavern role(number) → 통합 enum. */
 const ROLE_MAP: Record<number, StellaLorebookEntry["role"]> = {
@@ -53,7 +46,8 @@ export function parseSillyTavernWorldInfo(
       cooldown: typeof e.cooldown === "number" ? e.cooldown : base.cooldown,
       delay: typeof e.delay === "number" ? e.delay : base.delay,
 
-      position: POSITION_MAP[typeof e.position === "number" ? e.position : 1] ?? "after_char",
+      position: LOREBOOK_POSITION_BY_ST[typeof e.position === "number" ? e.position : 1] ?? "after_char",
+      outletName: typeof e.outletName === "string" && e.outletName ? e.outletName : undefined,
       depth: typeof e.depth === "number" ? e.depth : base.depth,
       role: ROLE_MAP[typeof e.role === "number" ? e.role : 0] ?? "system",
       order: typeof e.order === "number" ? e.order : base.order,
@@ -61,7 +55,7 @@ export function parseSillyTavernWorldInfo(
       caseSensitive: typeof e.caseSensitive === "boolean" ? e.caseSensitive : null,
       matchWholeWords: typeof e.matchWholeWords === "boolean" ? e.matchWholeWords : null,
       selective: !!e.selective,
-      selectiveLogic: e.selectiveLogic === 1 ? 1 : 0,
+      selectiveLogic: normalizeSelectiveLogic(e.selectiveLogic),
       scanDepth: typeof e.scanDepth === "number" ? e.scanDepth : null,
 
       excludeRecursion: !!e.excludeRecursion,

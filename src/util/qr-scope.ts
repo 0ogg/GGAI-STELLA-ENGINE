@@ -54,7 +54,7 @@ export class QrScope {
   }
 }
 
-function convertQrValue(value: QrValue, as?: string): unknown {
+export function convertQrValue(value: QrValue, as?: string): unknown {
   if (typeof value !== "string" || as === undefined) return value;
   switch (as.trim().toLowerCase()) {
     case "string": case "str": return value;

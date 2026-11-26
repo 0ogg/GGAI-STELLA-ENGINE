@@ -26,8 +26,9 @@ export type MarkerIdentifier =
   | "dialogueExamples"
   | "memory"
   | "authorNote"
-  | "chatSummary"
-  | "enhanceDefinitions";
+  | "chatSummary";
+// ST 의 enhanceDefinitions 는 main·nsfw·jailbreak 처럼 내용이 있는 시스템 프롬프트다
+// (PromptManager.systemPrompts). 자리 표시 마커로 보면 내용이 버려지고 저장 때 지워진다.
 
 export const MARKER_IDENTIFIERS: readonly MarkerIdentifier[] = [
   "chatHistory",
@@ -40,7 +41,6 @@ export const MARKER_IDENTIFIERS: readonly MarkerIdentifier[] = [
   "memory",
   "authorNote",
   "chatSummary",
-  "enhanceDefinitions",
 ];
 
 const MARKER_SET: ReadonlySet<string> = new Set(MARKER_IDENTIFIERS);
@@ -137,7 +137,7 @@ export function defaultParams(): PromptPresetParams {
 
 /**
  * 마커별 "해당 매크로" — 본문 가공 입력란에 기본으로 채워지는 매크로.
- * 이 자리에 마커 내용이 들어간다. enhanceDefinitions 는 내용이 없어 가공 대상 아님.
+ * 이 자리에 마커 내용이 들어간다.
  */
 export const MARKER_MACRO: Record<MarkerIdentifier, string> = {
   chatHistory: "{{history}}",
@@ -150,7 +150,6 @@ export const MARKER_MACRO: Record<MarkerIdentifier, string> = {
   memory: "{{memory}}",
   authorNote: "{{authorNote}}",
   chatSummary: "{{summary}}",
-  enhanceDefinitions: "",
 };
 
 /**
@@ -168,7 +167,6 @@ export const MARKER_MACRO_TOKENS: Record<MarkerIdentifier, string[]> = {
   memory: ["memory"],
   authorNote: ["authornote", "anote"],
   chatSummary: ["summary"],
-  enhanceDefinitions: [],
 };
 
 /** marker identifier 의 사람이 읽기 좋은 기본 이름. */
@@ -194,7 +192,5 @@ export function defaultMarkerName(id: MarkerIdentifier): string {
       return "Author's Note";
     case "chatSummary":
       return "Chat Summary";
-    case "enhanceDefinitions":
-      return "Enhance Definitions";
   }
 }

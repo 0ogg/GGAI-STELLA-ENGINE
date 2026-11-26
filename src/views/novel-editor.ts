@@ -56,6 +56,16 @@ const decorations = StateField.define<DecorationSet>({
   provide: field => [EditorView.decorations.from(field), EditorView.atomicRanges.of(view =>
     view.state.field(field).update({ filter: (_from, _to, value) => value.spec.assetReplacement === true }))],
 });
+/** 앞뒤 공통 줄 조각을 건너뛴 최소 변경. 렌더된 DOM 이 아니라 문서 모델끼리 비교한다. */
+function changeBetween(old: Text, next: Text): ChangeSet {
+  let from = 0, endOld = old.length, endNew = next.length;
+  const a = old.iter(), b = next.iter();
+  while (!a.next().done && !b.next().done && a.value === b.value) from += a.value.length;
+  const x = old.iterRange(old.length, from), y = next.iterRange(next.length, from);
+  while (!x.next().done && !y.next().done && x.value === y.value) { endOld -= x.value.length; endNew -= y.value.length; }
+  endOld = Math.max(from, endOld); endNew = Math.max(from, endNew);
+  return ChangeSet.of({ from, to: endOld, insert: next.slice(from, endNew) }, old.length);
+}
 class MediaWidget extends WidgetType {
   constructor(readonly el: HTMLElement) { super(); }
   eq(other: MediaWidget) { return this.el === other.el; }
@@ -74,7 +84,13 @@ export class NovelEditor {
   private widgets = new Map<string, NovelWidget[]>();
   private widgetRenderState = new Map<string, Map<string, NovelWidget>>();
   private external = false;
+  /**
+   * 호스트가 마지막으로 기준값으로 준 문자열. accept() 뒤에는 편집기 문서가 기준이 되어
+   * 호스트의 표시 기준(매크로 치환 등)과 다를 수 있으므로 null 로 둔다.
+   */
+  private source: string | null;
   constructor(parent: HTMLElement, text: string, changed: () => void) {
+    this.source = text;
     this.baseline = Text.of(text.split("\n"));
     this.edits = ChangeSet.empty(text.length);
     this.view = new EditorView({ parent, state: EditorState.create({ doc: this.baseline, extensions: [
@@ -125,25 +141,38 @@ export class NovelEditor {
     if (this.baseline.sliceString(from, to) === inserted) { this.edits = ChangeSet.empty(this.length); return null; }
     return { from, to, inserted };
   }
-  accept() { this.baseline = this.view.state.doc; this.edits = ChangeSet.empty(this.length); }
-  /** External updates are model-to-model; unchanged prefixes/suffixes stay connected. */
+  accept() { this.baseline = this.view.state.doc; this.edits = ChangeSet.empty(this.length); this.source = null; }
+  /** 편집기의 기준이 호스트가 준 이 문자열과 같은지. 초안 좌표를 해석하기 전에 확인한다. */
+  hasBaseline(text: string) { return this.source === text; }
+  /**
+   * External updates are model-to-model; unchanged prefixes/suffixes stay connected.
+   * 초안이 있으면 버리지도, 옛 기준에 남겨 두지도 않는다 — 외부 변경과 초안을 서로에 대해
+   * 옮겨 초안을 새 기준 위에 다시 얹는다. 그래야 초안 좌표가 호스트의 새 기준과 맞는다.
+   */
   setDocument(text: string) {
-    if (this.dirty) return; // A rejected command must never discard the draft.
-    const next = Text.of(text.split("\n")), old = this.view.state.doc;
+    const next = Text.of(text.split("\n"));
+    if (this.dirty) { this.rebase(next); this.source = text; return; }
+    const old = this.view.state.doc;
     if (old.eq(next)) {
       if (this.view.state.field(streamStart) != null) this.view.dispatch({ effects: streaming.of(null) });
-      this.accept(); return;
+      this.accept(); this.source = text; return;
     }
-    let from = 0, endOld = old.length, endNew = next.length;
-    // Compare line chunks rather than reading or diffing rendered DOM.
-    const a = old.iter(), b = next.iter();
-    while (!a.next().done && !b.next().done && a.value === b.value) from += a.value.length;
-    const x = old.iterRange(old.length, from), y = next.iterRange(next.length, from);
-    while (!x.next().done && !y.next().done && x.value === y.value) { endOld -= x.value.length; endNew -= y.value.length; }
     this.external = true;
-    try { this.view.dispatch({ changes: { from, to: endOld, insert: next.slice(from, endNew) }, effects: streaming.of(null), annotations: Transaction.addToHistory.of(false) }); }
+    try { this.view.dispatch({ changes: changeBetween(old, next), effects: streaming.of(null), annotations: Transaction.addToHistory.of(false) }); }
     finally { this.external = false; }
-    this.accept();
+    this.accept(); this.source = text;
+  }
+  private rebase(next: Text) {
+    if (this.baseline.eq(next)) return;
+    const external = changeBetween(this.baseline, next);
+    // a.map(b) 와 b.map(a, true) 는 같은 문서로 수렴한다. 같은 위치 삽입은 초안을 앞에 둔다.
+    const onDraft = external.map(this.edits);
+    const draftOnNext = this.edits.map(external, true);
+    this.external = true;
+    try { this.view.dispatch({ changes: onDraft, effects: streaming.of(null), annotations: Transaction.addToHistory.of(false) }); }
+    finally { this.external = false; }
+    this.baseline = next;
+    this.edits = draftOnNext;
   }
   setTail(baseLength: number, text: string) {
     const old = this.view.state.doc.sliceString(baseLength);

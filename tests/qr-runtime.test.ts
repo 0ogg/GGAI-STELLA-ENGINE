@@ -11,6 +11,8 @@ import * as scope from "../src/util/qr-scope";
 import * as lalib from "../src/util/qr-lalib";
 import * as expression from "../src/util/qr-expression";
 import { normalizeQuickReplySet } from "../src/types/quick-reply";
+import * as sessionText from "../src/util/session-text";
+import { createBlankSession } from "../src/util/new-session";
 
 // 실제 runner를 실행하되 Obsidian/AI/뷰 경계만 대역으로 둔다.
 const notices: string[] = [];
@@ -23,6 +25,7 @@ const dependencies: Record<string, unknown> = {
   "../util/qr-scope": scope,
   "../util/qr-lalib": lalib,
   "../util/qr-expression": expression,
+  "../util/session-text": sessionText,
   "./qr-data": { QR_DATA_COMMANDS: new Set() },
   "../util/uuid": { uuidv4: () => "test-token" },
 };
@@ -49,7 +52,11 @@ async function main() {
   const texts: { text: string; send: boolean }[] = [];
   const plugin: any = {
     store: { getQuickReplySets: async () => [{ set }, { set: disabled }] },
-    variables: { getGlobals: () => ({ ...globals }), setGlobals: async (value: any) => { globals = value; } },
+    // 실제 VariablesService.setGlobals 처럼 바뀐 이름만 반영한다(null 은 삭제).
+    variables: { getGlobals: () => ({ ...globals }), setGlobals: async (patch: any) => {
+      globals = { ...globals };
+      for (const [k, v] of Object.entries(patch)) { if (v === null) delete globals[k]; else globals[k] = v as string; }
+    } },
     resolveActiveUserProfile: async () => ({ profile: { name: "User" } }),
     data: { current: { quickReply: { setIds: [set.meta.id] } } },
   };
@@ -169,6 +176,34 @@ async function main() {
   assert.equal(cleared.pipe, '[]');
   assert.equal(globals.untouched, 'yes');
   assert.equal((await run('/listvar scope=global return=object')).pipe, '[{"key":"untouched","value":"yes","scope":"global"}]');
+  // ST variables.js 와 같은 /addvar·/setvar index=·/if 동작.
+  assert.equal((await run('/setvar key=t 안녕 | /addvar key=t 하세요 | /echo {{getvar::t}}')).pipe, '안녕하세요', 'addvar concatenates text');
+  assert.equal((await run('/setvar key=l ["a"] | /addvar key=l b | /echo {{getvar::l}}')).pipe, '["a","b"]', 'addvar pushes to a list');
+  assert.equal((await run('/setvar key=n 2 | /addvar key=n 3 | /echo {{getvar::n}}')).pipe, '5', 'addvar adds numbers');
+  assert.equal((await run('/addvar key=fresh 4 | /echo {{getvar::fresh}}')).pipe, '4', 'empty variable starts at 0');
+  assert.equal((await run('/setvar key=o index=hp 10 | /echo {{getvar::o}}')).pipe, '{"hp":"10"}', 'setvar index creates an object');
+  assert.equal((await run('/setvar key=a index=1 x | /echo {{getvar::a}}')).pipe, '[null,"x"]', 'setvar numeric index creates a list');
+  assert.equal((await run('/if left=1 rule=eq right=2 else={: /echo no :} {: /echo yes :}')).pipe, 'no', 'else= runs on false');
+  assert.equal((await run('/if left=1 rule=eq right=1 else={: /echo no :} {: /echo yes :}')).pipe, 'yes');
+  assert.equal((await run('/setvar key=flag 0 | /if left=flag else={: /echo off :} {: /echo on :}')).pipe, 'off', 'no right operand checks truthiness of the variable');
+  assert.equal((await run('/setvar key=hp 5 | /if left=hp rule=gt right=3 {: /echo big :}')).pipe, 'big', 'operand names resolve to variable values');
+  assert.equal((await run('/if left=ABC rule=eq right=abc {: /echo same :}')).pipe, 'same', 'string comparison is case-insensitive');
+  // 생성을 넘기기 전에 앞 명령이 바꾼 변수가 저장되고, 생성 중 다른 곳에서 바꾼 값은 끝에 되돌리지 않는다.
+  const qrSession: any = createBlankSession("qr", "scenario", "본문");
+  qrSession.meta.variables = { other: "old" };
+  const saved: any[] = [];
+  const genPlugin: any = { ...plugin, isExtensionEnabled: () => false, store: { ...plugin.store,
+    getSession: async () => qrSession,
+    patchSessionMetadata: (s: any, p: any) => { Object.assign(s.meta, p); },
+    saveSession: async () => { saved.push({ ...qrSession.meta.variables }); },
+  } };
+  const genHost: any = { ...host, sessionFile: () => "s.json", triggerGeneration: async () => {
+    assert.equal(qrSession.meta.variables.location, "숲", "generation sees the value set earlier in the same button");
+    qrSession.meta.variables.other = "changed during generation";
+  } };
+  await exportsObject.runQuickReplyScript(genPlugin, genHost, '/setvar key=location 숲 | /trigger | /setvar key=after yes');
+  assert.equal(qrSession.meta.variables.other, "changed during generation", "untouched keys are not reverted");
+  assert.equal(qrSession.meta.variables.after, "yes");
   console.log('qr-runtime: passed');
   const cancelled = new AbortController(); cancelled.abort();
   assert.equal((await exportsObject.runQuickReplyScript(plugin, { ...host, signal: cancelled.signal }, '/setglobalvar key=cancelled wrong')).aborted, true);

@@ -2304,13 +2304,19 @@ export class PhoneService {
     if (post.replies.length !== before) await store.saveSnsFeed(feed);
   }
 
-  /** 이 계정의 게시글과 (다른 글에 단) 댓글을 전부 삭제한다. */
-  async deleteSnsAccountPosts(author: SnsAuthor): Promise<void> {
+  /**
+   * 이 계정의 게시글과 (다른 글에 단) 댓글을 **그 서버(리스트) 안에서만** 삭제한다.
+   * 같은 캐릭터·핸들이 다른 서버에도 있을 수 있고, 그 서버는 이 화면에서 보이지 않는다
+   * (clearSnsFeed·deleteSnsAccount 와 같은 범위 규칙, v3.1).
+   */
+  async deleteSnsAccountPosts(author: SnsAuthor, listId: string | undefined): Promise<void> {
     const key = snsAuthorKey(author);
     const store = this.plugin.store;
     const feed = await store.getSnsFeed();
-    feed.posts = feed.posts.filter((p) => snsAuthorKey(p.author) !== key);
+    const here = (p: SnsPost) => (p.listId ?? "") === (listId ?? "");
+    feed.posts = feed.posts.filter((p) => !(here(p) && snsAuthorKey(p.author) === key));
     for (const p of feed.posts) {
+      if (!here(p)) continue;
       // 지워진 댓글의 대댓글은 부모 연결이 끊긴 채 남지 않게 함께 정리.
       const removed = new Set(
         p.replies.filter((r) => snsAuthorKey(r.author) === key).map((r) => r.id)

@@ -11129,3 +11129,11 @@ body.is-mobile .ggai-phone-homebar {
 .ggai-qr-bar-gear {
   margin-left: auto;
 }
+
+/* 세션 알림 안의 선택 버튼 줄 (옛 버전 감지 등) */
+.notice .ggai-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}

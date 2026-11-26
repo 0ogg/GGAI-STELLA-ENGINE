@@ -542,6 +542,9 @@ export class ChatSessionView extends ItemView {
               this.renderMessages();
               this.updateViewToggleBtn();
             });
+          }, (err) => {
+            // 손상·이동은 store 가 알리고 저장을 막는다. 화면은 마지막으로 읽은 상태를 유지한다.
+            console.warn("[GGAI Stella] 번역 다시 읽기 실패:", err);
           });
         }
       )
@@ -619,10 +622,12 @@ export class ChatSessionView extends ItemView {
       }, 0);
       return;
     }
-    this.translations = await this.store.getSessionTranslations(this.sessionFile);
-    this.illustrations = await this.store.getSessionIllustrations(this.sessionFile);
-    this.setNotes(await this.store.getSessionNotes(this.sessionFile));
-    this.nodeMeta = await this.store.getSessionNodeMeta(this.sessionFile);
+    // 부가 파일 하나가 손상돼도 대화는 연다 — 손상 항목은 표시 전용 빈 문서, 저장은 store 가 막는다.
+    const addons = await this.store.loadSessionAddonsForView(this.sessionFile);
+    this.translations = addons.translations;
+    this.illustrations = addons.illustrations;
+    this.setNotes(addons.notes);
+    this.nodeMeta = addons.nodeMeta;
     this.translationViewActive = this.translations?.displayMode === "translation";
     this.viewStyle = this.plugin.getViewStyle();
     await this.refreshMacroContext();
@@ -1077,8 +1082,8 @@ export class ChatSessionView extends ItemView {
   private async runAutoChainStep(): Promise<void> {
     if (!this.session || !this.sessionFile || this.isGenerating()) return;
     if (!this.isGroupChat() || this.autoChainRemaining <= 0) return;
-    // 사용자가 입력 중이면 연쇄를 조용히 멈춘다 (타이핑 인터럽트).
-    if ((this.inputEl?.value ?? "").trim() !== "") {
+    // 사용자가 입력 중이거나 메시지를 고치는 중이면 연쇄를 조용히 멈춘다 (타이핑 인터럽트).
+    if ((this.inputEl?.value ?? "").trim() !== "" || this.isBusyEditing()) {
       this.cancelAutoChain();
       return;
     }
@@ -1578,7 +1583,7 @@ export class ChatSessionView extends ItemView {
         }
       }
       // 수정 버튼 — 이름줄 끝. 생성 중이거나 문단 선택 모드에서는 안 그린다.
-      if (!this.generation && !this.paraSelectMode) {
+      if (!this.generation && !this.preparing && !this.sending && !this.paraSelectMode) {
         this.renderMessageEditButtons(nameEl, index);
       }
       // 되돌리기 띠는 표시 텍스트를 채운 **뒤에** 얹는다 — setBubbleDisplay 가
@@ -2434,15 +2439,20 @@ export class ChatSessionView extends ItemView {
   private async setTranslationView(active: boolean): Promise<void> {
     if (!this.sessionFile) return;
     await this.flushPendingEdits();
-    const translations =
-      this.translations ??
-      (await this.store.getSessionTranslations(this.sessionFile));
-    this.store.requireTranslationCommand(this.sessionFile, translations, { operations: [{ type: "display", mode: active ? "translation" : "source" }] });
-    this.translations = translations;
-    this.translationViewActive = active;
-    await this.store.saveSessionTranslations(this.sessionFile, translations, {
-      origin: this.storeOrigin,
-    });
+    try {
+      // 뷰가 쥔 사본이 아니라 store 의 현재 문서로 명령한다 — 외부 변경으로 캐시가 교체된
+      // 직후에도 전환이 조용히 실패하지 않는다.
+      const translations = await this.store.getSessionTranslations(this.sessionFile);
+      this.store.requireTranslationCommand(this.sessionFile, translations, { operations: [{ type: "display", mode: active ? "translation" : "source" }] });
+      this.translations = translations;
+      this.translationViewActive = active;
+      await this.store.saveSessionTranslations(this.sessionFile, translations, {
+        origin: this.storeOrigin,
+      });
+    } catch (err) {
+      new Notice("번역 보기 전환 실패: " + (err instanceof Error ? err.message : String(err)));
+      return;
+    }
     this.updateViewToggleBtn();
     this.renderMessages();
   }
@@ -2822,8 +2832,16 @@ export class ChatSessionView extends ItemView {
     const speakerId = this.chooseSpeaker(msgs.slice(0, -1));
     const leafId = this.session.meta.activeLeafId;
     if (last.nodeId === leafId) {
-      const parent = this.session.nodes[leafId]?.parent;
-      if (parent) await this.runGeneration(parent, "ai-regen", { speakerId });
+      const leaf = this.session.nodes[leafId];
+      const parent = leaf?.parent;
+      if (!parent) return;
+      // 리프가 "편집 뒤 갈아끼우기" 노드(앞 패치가 부모 꼬리의 옛 답을 지움)이면, 형제도 같은
+      // 범위를 갈아끼워야 한다. 그냥 부모에서 생성하면 지워 둔 옛 답이 부모 본문에서 되살아나
+      // 답이 두 개가 되고, AI 도 옛 답을 보고 이어 쓴다.
+      const first = leaf.patches[0];
+      const parentLength = this.store.getSessionText(this.session, parent).length;
+      const replaceFrom = first?.op === "delete" && first.to === parentLength ? first.from : undefined;
+      await this.runGeneration(parent, "ai-regen", replaceFrom == null ? { speakerId } : { replaceFrom, speakerId });
       return;
     }
     // 마지막 AI 메시지 구간 시작 오프셋 (선행 구분자 포함해서 걷어낸다).
@@ -3027,7 +3045,12 @@ export class ChatSessionView extends ItemView {
     index: number,
     target: "source" | "translation"
   ): Promise<void> {
-    if (this.generation || this.paraSelectMode) return;
+    if (this.paraSelectMode) return;
+    // 생성 준비·전송 중에도 막는다 — 곧 시작될 생성이 편집 저장을 거절한다.
+    if (this.generation || this.preparing || this.sending) {
+      new Notice("생성 중에는 메시지를 고칠 수 없습니다. 생성이 끝난 뒤 다시 눌러 주세요.");
+      return;
+    }
     await this.flushPendingEdits(); // 앞서 열려 있던 수정칸 커밋 + 닫기
     if (!this.session || !this.messages[index]) return;
     this.editing = { index, target };
@@ -3088,7 +3111,7 @@ export class ChatSessionView extends ItemView {
     // 친 내용은 여기서 확정해 둔다. 미커밋 편집을 안은 채 다른 동작이 돌지 않게.
     bubble.addEventListener("blur", () => {
       if (this.pendingEditBubble !== bubble) return;
-      void this.commitPendingBubble();
+      void this.commitPendingBubble().catch((err) => console.warn("[GGAI Stella] 메시지 편집 커밋 보류:", err));
     });
   }
 
@@ -3343,8 +3366,17 @@ export class ChatSessionView extends ItemView {
       this.editCommitTimer = null;
       const target = this.pendingEditBubble;
       this.pendingEditBubble = null;
-      if (target) void this.commitBubbleEdit(target);
+      // 타이핑 경로의 커밋 — 거절은 commitBubbleEdit 이 이미 알리고 편집을 보존했다.
+      if (target) void this.commitBubbleEdit(target).catch((err) => console.warn("[GGAI Stella] 메시지 편집 커밋 보류:", err));
     }, EDIT_COMMIT_DEBOUNCE_MS);
+  }
+
+  /** 같은 말풍선의 같은 거절은 한 번만 알린다(타이핑을 멈출 때마다 반복되지 않게). */
+  private readonly editKeptNotices = new WeakMap<HTMLElement, string>();
+  private noticeEditKept(bubble: HTMLElement, message: string): void {
+    if (this.editKeptNotices.get(bubble) === message) return;
+    this.editKeptNotices.set(bubble, message);
+    new Notice(message);
   }
 
   private async commitBubbleEdit(
@@ -3363,7 +3395,7 @@ export class ChatSessionView extends ItemView {
     const oldDisplay = msg ? this.displayTextOf(msg) : "";
     if (!msg || !baseline || baseline.nodeId !== msg.nodeId || baseline.text !== oldDisplay) {
       this.pendingEditBubble = bubble;
-      new Notice("다른 곳에서 메시지가 변경되어 편집을 저장하지 않았습니다. 작성 중인 내용은 화면에 보존했습니다.");
+      this.noticeEditKept(bubble, "다른 곳에서 메시지가 변경되어 편집을 저장하지 않았습니다. 작성 중인 내용은 화면에 보존했습니다.");
       throw new Error("Session message edit conflict");
     }
     if (newText === oldDisplay) return;
@@ -3395,7 +3427,7 @@ export class ChatSessionView extends ItemView {
     const flat = this.store.getSessionText(this.session);
     if (flat.slice(from, to) !== oldDisplay) {
       this.pendingEditBubble = bubble;
-      new Notice("원문 위치가 변경되어 저장을 중단했습니다. 작성 중인 내용은 화면에 보존했습니다.");
+      this.noticeEditKept(bubble, "원문 위치가 변경되어 저장을 중단했습니다. 작성 중인 내용은 화면에 보존했습니다.");
       throw new Error("Session message range conflict");
     }
 
@@ -3409,7 +3441,16 @@ export class ChatSessionView extends ItemView {
       ],
       createdAt: Date.now(),
     });
-    if (!result.ok) throw new Error(`Session edit rejected: ${result.reason}`);
+    if (!result.ok) {
+      // 거절돼도 고친 내용을 확정 대기로 되돌려 둔다 — 비워 두면 다음 '수정 완료'/blur 가
+      // 커밋할 대상이 없어 원문으로 다시 그려지고 고친 내용이 사라진다(생성 중 busy 거절).
+      this.pendingEditBubble = bubble;
+      this.noticeEditKept(bubble, result.reason === "busy"
+        ? "생성 중이라 메시지 수정을 아직 저장하지 않았습니다. 생성이 끝난 뒤 '수정 완료'를 누르면 저장됩니다."
+        : "다른 곳에서 메시지가 변경되어 편집을 저장하지 않았습니다. 작성 중인 내용은 화면에 보존했습니다.");
+      throw new Error(`Session edit rejected: ${result.reason}`);
+    }
+    this.editKeptNotices.delete(bubble);
     this.sourceEditBaselines.set(bubble, { nodeId: msg.nodeId, text: newText });
     this.messages = buildChatMessages(this.session);
     await this.guard.runSave(() => this.persistSession("메시지 편집 저장 실패"));
@@ -3868,7 +3909,9 @@ export class ChatSessionView extends ItemView {
             session.meta.activeLeafId === completionLeaf && session.nodes[completionLeaf] === completionNode;
           return {
             isCurrent: completionIsCurrent,
-            save: () => this.persistSession(aborted ? "부분 생성 저장 실패" : "생성 결과 저장 실패", true),
+            // 탭을 닫거나 다른 대화로 바꿔도 받은 글은 그 세션에 저장한다(뷰가 아닌 세션 기준).
+            canSave: () => this.store.ownsSessionWork(session, work) && !this.store.getSessionRuntimeState(session).deleted,
+            save: () => this.saveGeneratedSession(session, aborted ? "부분 생성 저장 실패" : "생성 결과 저장 실패"),
             afterSave: () => {
               this.renderMessages();
               this.updateSendButton();
@@ -3927,6 +3970,19 @@ export class ChatSessionView extends ItemView {
   }
 
   // ── 저장/보조 ────────────────────────────────────────────────────
+
+  /** 생성 결과 저장 — 화면이 지금 보고 있는 세션이 아니라 생성이 속한 세션 객체를 저장한다. */
+  private async saveGeneratedSession(session: StellaSession, errorPrefix: string): Promise<boolean> {
+    const file = this.store.getSessionRuntimeState(session).file;
+    if (!file) return false;
+    try {
+      await this.store.saveSession(file, session, { origin: this.storeOrigin });
+      return true;
+    } catch (err) {
+      console.warn("[GGAI Stella] " + errorPrefix + ":", err);
+      return false;
+    }
+  }
 
   private async persistSession(errorPrefix: string, silent = false): Promise<boolean> {
     if (!this.session || !this.sessionFile) return false;
