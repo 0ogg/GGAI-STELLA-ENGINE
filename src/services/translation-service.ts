@@ -81,6 +81,15 @@ async function runChunksPooled<T, R>(
   return out;
 }
 
+/** 번역 반영이 거절된 이유를 사용자 안내로 바꾼다. */
+export function translationCommitFailureMessage(reason: string): string {
+  if (reason === "stale-translation") return "번역하는 동안 이 문단의 번역이 바뀌어 덮어쓰지 않았습니다. 다시 번역해 주세요.";
+  if (reason === "detached-document") return "번역 파일이 다시 읽혔거나 세션이 지워져 받은 번역을 반영하지 못했습니다. 다시 번역해 주세요.";
+  return `번역을 반영하지 못했습니다 (${reason}).`;
+}
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
 /** 자동 재시도가 켜져 있어도, 같은 실행에서 누적 오류가 이 횟수에 도달하면 멈춘다. */
 const MAX_SESSION_ERRORS = 10;
 
@@ -499,8 +508,7 @@ export class TranslationService {
       await this.plugin.store.getSessionTranslations(sessionFile);
     const expected = new Map(targets.map(p => [p.hash, translationStamp(previewTranslations, p.hash)]));
     const pairsText = formatStylePairs(
-      collectStylePairs(text, previewTranslations, setup.stylePairsMax),
-      "enToKo"
+      collectStylePairs(text, previewTranslations, setup.stylePairsMax)
     );
 
     // 청크를 동시에 최대 5개씩 발사하고, 미리보기 목록은 청크 순서(=문서 순서)로 이어
@@ -567,18 +575,21 @@ export class TranslationService {
     sessionFile: string,
     items: TranslationPreviewItem[],
     meta: { modelProfileId: string; promptId: string; origin?: string }
-  ): Promise<{ updatedHashes: string[] }> {
+  ): Promise<{ ok: true; updatedHashes: string[] } | { ok: false; reason: string; message: string }> {
     const translations = await this.plugin.store.getSessionTranslations(sessionFile);
     const undoItems: TranslationUndoItem[] = [];
     const updatedHashes: string[] = [];
     const previous = items.map(item => translations.paragraphs[item.hash]?.activeVariantId ?? "");
-    const result = this.plugin.store.requireTranslationCommand(sessionFile, translations, {
+    // 미리보기 뒤 그 문단이 바뀌었으면 덮어쓰지 않고 이유를 돌려준다(화면이 안내한다).
+    const applied = this.plugin.store.applyTranslationCommand(sessionFile, translations, {
       expected: items.filter(item => item.expectedStamp !== undefined).map(item => ({ hash: item.hash, stamp: item.expectedStamp! })),
       operations: items.map(item => ({ type: "record", input: {
         hash: item.hash, source: item.source, text: item.translation,
         modelProfileId: meta.modelProfileId, promptId: meta.promptId,
       } })),
     });
+    if (!applied.ok) return { ok: false, reason: applied.reason, message: translationCommitFailureMessage(applied.reason) };
+    const result = applied.value;
     for (let i = 0; i < items.length; i++) {
       const item = items[i], prevActive = previous[i], variant = result.variants[i];
       undoItems.push({
@@ -592,7 +603,7 @@ export class TranslationService {
       this.plugin.store.requireTranslationCommand(sessionFile, translations, { operations: [{ type: "push-undo", items: undoItems }] });
       await this.queueSaveTranslations(sessionFile, translations, meta.origin);
     }
-    return { updatedHashes };
+    return { ok: true, updatedHashes };
   }
 
   async translateParagraphs(
@@ -609,8 +620,7 @@ export class TranslationService {
     // 집필 프로 — 저자 문단 쌍(authored)을 한국어 문체 예시로 첨부. 일반 세션은
     // authored 쌍이 없어 빈 문자열(첨부 없음)이 된다.
     const pairsText = formatStylePairs(
-      collectStylePairs(text, translations, setup.stylePairsMax),
-      "enToKo"
+      collectStylePairs(text, translations, setup.stylePairsMax)
     );
     const targets = opts?.hashes
       ? collectParagraphs(text).filter((p) => opts.hashes!.includes(p.hash))
@@ -635,6 +645,14 @@ export class TranslationService {
     >();
     let done = 0;
     let cancelledRun = false;
+    // 번역 문서가 끊겼거나(외부에서 다시 읽힘·세션 삭제) 저장이 실패하면 남은 청크를 더 띄우지 않는다.
+    let stopped = false;
+    const stop = (message: string) => {
+      if (!stopped) errors.push(message);
+      stopped = true;
+    };
+    // 세션 이름이 바뀌면 번역 문서도 새 경로로 옮겨진다 — 매번 지금 경로로 반영·저장한다.
+    const currentFile = () => this.plugin.store.sessionFileOfTranslations(translations) ?? sessionFile;
     const errorCount = { n: 0 };
     const applyRegex = await createExtensionRegexApplier(
       this.plugin,
@@ -647,76 +665,86 @@ export class TranslationService {
     await runChunksPooled(
       chunks,
       async (chunk) => {
-        const { results, sourceById, reason, cancelled } = await this.translateChunk(
-          sessionFile,
-          profile,
-          prompt.prompt,
-          text,
-          chunk,
-          books,
-          retry,
-          errorCount,
-          applyRegex,
-          translations,
-          setup.contextSets,
-          pairsText
-        );
+        try {
+          const { results, sourceById, reason, cancelled } = await this.translateChunk(
+            sessionFile,
+            profile,
+            prompt.prompt,
+            text,
+            chunk,
+            books,
+            retry,
+            errorCount,
+            applyRegex,
+            translations,
+            setup.contextSets,
+            pairsText
+          );
 
-        // 취소 — 아직 안 띄운 청크는 발사하지 않는다. 저장된 청크는 보존.
-        if (cancelled) {
-          cancelledRun = true;
-          return;
-        }
-        if (!results || results.length === 0) {
-          errors.push(partialMessage(done, targets.length, reason));
-          return;
-        }
-
-        // 이 청크가 실제로 번역을 요청한 대상 문단만 기록한다. buildTranslationRequest
-        // 가 연속성용으로 끼워 보낸 "문맥(context)" 문단은 모델이 개선 번역을 함께
-        // 돌려줘도 저장하지 않는다 — 요청하지 않은 문단(특히 집필 프로의 저자 원고
-        // authored)을 왕복 번역으로 덮어쓰는 사고를 막는다.
-        const chunkTargets = new Set(chunk.map((c) => c.hash));
-        let chunkUpdated = 0;
-        for (const item of results) {
-          const source = sourceById.get(item.id);
-          if (source === undefined) {
-            errors.push(`입력에 없는 문단 응답: ${item.id}`);
-            continue;
+          // 취소 — 아직 안 띄운 청크는 발사하지 않는다. 저장된 청크는 보존.
+          if (cancelled) {
+            cancelledRun = true;
+            return;
           }
-          if (!chunkTargets.has(item.id)) continue;
-          if (!item.translation.trim()) continue;
-          // 되돌리기용: 이 문단을 이번 실행에서 처음 건드릴 때의 이전 active 를 기록.
-          const prevActive =
-            translations.paragraphs[item.id]?.activeVariantId ?? "";
-          const result = this.plugin.store.applyTranslationCommand(sessionFile, translations, {
-            expected: [{ hash: item.id, stamp: expected.get(item.id)! }],
-            operations: [{ type: "record", input: { hash: item.id, source, text: item.translation, modelProfileId: profile.id, promptId: prompt.id } }],
-          });
-          if (!result.ok) { errors.push("번역 중 수정된 문단을 덮어쓰지 않았습니다."); continue; }
-          const variant = result.value.variants[0];
-          expected.set(item.id, translationStamp(translations, item.id));
-          const undo = undoMap.get(item.id);
-          if (undo) {
-            undo.createdVariantIds.push(variant.id);
-          } else {
-            undoMap.set(item.id, {
-              createdVariantIds: [variant.id],
-              prevActiveVariantId: prevActive,
+          if (stopped) return;
+          if (!results || results.length === 0) {
+            errors.push(partialMessage(done, targets.length, reason));
+            return;
+          }
+
+          // 이 청크가 실제로 번역을 요청한 대상 문단만 기록한다. buildTranslationRequest
+          // 가 연속성용으로 끼워 보낸 "문맥(context)" 문단은 모델이 개선 번역을 함께
+          // 돌려줘도 저장하지 않는다 — 요청하지 않은 문단(특히 집필 프로의 저자 원고
+          // authored)을 왕복 번역으로 덮어쓰는 사고를 막는다.
+          const chunkTargets = new Set(chunk.map((c) => c.hash));
+          let chunkUpdated = 0;
+          for (const item of results) {
+            const source = sourceById.get(item.id);
+            if (source === undefined) {
+              errors.push(`입력에 없는 문단 응답: ${item.id}`);
+              continue;
+            }
+            if (!chunkTargets.has(item.id)) continue;
+            if (!item.translation.trim()) continue;
+            // 되돌리기용: 이 문단을 이번 실행에서 처음 건드릴 때의 이전 active 를 기록.
+            const prevActive =
+              translations.paragraphs[item.id]?.activeVariantId ?? "";
+            const result = this.plugin.store.applyTranslationCommand(currentFile(), translations, {
+              expected: [{ hash: item.id, stamp: expected.get(item.id)! }],
+              operations: [{ type: "record", input: { hash: item.id, source, text: item.translation, modelProfileId: profile.id, promptId: prompt.id } }],
             });
+            if (!result.ok) {
+              if (result.reason === "detached-document") { stop(translationCommitFailureMessage(result.reason)); break; }
+              errors.push(translationCommitFailureMessage(result.reason));
+              continue;
+            }
+            const variant = result.value.variants[0];
+            expected.set(item.id, translationStamp(translations, item.id));
+            const undo = undoMap.get(item.id);
+            if (undo) {
+              undo.createdVariantIds.push(variant.id);
+            } else {
+              undoMap.set(item.id, {
+                createdVariantIds: [variant.id],
+                prevActiveVariantId: prevActive,
+              });
+            }
+            updatedHashes.push(item.id);
+            chunkUpdated++;
           }
-          updatedHashes.push(item.id);
-          chunkUpdated++;
-        }
 
-        // 청크마다 즉시 저장 — 이후 청크가 실패해도 여기까지는 보존.
-        if (chunkUpdated > 0) {
-          await this.queueSaveTranslations(sessionFile, translations, opts?.origin);
+          // 청크마다 즉시 저장 — 이후 청크가 실패해도 여기까지는 보존.
+          if (chunkUpdated > 0) {
+            await this.queueSaveTranslations(currentFile(), translations, opts?.origin);
+          }
+          done += chunk.length;
+          opts?.onProgress?.(Math.min(done, targets.length), targets.length);
+        } catch (err) {
+          // 한 청크의 실패(저장 거절 등)가 다른 청크를 남겨 둔 채 전체를 중단시키지 않게, 여기서 멈춤으로 정리한다.
+          stop("번역을 이어가지 못했습니다: " + errorText(err));
         }
-        done += chunk.length;
-        opts?.onProgress?.(Math.min(done, targets.length), targets.length);
       },
-      () => cancelledRun
+      () => cancelledRun || stopped
     );
 
     if (updatedHashes.length === 0) {
@@ -731,8 +759,12 @@ export class TranslationService {
         undoMap,
         ([hash, v]) => ({ hash, ...v })
       );
-      this.plugin.store.requireTranslationCommand(sessionFile, translations, { operations: [{ type: "push-undo", items }] });
-      await this.queueSaveTranslations(sessionFile, translations, opts?.origin);
+      const pushed = this.plugin.store.applyTranslationCommand(currentFile(), translations, { operations: [{ type: "push-undo", items }] });
+      if (!pushed.ok) errors.push("되돌리기 기록을 남기지 못했습니다: " + translationCommitFailureMessage(pushed.reason));
+      else {
+        try { await this.queueSaveTranslations(currentFile(), translations, opts?.origin); }
+        catch (err) { errors.push("번역을 저장하지 못했습니다: " + errorText(err)); }
+      }
     }
     return {
       ok: errors.length === 0,

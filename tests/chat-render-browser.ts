@@ -41,6 +41,8 @@ export async function testChatRenderer() {
     isNodeHidden: (meta: any, id: string) => !!meta?.[id]?.hidden,
     dayKeyOf: () => "day", formatDateDivider: () => "date",
     renderThumb() {}, setIcon() {},
+    isImeComposing: () => false, runWhenImeIdle: (fn: () => void) => fn(),
+    updateNoteWidgetEl: (el: HTMLElement, note: any) => { const body = el.querySelector<HTMLTextAreaElement>(".ggai-note-body"); if (body && body.value !== note.body) body.value = note.body; },
     createNoteWidgetEl: (note: any) => {
       const el = document.createElement("div"); el.className = "ggai-note-block"; el.dataset.noteId = note.id;
       el.innerHTML = '<div class="ggai-note-head"></div><span class="ggai-note-title"></span><textarea class="ggai-note-body"></textarea>';

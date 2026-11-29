@@ -101,6 +101,10 @@ import {
 // ── 4. style 값 정리 ──
 {
   assert.equal(sanitizeStyleValue("color: red; font-weight: 700"), "color: red; font-weight: 700");
+  // 주석·CSS 이스케이프로 감싼 화면 덮기 배치도 막는다(브라우저는 모두 position:fixed 로 읽는다).
+  for (const sneaky of ["position:/**/fixed", "/**/z-index: 99999", "p\\osition: fixed", "\\70 osition: fixed", "posi/* x */tion: fixed"]) {
+    assert.equal(sanitizeStyleValue(sneaky + "; color: red"), "color: red", sneaky);
+  }
 
   // 그림 배경은 살린다 — 안전한 주소면 통과(카드 디자인의 큰 부분이다).
   assert.equal(

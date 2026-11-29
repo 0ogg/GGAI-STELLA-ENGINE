@@ -22,6 +22,8 @@ export interface ChatImportBuild {
   nodes: Record<string, SessionNode>;
   rootId: string;
   activeLeafId: string;
+  /** ST 에서 숨긴 메시지의 노드들 — 가져온 뒤 node-meta 에 '전송본에서 제외'로 표시한다. */
+  hiddenNodeIds: string[];
 }
 
 export function buildChatImportSession(
@@ -33,6 +35,7 @@ export function buildChatImportSession(
   let order = 0;
   let rootId = "";
   let prevActive = ""; // 직전 메시지의 활성 스와이프 노드 id
+  const hiddenNodeIds: string[] = [];
 
   parsed.messages.forEach((msg, mIdx) => {
     const isFirst = mIdx === 0;
@@ -64,6 +67,7 @@ export function buildChatImportSession(
         patches: body ? [{ op: "append", spans: [{ author, text: body }] }] : [],
         createdAt: now + order++,
       };
+      if (msg.hidden) hiddenNodeIds.push(id);
       if (sIdx === 0) firstId = id;
       if (sIdx === msg.activeIndex) activeId = id;
     });
@@ -80,5 +84,5 @@ export function buildChatImportSession(
     prevActive = id;
   }
 
-  return { nodes, rootId, activeLeafId: prevActive || rootId };
+  return { nodes, rootId, activeLeafId: prevActive || rootId, hiddenNodeIds };
 }

@@ -24,8 +24,10 @@ import {
 import { buildChatImportSession } from "../util/build-chat-import";
 import type { SessionSeed } from "../util/new-session";
 import { buildMediaEpisodeTail } from "../session/episode-media";
+import { seedSessionTail } from "../session/seed-command";
 import { selectPromptSummaries } from "../session/summary-contribution";
 import {
+  createBlankSession,
   planChatEpisodeTail,
 } from "../util/new-session";
 import type { SessionMode, StellaSession } from "../types/session";
@@ -382,6 +384,17 @@ export async function startNextEpisode(
       plan.alternates.length > 0
         ? `${seriesName} ${newIndex}화 (루트 ${plan.alternates.length + 1})`
         : `${seriesName} ${newIndex}화`;
+    // 미디어 인계 사전 검사 — 새 화를 만들기 전에, 같은 본문을 담은 미리보기 세션으로 확인한다.
+    // 실패하면 아무것도 만들지 않는다(반쪽 화가 시리즈에 끼어 '루트 N'이 늘던 문제).
+    step = "첨부·삽화·번역·노트 사전 검사";
+    {
+      const preview = createBlankSession(newName, prev.meta.scenarioId, "", initial, prev.meta.mode);
+      const previewTail = buildMediaEpisodeTail(prev, preview.meta.rootId, chatPlan ? { messages: chatPlan.messages } : { tail }, Date.now());
+      const seeded = seedSessionTail(preview, { expectedRootId: preview.meta.rootId, nodes: previewTail.nodes, leafId: previewTail.leafId });
+      if (!seeded.ok) throw new Error("새 화의 본문 인계를 준비하지 못했습니다.");
+      await plugin.store.preflightSessionMediaInheritance(sessionFile, preview, previewTail.nodeMap);
+    }
+
     step = "새 세션 생성";
     const result = await plugin.store.createSession(
       scenarioFolder,
@@ -411,13 +424,6 @@ export async function startNextEpisode(
       enabledAgents: prev.meta.enabledAgents,
       groupId: prev.meta.groupId,
     });
-    // prevId = 만든 화의 세션 id — 루트 분기 시 어느 루트인지 식별.
-    plugin.store.patchSessionMetadata(ns, { series: {
-      id: seriesId,
-      name: seriesName,
-      index: newIndex,
-      prevId: prev.meta.id,
-    } });
     // 자동 제목 생성이 "n화" 이름을 덮어쓰지 않게.
     plugin.store.patchSessionMetadata(ns, { autoTitleGenerated: true });
     await plugin.store.saveSession(result.sessionFile, ns);
@@ -437,6 +443,17 @@ export async function startNextEpisode(
       });
       await plugin.store.saveSessionSummaries(result.sessionFile, sum);
     }
+
+    // 시리즈 소속은 인계가 모두 끝난 뒤 마지막에 붙인다 — 중간에 실패한 화는 시리즈에 끼지 않는다.
+    // prevId = 만든 화의 세션 id — 루트 분기 시 어느 루트인지 식별.
+    step = "시리즈 등록";
+    plugin.store.patchSessionMetadata(ns, { series: {
+      id: seriesId,
+      name: seriesName,
+      index: newIndex,
+      prevId: prev.meta.id,
+    } });
+    await plugin.store.saveSession(result.sessionFile, ns);
 
     step = "새 화 열기";
     await openSessionByPath(plugin, result.sessionFile);
@@ -459,7 +476,7 @@ export async function copyScenarioWithPrompt(
   plugin: StellaEnginePlugin,
   item: ScenarioListItem
 ): Promise<void> {
-  const sessions = await plugin.store.getSessions(item.folder).catch(() => []);
+  const sessions = await plugin.store.getSessions(item.folder).catch((): Awaited<ReturnType<typeof plugin.store.getSessions>> => []);
   new ScenarioSessionCopyModal(
     plugin.app,
     item.scenario.data.name || item.folderName,
@@ -791,7 +808,7 @@ export async function openGroupMemberManager(
   }
   const scenarios: ScenarioListItem[] = await plugin.store
     .getScenarios()
-    .catch(() => []);
+    .catch((): Awaited<ReturnType<typeof plugin.store.getScenarios>> => []);
   const byId = new Map<string, ScenarioListItem>();
   for (const i of scenarios) {
     const id = i.scenario.data?.extensions?.stella?.id;
@@ -937,7 +954,7 @@ export async function openGroupCreator(
 ): Promise<void> {
   const scenarios: ScenarioListItem[] = await plugin.store
     .getScenarios()
-    .catch(() => []);
+    .catch((): Awaited<ReturnType<typeof plugin.store.getScenarios>> => []);
   const withId = scenarios.filter(
     (i) => !!i.scenario.data?.extensions?.stella?.id
   );
@@ -1021,7 +1038,7 @@ async function resolveScenarioNameById(
 ): Promise<string> {
   const list: ScenarioListItem[] = await plugin.store
     .getScenarios()
-    .catch(() => []);
+    .catch((): Awaited<ReturnType<typeof plugin.store.getScenarios>> => []);
   const found = list.find(
     (i) => i.scenario.data?.extensions?.stella?.id === scenarioId
   );
@@ -1151,32 +1168,6 @@ export function promptNewLorebook(plugin: StellaEnginePlugin): void {
 }
 
 // ─── 이름 변경 ────────────────────────────────────────
-
-export function promptRenameScenario(
-  plugin: StellaEnginePlugin,
-  item: ScenarioListItem
-): void {
-  new PromptModal(
-    plugin.app,
-    "시나리오 이름 변경",
-    "시나리오 이름",
-    item.scenario.data.name || item.folderName,
-    (value) => {
-      const name = value?.trim();
-      if (!name || name === item.scenario.data.name) return;
-      void (async () => {
-        try {
-          await plugin.store.renameScenario(item.scenarioFile, name);
-          new Notice(`시나리오 이름 변경: ${name}`);
-        } catch (err) {
-          new Notice(
-            `이름 변경 실패: ${err instanceof Error ? err.message : String(err)}`
-          );
-        }
-      })();
-    }
-  ).open();
-}
 
 export function promptRenameSession(
   plugin: StellaEnginePlugin,
@@ -1327,7 +1318,7 @@ export function confirmDeleteLorebook(
     const links = await collectLorebookLinks(
       plugin.store,
       item.lorebook.meta.id
-    ).catch(() => []);
+    ).catch((): Awaited<ReturnType<typeof collectLorebookLinks>> => []);
     const used = describeLinkCounts(links);
     openLorebookDeleteConfirm(plugin, item, used);
   })();
@@ -1521,6 +1512,10 @@ async function performStChatImport(
       choice.mode,
       { ...built, personaFile: persona.userFile, personaIds: [persona.profile.id] }
     );
+    // ST 에서 숨겼던 메시지는 화면에 남기고 전송본에서만 뺀다(ST /hide 와 같은 의미).
+    for (const nodeId of built.hiddenNodeIds) {
+      await plugin.store.patchSessionNodeMeta(result.sessionFile, nodeId, { hidden: true });
+    }
 
     await openSessionByPath(plugin, result.sessionFile);
     new Notice(

@@ -85,6 +85,20 @@ async function main() {
   });
   assert.deepEqual(deleted, { status: "stale", saved: false });
 
+  // 저장 직후 사용자가 이어 써서 화면 판정이 거짓이 돼도, 결과 노드가 남아 있으면 후처리(확장 훅)는 실행한다.
+  let viewCurrent = true;
+  const moved: string[] = [];
+  const typedAfter = await completeSessionGeneration({
+    isCurrent: () => viewCurrent, canComplete: () => true, hasContent: true, aborted: false,
+    save: async () => { moved.push("save"); viewCurrent = false; return true; },
+    afterSave: () => { moved.push("paint"); },
+    beforeComplete: async () => { moved.push("title"); },
+    complete: async () => { moved.push("extensions"); },
+    afterComplete: () => { moved.push("chain"); },
+  });
+  assert.deepEqual(moved, ["save", "extensions"], "auto translation/illustration/summary still run for the saved node");
+  assert.equal(typedAfter.status, "stale");
+
   // File rename is allowed if the caller still owns the same session/node.
   let file = "old.json";
   const files: string[] = [];

@@ -15,7 +15,7 @@ export type PruneSessionTreeResult =
 export function pruneSessionTree(session: StellaSession, command: PruneSessionTree): PruneSessionTreeResult {
   if (session.meta.activeLeafId !== command.expectedLeafId) return { ok: false, reason: "stale-tree" };
   const path = pathToLeaf(session, command.nodeId);
-  if (!path.length || path[0].id !== session.meta.rootId || path[0].parent !== null || path[path.length - 1].id !== command.nodeId ||
+  if (!path.length || path[0].parent !== null || path[path.length - 1].id !== command.nodeId ||
       path.some(node => session.nodes[node.id] !== node) ||
       Object.entries(session.nodes).some(([id, node]) => node.id !== id)) {
     return { ok: false, reason: "invalid-path" };

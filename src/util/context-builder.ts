@@ -109,6 +109,13 @@ export interface ContextBuilderInputV2 {
    * forcedEntryKeys 는 AI 선별 등으로 키워드 없이 강제 활성화할 엔트리 키 목록.
    */
   lorebookControl?: { keywordMatching?: boolean; forcedEntryKeys?: string[] };
+  /**
+   * 로어북 스캔 깊이가 세는 "메시지" 목록(끝이 최신). 없으면 sessionLog 의 메시지를 쓴다.
+   * 소설은 본문이 메시지 하나라 노드 단위로 나눈 목록을 넘긴다(util/novel-scan-units.ts).
+   */
+  lorebookScanMessages?: string[];
+  /** 깊이와 무관하게 늘 키워드 검색에 넣는 글(QR /inject scan=true 등, ST 확장 프롬프트 scan). */
+  lorebookScanExtras?: string[];
   /** 현재 턴 번호. 로어북 delay 계산에 사용한다. */
   turnNumber?: number;
   /** 출력 토큰 예산. 입력이 많이 차면 이 값을 줄여 전체 컨텍스트 창을 맞춘다. */
@@ -160,14 +167,12 @@ export function buildContext(
 
   // ── 2. 로어북 매칭 ────────────────────────────────────────────────
   // 스캔 깊이의 단위는 "최근 N개 메시지"다. 소설은 본문 전체가 메시지 하나라 그대로 쓰면 깊이와
-  // 상관없이 이야기 전체를 검색해, 1장에 한 번 나온 항목까지 계속 켜지고 예산을 차지한다.
-  // 소설에서는 문단을 메시지 한 개로 센다(빈 줄은 세지 않는다).
-  const recentMessages = (input.mode ?? "novel") === "novel"
-    ? input.sessionLog.flatMap((m) => m.content.split("\n").filter((line) => line.trim()))
-    : input.sessionLog.map((m) => m.content);
+  // 상관없이 이야기 전체를 검색한다 — 호출부가 노드 단위로 나눈 스캔 단위를 넘긴다(novelScanUnits).
+  const recentMessages = input.lorebookScanMessages ?? input.sessionLog.map((m) => m.content);
   const timingStates = recordToTimingMap(input.timingStates);
   const matched = matchLorebookEntries(input.lorebooks, {
     recentMessages,
+    alwaysScanTexts: input.lorebookScanExtras,
     activeText: recentMessages[recentMessages.length - 1],
     turnNumber: input.turnNumber,
     timingStates,
@@ -192,8 +197,10 @@ export function buildContext(
       lorebookByPos[entry.position].push(entry);
     }
   }
+  // ST 와 같은 순서: 순서 값이 큰 항목이 각 자리의 **끝**(본문·지시에 가까운 쪽)에 온다
+  // (world-info.js 가 내림차순 정렬 후 unshift 로 쌓는다). 깊이 삽입도 같은 오름차순이다.
   for (const g of Object.values(lorebookByPos)) {
-    g.sort((a, b) => b.order - a.order);
+    g.sort((a, b) => a.order - b.order);
   }
 
   // 자리 지정 매크로 — chatSummary 마커가 켜져 있거나 {{summary}} 가 쓰이면 그 자리를

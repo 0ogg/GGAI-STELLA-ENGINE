@@ -130,8 +130,9 @@ export function buildCharacterCardExport(
   const extensions: Record<string, any> = { ...(src.extensions ?? {}) };
   delete extensions.stella;
 
-  const characterBook =
-    lorebooksToCharacterBook(books, src.name || "lorebook") ?? src.character_book;
+  // 지금 연결된 로어북만 진실 소스다. 가져올 때 scenario.json 에 남은 원본 character_book 사본으로
+  // 되돌아가면, 연결을 끊거나 지운 로어북이 내보낸 카드에 다시 들어간다.
+  const characterBook = lorebooksToCharacterBook(books, src.name || "lorebook");
 
   const assets = forPng
     ? [CCDEFAULT_ICON]

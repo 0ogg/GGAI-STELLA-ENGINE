@@ -1,3 +1,4 @@
+import { resolveMediaPrompt } from "../util/default-media-prompts";
 import type StellaEnginePlugin from "../main";
 import { scenarioFileOfSessionFile } from "../util/build-session-context";
 import { sendableTextOf } from "../util/ai-body-text";
@@ -43,9 +44,15 @@ export async function generateSessionTitleNow(
     profile,
     scenarioName,
     params: settings.params,
+    instruction: sessionTitleInstruction(plugin),
   });
   if (!title) return { ok: false, error: "제목 생성 결과가 비어 있습니다." };
 
   const result = await plugin.renameSession(sessionFile, title);
   return { ok: true, title, newSessionFile: result.newSessionFile };
+}
+
+/** 세션 제목 지시문 — 우측 패널에서 고른 미디어 프롬프트(없으면 내장 기본값). */
+export function sessionTitleInstruction(plugin: StellaEnginePlugin): string {
+  return resolveMediaPrompt("sessionTitle", plugin.data.sessionTitlePromptId, plugin.data.mediaPrompts)?.prompt ?? "";
 }

@@ -23,7 +23,9 @@ export type MediaPromptBucket =
   | "phoneVision"
   | "authorNote"
   | "proConvert"
-  | "translationGlossary";
+  | "translationGlossary"
+  | "sessionTitle"
+  | "impersonate";
 
 /**
  * 삭제 불가능한 기본(내장) 미디어 프롬프트.
@@ -49,6 +51,9 @@ export const DEFAULT_MEDIA_PROMPTS: Record<MediaPromptBucket, MediaPromptItem[]>
       prompt:
         "# 참고 자료 (번역 대상 아님 — 용어·문맥 참고용)\n" +
         "{{lorebook}}\n\n" +
+        "([원문]/[번역] 쌍은 번역할 텍스트 바로 앞 문단이 이미 어떻게 번역됐는지 보여 준다. 용어·이름 표기, 말투, 인물 간 존댓말/반말 수준을 잇는 데만 참고하고 번역·출력하지 않는다.)\n\n" +
+        "# 저자 문체 예시 (집필 세션에서만 채워진다 — \"ko\" 는 저자 본인이 쓴 글, \"en\" 은 원고. 저자 언어로 쓸 때 \"ko\" 의 목소리를 따른다)\n" +
+        "{{pairs}}\n\n" +
         "# 지침\n" +
         "You are a professional literary translator specializing in Korean.\n" +
         'Translate ONLY the JSON array under "# 번역할 텍스트" below into natural, high-quality Korean.\n' +
@@ -463,6 +468,8 @@ Cast:`,
         "{{main}}\n\n" +
         "작품 정보\n" +
         "{{lorebook}}\n\n" +
+        "Paired style examples from this manuscript (\"ko\" = the author's own draft, \"en\" = the manuscript text). Match the manuscript voice shown in \"en\" when composing new manuscript text. (Empty when there are no pairs yet.)\n" +
+        "{{pairs}}\n\n" +
         "You are the author's bilingual co-writer on this novel.\n" +
         "The context segments are the manuscript so far; the write segments are what the author wants to happen next, drafted in the author's own working language.\n" +
         "Write in the language of the manuscript itself — read the context and follow it. Do not switch languages.\n" +
@@ -471,6 +478,27 @@ Cast:`,
         "- Preserve the author's meaning, events, and nuance. Do not add new events, drop details, or reinterpret intent.\n" +
         "- Keep character names and terminology consistent with the manuscript and the reference notes.\n" +
         "Conversion: ```json\n",
+    },
+  ],
+
+  sessionTitle: [
+    {
+      id: "builtin:sessionTitle:1",
+      title: "Default",
+      prompt:
+        "Create one concise Korean session title based on the provided story excerpt. " +
+        "Avoid spoilers beyond the provided text, and output only the title. " +
+        "No quotes or decorative punctuation. Keep it under 24 Korean characters if possible.",
+    },
+  ],
+
+  impersonate: [
+    {
+      id: "builtin:impersonate:1",
+      title: "Default",
+      prompt:
+        "[Write the next message as {{user}} (the user), in their voice — one message only, " +
+        "no narration about them, no quotation of this instruction.{{extra}}]",
     },
   ],
 

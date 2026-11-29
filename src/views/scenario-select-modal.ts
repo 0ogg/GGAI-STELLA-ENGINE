@@ -57,7 +57,7 @@ export class ScenarioSelectModal extends Modal {
     });
     confirmBtn.addEventListener("click", () => this.confirm());
 
-    const list = (await this.plugin.store.getScenarios().catch(() => [])).filter(
+    const list = (await this.plugin.store.getScenarios().catch((): Awaited<ReturnType<typeof this.plugin.store.getScenarios>> => [])).filter(
       (i) => i.scenario.data?.name?.trim() && i.scenario.data.extensions?.stella?.id
     );
     listEl.empty();

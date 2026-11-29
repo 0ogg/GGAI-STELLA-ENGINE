@@ -588,8 +588,7 @@ export class ProService {
         args.styleHead,
         args.translations,
         args.stylePairs ?? PRO_STYLE_PAIRS_DEFAULT
-      ),
-      "koToEn"
+      )
     );
 
     // 로어북(용어집)은 번역 설정과 공유한다 — 고유명사 표기의 단일 소스 (스펙 §8).

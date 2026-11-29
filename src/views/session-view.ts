@@ -65,12 +65,15 @@ import { computeIllustrationAnchors } from "../util/illustration-anchors";
 import type { IllustrationAnchor } from "../util/illustration-anchors";
 import { computeNoteAnchors, type NoteAnchor } from "../util/note-anchors";
 import type { SessionNote, SessionNotes } from "../types/note";
-import { createNoteWidgetEl } from "./note-widget";
+import { createNoteWidgetEl, updateNoteWidgetEl } from "./note-widget";
 import { createSpeakerLabelEl } from "./speaker-label-widget";
 import type { SessionNodeMetaMap } from "../types/node-meta";
 import { hiddenNodeIds } from "../types/node-meta";
 import { generatorSpanRanges, nodeSpanRanges } from "../util/node-segments";
 import { buildBodyRuns } from "../util/body-runs";
+import { inlineMarkdownClass, inlineMarkdownMatches } from "../util/markdown-inline";
+import { sendableTextOf } from "../util/ai-body-text";
+import { sessionTitleInstruction } from "../services/session-title-service";
 import {
   computeSpeakerLabelAnchors,
   type SpeakerLabelAnchor,
@@ -129,7 +132,7 @@ import type {
 import { ChoiceModal, ConfirmModal } from "./modals";
 import { buildSessionMenu, sessionListItemOf } from "./session-menu";
 import type { ScenarioListItem } from "../util/scan-scenarios";
-import type { TextDiff } from "../util/session-diff";
+import { rangePatch, type TextDiff } from "../util/session-diff";
 import {
   applyPatch,
   pathToLeaf,
@@ -911,9 +914,23 @@ export class SessionView extends ItemView {
     }
     this.flushScrollSave();
     this.generation?.abort.abort();
-    await this.flushPendingEdits({ convert: false });
-    this.novelEditor?.destroy();
-    this.novelEditor = null;
+    try {
+      await this.flushPendingEdits({ convert: false });
+    } catch (err) {
+      // 닫는 순간 저장이 거절됐다(다른 곳에서 원문이 바뀜 등). 조용히 버리지 않고 쓰던 글을 남긴다.
+      console.warn("[GGAI Stella] 닫기 전 편집 확정 실패:", err);
+      const draft = this.pendingDiff?.inserted ?? "";
+      if (draft.trim()) {
+        void navigator.clipboard?.writeText(draft).catch(() => undefined);
+        new Notice("닫기 전에 본문 편집을 저장하지 못했습니다. 쓰던 글은 클립보드에 복사해 두었습니다.", 10000);
+      } else {
+        new Notice("닫기 전에 본문 편집을 저장하지 못했습니다.", 8000);
+      }
+    } finally {
+      // 저장이 실패해도 편집기는 정리한다 — 남으면 문서 전역 이벤트가 떨어진 편집기에 계속 붙어 있다.
+      this.novelEditor?.destroy();
+      this.novelEditor = null;
+    }
   }
 
   // --- load / render ---
@@ -1665,37 +1682,15 @@ export class SessionView extends ItemView {
     text: string,
     baseCls: string
   ): { text: string; cls: string }[] {
+    // 표시 규칙은 util/markdown-inline.ts 한 곳 — 스트리밍 중 칠하기와 같은 규칙을 쓴다.
     const tokens: { text: string; cls: string }[] = [];
-    const re =
-      /\*\*((?:[^*]|\*(?!\*))+?)\*\*|__((?:[^_]|_(?!_))+?)__|\*([^*\n]+?)\*|_([^_\n]+?)_|`([^`\n]+?)`/g;
     let last = 0;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text))) {
-      if (m.index > last) {
-        tokens.push({ text: text.slice(last, m.index), cls: baseCls });
-      }
-      const full = m[0];
-      const isBold = full.startsWith("**") || full.startsWith("__");
-      const isCode = full.startsWith("`");
-      const markerLen = isBold ? 2 : 1;
-      const kindCls = isBold
-        ? "ggai-md-bold"
-        : isCode
-          ? "ggai-md-code"
-          : "ggai-md-italic";
-      tokens.push({
-        text: full.slice(0, markerLen),
-        cls: `${baseCls} ggai-md-marker`,
-      });
-      tokens.push({
-        text: full.slice(markerLen, full.length - markerLen),
-        cls: `${baseCls} ${kindCls}`,
-      });
-      tokens.push({
-        text: full.slice(full.length - markerLen),
-        cls: `${baseCls} ggai-md-marker`,
-      });
-      last = re.lastIndex;
+    for (const m of inlineMarkdownMatches(text)) {
+      if (m.from > last) tokens.push({ text: text.slice(last, m.from), cls: baseCls });
+      tokens.push({ text: text.slice(m.from, m.from + m.markerLength), cls: `${baseCls} ggai-md-marker` });
+      tokens.push({ text: text.slice(m.from + m.markerLength, m.to - m.markerLength), cls: `${baseCls} ${inlineMarkdownClass(m.kind)}` });
+      tokens.push({ text: text.slice(m.to - m.markerLength, m.to), cls: `${baseCls} ggai-md-marker` });
+      last = m.to;
     }
     if (last < text.length) tokens.push({ text: text.slice(last), cls: baseCls });
     return tokens;
@@ -2052,27 +2047,7 @@ export class SessionView extends ItemView {
       const at = this.novelEditor.point(sRect.left + sRect.width / 2, sRect.top + sRect.height / 2);
       return at == null ? null : this.displayToRawOffset(at);
     }
-    // 본문은 가운데 정렬(max-width)이라 좌측은 빈 여백 → 가운데 x 로 찍는다.
-    // 시선이 머무는 세로 중앙 기준. 줄 여백에 걸릴 수 있으니 위아래로 흔들며 찾는다.
-    const cx = sRect.left + sRect.width / 2;
-    const cy = sRect.top + sRect.height / 2;
-    for (const dy of [0, 14, -14, 30, -30, 55, -55, 90]) {
-      const pos = this.caretFromPoint(cx, cy + dy);
-      if (pos && body.contains(pos.node) && pos.node.nodeType === Node.TEXT_NODE) {
-        return this.displayToRawOffset(this.displayOffsetOf(pos.node, pos.offset));
-      }
-    }
-    // 폴백: 화면 중앙을 지나는 첫 자식 span 의 시작 offset.
-    let acc = 0;
-    for (const child of Array.from(body.childNodes)) {
-      const rect =
-        child instanceof HTMLElement ? child.getBoundingClientRect() : null;
-      if (rect && rect.bottom > cy) {
-        return this.displayToRawOffset(acc);
-      }
-      acc += (child.textContent ?? "").length;
-    }
-    // 계산 실패 — 맨 위(0)로 오판해 저장을 덮어쓰지 않도록 null.
+    // 본문은 항상 편집기(CodeMirror)가 그린다. 편집기가 없으면(열리기 전) 계산 실패다.
     return null;
   }
 
@@ -2235,11 +2210,6 @@ export class SessionView extends ItemView {
    */
   private charRectAtDisplayOffset(display: number): DOMRect | null {
     return this.novelEditor?.rect(display) ?? null;
-  }
-
-  private textNodeAtDisplayOffset(display: number): { node: Text; local: number } | null {
-    const found = this.novelEditor?.dom(display);
-    return found?.node.nodeType === Node.TEXT_NODE ? { node: found.node as Text, local: found.offset } : null;
   }
 
   private displayToRawOffset(display: number): number {
@@ -2492,22 +2462,7 @@ export class SessionView extends ItemView {
       }
     }
 
-    const isAppendAtEnd =
-      rawFrom === this.baselineText.length &&
-      rawTo === this.baselineText.length &&
-      diff.inserted.length > 0;
-    if (isAppendAtEnd) {
-      return { op: "append", spans: [{ author: "user", text: diff.inserted }] };
-    }
-    if (diff.inserted.length === 0) {
-      return { op: "delete", from: rawFrom, to: rawTo };
-    }
-    return {
-      op: "replace",
-      from: rawFrom,
-      to: rawTo,
-      spans: [{ author: "user", text: diff.inserted }],
-    };
+    return rangePatch(rawFrom, rawTo, diff.inserted, this.baselineText.length);
   }
 
   private displayOffsetToRawOffset(offset: number): number {
@@ -3080,11 +3035,21 @@ export class SessionView extends ItemView {
             canSave: () => this.store.ownsSessionWork(session, work) && !this.store.getSessionRuntimeState(session).deleted,
             save: () => this.saveGeneratedSession(session,
               aborted ? "Partial generation save failed" : "AI generation save failed"),
-            beforeComplete: () => this.maybeGenerateSessionTitle({
-              generatedText, parentText, profile, scenarioName, params: settings.params,
+            // 제목 AI 에는 전송본과 같은 본문을 보낸다('AI에게 숨김' 노드 제외 — ai-body-text 한 창구).
+            // 원문 parentText 는 생성 이음새·대상 확인용이라 여기 쓰지 않는다.
+            beforeComplete: async () => this.maybeGenerateSessionTitle({
+              generatedText,
+              parentText: await sendableTextOf(this.store, this.store.getSessionRuntimeState(session).file ?? sessionFile,
+                session, expectedGenerationLeaf),
+              profile, scenarioName, params: settings.params,
             }, completionIsCurrent),
+            // 저장된 결과의 후처리(자동 번역·삽화·요약)는 결과 노드가 세션에 남아 있으면 실행한다 —
+            // 사용자가 곧바로 이어 쓰거나 되돌려 화면 위치가 바뀌어도 빠지지 않게(마무리 파이프 규칙).
+            canComplete: () => this.store.ownsSessionWork(session, work) &&
+              !this.store.getSessionRuntimeState(session).deleted && !!session.nodes[nodeId],
             complete: () => this.plugin.extensions.runGenerationComplete({
-              sessionFile: this.sessionFile!, nodeId, generatedText, parentText, profile,
+              sessionFile: this.store.getSessionRuntimeState(session).file ?? this.sessionFile!,
+              nodeId, generatedText, parentText, profile,
             }),
           };
         },
@@ -3152,6 +3117,7 @@ export class SessionView extends ItemView {
       profile: input.profile,
       scenarioName: input.scenarioName,
       params: input.params,
+      instruction: sessionTitleInstruction(this.plugin),
     });
   }
 
@@ -5628,7 +5594,8 @@ export class SessionView extends ItemView {
   /** 풀에서 노트 위젯을 꺼내거나 새로 만든다 — 재사용해야 접힘 상태가 보존된다. */
   private acquireNoteWidget(key: string, note: SessionNote): HTMLElement {
     const existing = this.inlineNotePool.get(key);
-    if (existing) return existing;
+    // 같은 노트의 내용이 바뀌었으면(외부 편집) 펼침 상태를 유지한 채 갱신한다.
+    if (existing) { updateNoteWidgetEl(existing, note); return existing; }
     const el = createNoteWidgetEl(note, {
       onDelete: (n) => void this.deleteNote(n.id),
     });
@@ -6462,7 +6429,7 @@ export class SessionView extends ItemView {
       this.translating = true;
       this.updateToolbar();
       try {
-        await this.plugin.translation.commitPreview(
+        const committed = await this.plugin.translation.commitPreview(
           this.sessionFile,
           preview.items,
           {
@@ -6471,6 +6438,10 @@ export class SessionView extends ItemView {
             origin: this.storeOrigin, // 아래에서 직접 재로딩/재렌더 — 자기 에코 skip
           }
         );
+        if (!committed.ok) {
+          new Notice(committed.message);
+          return false;
+        }
         const anchor = this.currentAnchor();
         this.translations = await this.store.getSessionTranslations(this.sessionFile);
         this.translationViewActive = true;
@@ -6479,6 +6450,9 @@ export class SessionView extends ItemView {
         this.applyDisplayMode();
         if (anchor) this.restoreToAnchor(anchor);
         return true;
+      } catch (err) {
+        new Notice("번역을 적용하지 못했습니다: " + (err instanceof Error ? err.message : String(err)));
+        return false;
       } finally {
         this.translating = false;
         this.updateToolbar();

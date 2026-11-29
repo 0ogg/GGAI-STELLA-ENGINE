@@ -68,3 +68,16 @@ const replay = fixture();
 assert.equal(applySessionEdit(replay, command()).ok, true);
 assert.equal(applySessionEdit(replay, command()).ok, false);
 console.log("session-edit-command: compatibility, atomic rejection, ownership, modes passed");
+
+// 대체 첫 메시지(alternate greeting)는 parent=null 형제 루트다 — 그 위에서도 편집·메시지 추가가 된다.
+{
+  const alt = fixture();
+  alt.nodes.greeting2 = { id: "greeting2", parent: null, kind: "root", createdAt: 5,
+    patches: [{ op: "append", spans: [{ author: "ai", text: "두 번째 인사" }] }] };
+  alt.meta.activeLeafId = "greeting2";
+  const edited = applySessionEdit(alt, command({ expectedLeafId: "greeting2", expectedText: "두 번째 인사",
+    patches: [{ op: "replace", from: 0, to: 2, spans: [{ author: "user", text: "셋" }] }] }));
+  assert.equal(edited.ok, true, "edit on an alternate first message");
+  assert.equal(spansToText(buildSpans(alt)), "셋번째 인사");
+  assert.equal(alt.meta.rootId, "root", "session identity root is unchanged");
+}

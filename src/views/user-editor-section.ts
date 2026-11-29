@@ -61,7 +61,7 @@ export class UserEditorSection {
   }
 
   async load(): Promise<void> {
-    this.scenarios = await this.plugin.store.getScenarios().catch(() => []);
+    this.scenarios = await this.plugin.store.getScenarios().catch((): Awaited<ReturnType<typeof this.plugin.store.getScenarios>> => []);
     await this.reloadAndRender();
     this.eventRef = this.plugin.store.on("user-profile-changed", (file: string) => {
       if (file !== this.userFile || this.dirty || this.guard.isSavingSelf) return;
@@ -90,7 +90,7 @@ export class UserEditorSection {
       return;
     }
     this.profile = await this.plugin.store.refreshUserProfile(this.userFile);
-    this.scenarios = await this.plugin.store.getScenarios().catch(() => []);
+    this.scenarios = await this.plugin.store.getScenarios().catch((): Awaited<ReturnType<typeof this.plugin.store.getScenarios>> => []);
     this.dirty = false;
     this.render();
   }

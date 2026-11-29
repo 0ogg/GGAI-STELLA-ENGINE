@@ -29,8 +29,7 @@ import type { SessionChangeDetail } from "../state/store";
 import type { SessionNode, StellaSession } from "../types/session";
 import { planSessionRequest } from "../util/build-session-context";
 import { applyRawRegexToGeneration } from "../util/session-regex";
-import { trimIncompleteTail } from "../util/trim-incomplete";
-import { trimChatCompletionOutput } from "../util/text-completion-prompt";
+import { finishSingleMessage } from "../session/generation-postprocess";
 import { buildSpans, spansToText } from "../util/session-text";
 import { buildChatMessages, CHAT_MESSAGE_SEPARATOR } from "../util/chat-messages";
 import {
@@ -40,12 +39,13 @@ import {
 } from "../util/group-speaker";
 import { formatIdleEn } from "../util/idle-duration";
 import { uuidv4 } from "../util/uuid";
+import { isCancelledError } from "./ai-service";
 import {
   isSessionBeingEdited,
   isSessionGenerating,
 } from "../views/session-host";
 
-export type ProactiveResult = { ok: true } | { ok: false; error: string };
+export type ProactiveResult = { ok: true } | { ok: false; error: string; cancelled?: boolean };
 
 /** 선채팅 발화 예약 1건 — PluginData.proactiveSchedule 값. */
 export interface ProactiveScheduleEntry {
@@ -170,8 +170,18 @@ export class ProactiveService {
         );
       }, TICK_MS)
     );
+    // 시작 스윕 타이머도 플러그인 수명에 묶는다 — 업데이트·재시작 직후 옛 인스턴스가 같은 밀린
+    // 예약을 한 번 더 발화하지 않게.
+    let unloaded = false;
+    let startupTimer: number | null = null;
+    plugin.register(() => {
+      unloaded = true;
+      if (startupTimer !== null) window.clearTimeout(startupTimer);
+    });
     plugin.app.workspace.onLayoutReady(() => {
-      window.setTimeout(() => {
+      if (unloaded) return;
+      startupTimer = window.setTimeout(() => {
+        startupTimer = null;
         void (async () => {
           await this.sweepSchedules();
           await this.startupCatchUp();
@@ -257,10 +267,22 @@ export class ProactiveService {
     );
   }
 
-  /** 예약 발화 — 판정 후 send. 성공/보류/실패 모두 다음 예약을 다시 잡는다. */
+  /**
+   * 예약 발화 — 판정 후 send. 성공/보류/실패(예외 포함) 모두 다음 예약을 다시 잡는다 — 예외로
+   * 예약이 과거 시각에 남으면 1분 틱마다 같은 선채팅을 끝없이 다시 요청한다.
+   */
   private async fireScheduled(file: string): Promise<void> {
+    let reschedule = true;
+    try {
+      reschedule = await this.fireScheduledOnce(file);
+    } finally {
+      if (reschedule) await this.setSchedule(file, Date.now() + this.pickDelayMs());
+    }
+  }
+
+  /** 한 번 발화해 본다. false = 예약을 정리했으니 다시 잡지 않는다. */
+  private async fireScheduledOnce(file: string): Promise<boolean> {
     const plugin = this.plugin;
-    const postpone = () => this.setSchedule(file, Date.now() + this.pickDelayMs());
 
     const session = await plugin.store.getSession(file);
     if (
@@ -270,12 +292,9 @@ export class ProactiveService {
     ) {
       // 세션이 사라졌거나 꺼짐 — 예약만 정리.
       await this.setSchedule(file, null);
-      return;
+      return false;
     }
-    if (!plugin.ai.isAvailable()) {
-      await postpone();
-      return;
-    }
+    if (!plugin.ai.isAvailable()) return true;
 
     // ── 복귀 독촉: 마지막 접속 후 부재가 경계(7일/30일)를 넘고 그 단계를 아직
     // 안 보냈으면, 누적 상한을 뚫고 1회 특별 발화한다 ("요즘 왜 안 와…"). ──
@@ -284,22 +303,18 @@ export class ProactiveService {
       const result = await this.send(file, { returnNudge: true });
       if (result.ok) await this.markNudged(file, nudgeTier);
       else console.warn("[GGAI Stella] 복귀 독촉 발화 실패:", result.error);
-      await postpone();
-      return;
+      return true;
     }
 
     // 누적 상한 (N0 unread 재사용) — 안 읽은 응답이 상한만큼 쌓이면 그 세션은 쉼.
     const cap = plugin.data.settings?.proactiveMaxUnread ?? 2;
-    if (cap > 0 && (plugin.getSessionUnread(file)?.count ?? 0) >= cap) {
-      await postpone();
-      return;
-    }
+    if (cap > 0 && (plugin.getSessionUnread(file)?.count ?? 0) >= cap) return true;
     const result = await this.send(file);
-    if (!result.ok) {
+    if (!result.ok && !result.cancelled) {
       console.warn("[GGAI Stella] 선채팅 자동 발화 실패:", result.error);
     }
     // 성공 시 자기 저장의 session-changed 리셋과 겹치지만 값이 같아 무해.
-    await postpone();
+    return true;
   }
 
   /** 복귀 독촉 발화 후 그 단계까지 완료 기록 — 같은 부재에 재발화하지 않게. */
@@ -357,6 +372,10 @@ export class ProactiveService {
     this.inFlight.add(sessionFile);
     try {
       return await this.sendInner(sessionFile, opts);
+    } catch (err) {
+      // 약속대로 throw 대신 결과 객체 — 취소는 실패와 구분한다(호출자가 안내 여부를 정한다).
+      if (isCancelledError(err)) return { ok: false, error: "선채팅 생성을 취소했습니다.", cancelled: true };
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     } finally {
       this.inFlight.delete(sessionFile);
     }
@@ -376,7 +395,7 @@ export class ProactiveService {
       .catch(() => null);
     if (!gi || gi.group.members.length < 2) return null;
 
-    const scenarios = await this.plugin.store.getScenarios().catch(() => []);
+    const scenarios = await this.plugin.store.getScenarios().catch((): Awaited<ReturnType<typeof this.plugin.store.getScenarios>> => []);
     const byId = new Map(
       scenarios.map(
         (i) => [i.scenario.data?.extensions?.stella?.id, i] as const
@@ -517,21 +536,15 @@ export class ProactiveService {
       paramsOverride: plan.paramsOverride,
       label: opts.returnNudge ? "복귀 독촉" : "선채팅",
     });
-    let text = (res.text ?? "").trim();
-    // 그룹 챗 세션 — 다른 멤버/유저 턴 절단 + 발화자 라벨 제거 (챗 뷰와 동일).
-    if (plan.payload.names) {
-      text = trimChatCompletionOutput(text, plan.payload.names, {
-        dropIncompleteTail: false,
-      });
-    }
-    if (!text) return { ok: false, error: "모델이 빈 응답을 보냈습니다." };
-    // 미완성 문장 자르기 — 세션 설정을 따른다 (챗 뷰의 생성과 동일).
-    if (session.meta.trimIncomplete === true) {
-      const trimmed = trimIncompleteTail(text);
-      if (trimmed.trim()) text = trimmed;
-    }
-    // 저장 원문(raw) 시점 정규식 — 저장 전에 치환 (챗 뷰의 생성과 동일 경로).
-    text = await applyRawRegexToGeneration(plugin, sessionFile, text);
+    // 생성 엔진과 같은 마무리(그룹 이름 턴 자르기 → 미완성 문장 → 저장 원문 정규식)를 공용 함수로.
+    const named = plan.payload.names
+      ? await finishSingleMessage({ text: res.text ?? "", names: plan.payload.names, trimIncomplete: false })
+      : (res.text ?? "").trim();
+    if (!named) return { ok: false, error: "모델이 빈 응답을 보냈습니다." };
+    const text = await finishSingleMessage({
+      text: named, trimIncomplete: session.meta.trimIncomplete === true,
+      applyRegex: (t) => applyRawRegexToGeneration(plugin, sessionFile, t),
+    });
     if (!text.trim()) {
       return { ok: false, error: "정규식 치환 후 남은 내용이 없습니다." };
     }

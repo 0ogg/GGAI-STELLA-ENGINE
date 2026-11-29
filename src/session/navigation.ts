@@ -65,7 +65,8 @@ export class SessionNavigation {
   private validPath(session: StellaSession, nodeId: string): boolean {
     if (!Object.prototype.hasOwnProperty.call(session.nodes, nodeId)) return false;
     const path = pathToLeaf(session, nodeId);
-    return path.length > 0 && path[0].id === session.meta.rootId &&
+    // Any top-level node is a legal start: alternate greetings are sibling roots.
+    return path.length > 0 &&
       path[path.length - 1].id === nodeId && path.every(node => session.nodes[node.id] === node);
   }
 }

@@ -13,6 +13,7 @@ import * as expression from "../src/util/qr-expression";
 import { normalizeQuickReplySet } from "../src/types/quick-reply";
 import * as sessionText from "../src/util/session-text";
 import { createBlankSession } from "../src/util/new-session";
+import * as injections from "../src/services/qr-injections";
 
 // 실제 runner를 실행하되 Obsidian/AI/뷰 경계만 대역으로 둔다.
 const notices: string[] = [];
@@ -26,6 +27,7 @@ const dependencies: Record<string, unknown> = {
   "../util/qr-lalib": lalib,
   "../util/qr-expression": expression,
   "../util/session-text": sessionText,
+  "./qr-injections": injections,
   "./qr-data": { QR_DATA_COMMANDS: new Set() },
   "../util/uuid": { uuidv4: () => "test-token" },
 };
@@ -204,6 +206,19 @@ async function main() {
   await exportsObject.runQuickReplyScript(genPlugin, genHost, '/setvar key=location 숲 | /trigger | /setvar key=after yes');
   assert.equal(qrSession.meta.variables.other, "changed during generation", "untouched keys are not reverted");
   assert.equal(qrSession.meta.variables.after, "yes");
+  // ST injectCallback: 기본 위치 after·깊이 4, none 은 프롬프트에 넣지 않고 scan 만, 반환값은 id.
+  {
+    const injectHost: any = { ...host, sessionFile: () => "inject.json" };
+    const injectPlugin: any = { ...plugin, isExtensionEnabled: () => false, store: { ...plugin.store, getSession: async () => null } };
+    const runInject = (text: string) => exportsObject.runQuickReplyScript(injectPlugin, injectHost, text);
+    assert.equal((await runInject('/inject id=memo 기억할 것')).pipe, 'memo', 'returns the injection id');
+    assert.equal((await runInject('/inject id=scanonly position=none scan=true 용')).pipe, 'scanonly');
+    const listed = injections.listQrInjections("inject.json");
+    const memo = listed.find((i: any) => i.id === "memo")!, scanOnly = listed.find((i: any) => i.id === "scanonly")!;
+    assert.deepEqual([memo.position, memo.depth, memo.scan], ["after_char", 4, false], "ST defaults: after, depth 4");
+    assert.deepEqual([scanOnly.position, scanOnly.scan], ["none", true], "none is kept only for lorebook scanning");
+    injections.flushQrInjections("inject.json");
+  }
   console.log('qr-runtime: passed');
   const cancelled = new AbortController(); cancelled.abort();
   assert.equal((await exportsObject.runQuickReplyScript(plugin, { ...host, signal: cancelled.signal }, '/setglobalvar key=cancelled wrong')).aborted, true);

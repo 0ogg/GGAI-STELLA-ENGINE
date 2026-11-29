@@ -13,7 +13,7 @@
 | `document()` | 불변 본문·범위/줄 조회·문단 ID/기존 번역 키. 전체 문자열/문단 열거는 비용이 있음 |
 | `addons()` | 번역·삽화·요약·노트·첨부·미지 payload와 별도 유효성 판정. 자동 표시/실행 허가가 아님 |
 | `translations()` / `translate(version, command)` | 분리된 번역과 비교용 version; 일괄 명령 승인·저장. version은 불투명 비교값이며 문서 전체 크기에 비례 |
-| `edit(command)` / `append(command)` | 기존 원문/리프 조건으로 편집·완성 메시지(첨부 포함) 승인 후 저장 |
+| `edit(command)` / `append(command)` | 기존 원문/리프 조건으로 편집·완성 메시지(첨부 포함) 승인 후 저장. v1 `append`는 사용자 글(`user-write`)만 받는다 — AI 글은 생성 엔진의 마무리 파이프(저장 정규식·자동 번역·삽화·요약)를 거쳐야 하므로 `unsupported-ai-append`로 거절한다 |
 | `navigate(command)` | 공통 Undo/Redo/노드 이동 후 저장. 호출 전 자기 화면의 초안을 flush할 것 |
 | `createAnchor` / `resolveAnchor` | 기존 영속 범위 앵커. 충돌을 다른 반복 문자열로 대체하지 않음 |
 | `selectPresentation(expected, id)` | 생성 mode는 유지하고 표시 선택만 비교 후 저장. undefined는 기본 화면. 미설치 ID도 보존/폴백 |

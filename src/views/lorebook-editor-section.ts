@@ -41,6 +41,8 @@ export class LorebookEditorSection {
   private lorebookFile: string | null;
   private book: StellaLorebook | null = null;
   private expanded = new Set<string>(); // entry uid 들
+  /** '고급' 칸을 펼친 항목 uid — 다시 그려도 접히지 않게 화면 상태로 보존한다. */
+  private advancedOpen = new Set<string>();
 
   private metaEl: HTMLElement | null = null;
   private listEl: HTMLElement | null = null;
@@ -79,7 +81,7 @@ export class LorebookEditorSection {
   }
 
   async load(): Promise<void> {
-    await this.reloadAndRender();
+    await this.reloadAndRender(true);
     this.eventRef = this.plugin.store.on(
       "lorebook-changed",
       (file: string) => {
@@ -106,13 +108,17 @@ export class LorebookEditorSection {
     await this.flushNow();
   }
 
-  private async reloadAndRender(): Promise<void> {
+  private async reloadAndRender(force = false): Promise<void> {
     if (!this.lorebookFile) {
       this.book = null;
       this.renderShell();
       return;
     }
-    this.book = await this.plugin.store.refreshLorebook(this.lorebookFile);
+    const next = await this.plugin.store.refreshLorebook(this.lorebookFile);
+    // 다시 읽는 동안 입력을 시작했으면 그 편집을 지킨다. 디스크 내용이 같으면 다시 그리지 않는다.
+    if (!force && (this.dirty || this.isEditing())) return;
+    if (!force && JSON.stringify(next) === JSON.stringify(this.book)) return;
+    this.book = next;
     this.dirty = false;
     this.renderShell();
   }
@@ -223,7 +229,8 @@ export class LorebookEditorSection {
             bytes,
             ext
           );
-          await this.reloadAndRender();
+          // 표지는 JSON 밖 파일이라 내용 비교로는 안 바뀐다 — 항상 다시 그린다.
+          await this.reloadAndRender(true);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           new Notice(`표지 저장 실패: ${msg}`);
@@ -377,8 +384,8 @@ export class LorebookEditorSection {
           { value: "after_char", label: "캐릭터 정의 뒤 (기본)" },
           { value: "before_author_note", label: "작가 노트 위" },
           { value: "after_author_note", label: "작가 노트 아래" },
-          { value: "before_examples", label: "예시 대화 위" },
-          { value: "after_examples", label: "예시 대화 아래" },
+          { value: "before_examples", label: "예시 대화 앞" },
+          { value: "after_examples", label: "예시 대화 뒤" },
           { value: "at_depth", label: "메시지 깊이 지정" },
           { value: "outlet", label: "아울렛 ({{outlet::이름}} 자리)" },
         ],
@@ -492,14 +499,17 @@ export class LorebookEditorSection {
       cls: "ggai-section-header is-clickable",
     });
     advHeader.createSpan({ cls: "ggai-section-title", text: "고급" });
-    const advBody = advWrap.createDiv({ cls: "ggai-form-advanced is-collapsed" });
+    const advOpen = this.advancedOpen.has(entry.uid);
+    const advBody = advWrap.createDiv({ cls: advOpen ? "ggai-form-advanced" : "ggai-form-advanced is-collapsed" });
     advHeader.setAttr("role", "button");
     advHeader.setAttr("tabindex", "0");
-    advHeader.setAttr("aria-expanded", "false");
+    advHeader.setAttr("aria-expanded", String(advOpen));
     const toggleAdvanced = () => {
       const collapsed = !advBody.hasClass("is-collapsed");
       advBody.toggleClass("is-collapsed", collapsed);
       advHeader.setAttr("aria-expanded", String(!collapsed));
+      if (collapsed) this.advancedOpen.delete(entry.uid);
+      else this.advancedOpen.add(entry.uid);
     };
     advHeader.addEventListener("click", toggleAdvanced);
     advHeader.addEventListener("keydown", (e) => {

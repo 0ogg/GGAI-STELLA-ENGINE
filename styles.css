@@ -8958,7 +8958,7 @@ body.is-mobile .ggai-phone-root.is-kb .ggai-phone-composer {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ggai-phone-sns-manage-btn {
+.ggai-phone-screen .ggai-phone-sns-manage-btn {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -8971,7 +8971,7 @@ body.is-mobile .ggai-phone-root.is-kb .ggai-phone-composer {
   color: var(--text-muted);
   cursor: pointer;
 }
-.ggai-phone-sns-manage-btn:hover {
+.ggai-phone-screen .ggai-phone-sns-manage-btn:hover {
   background: var(--background-modifier-hover);
 }
 

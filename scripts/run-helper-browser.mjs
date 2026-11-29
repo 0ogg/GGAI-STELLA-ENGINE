@@ -26,7 +26,7 @@ try {
   const methods = klass.members.filter(m => m.name && names.has(m.name.getText(parsed))).map(m => m.getText(parsed)).join("\n");
   let probe = ts.transpileModule(`window.createChatRenderProbe = (deps) => {
     const {buildChatMessages, planSessionRender, reconcileHelperRows, nodeSpeakerName, isNodeHidden,
-      dayKeyOf, formatDateDivider, renderThumb, setIcon, notesOfNode, createNoteWidgetEl} = deps;
+      dayKeyOf, formatDateDivider, renderThumb, setIcon, notesOfNode, createNoteWidgetEl, updateNoteWidgetEl, isImeComposing, runWhenImeIdle} = deps;
     return new class { ${methods} };
   };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
   const novelSource = await readFile("src/views/session-view.ts", "utf8");

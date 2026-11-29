@@ -80,7 +80,8 @@ const bodyRawFiles = [
   ...walk(path.join(root, "src", "services")),
   ...walk(path.join(root, "src", "extensions")),
 ].filter((p) => p.endsWith(".ts"));
-const rawBodyCalls = /\b(?:buildSpans|spansExcludingNodes|buildNodeSegments)\s*\(/;
+// 마이그레이션의 store 원문 접근자(getSessionText/Spans/Document, 문서 textRange)도 같은 원문이다.
+const rawBodyCalls = /\b(?:buildSpans|spansExcludingNodes|buildNodeSegments|getSessionText|getSessionSpans|getSessionDocument)\s*\(|\.textRange\s*\(/;
 const unmarked = [];
 for (const file of bodyRawFiles) {
   const lines = readFileSync(file, "utf8").split(/\r?\n/);
@@ -99,6 +100,12 @@ assert.deepEqual(
     "표시·오프셋 용도라면 앞 줄에 `// body-raw: 이유` 를 남기세요:\n" +
     unmarked.join("\n")
 );
+
+// 빈 배열 폴백은 반환 타입을 밝힌다 — 타입 없는 `.catch(() => [])` 는 추론 순서에 따라 never[] 가 되어 빌드를 깨뜨린다.
+const untypedEmptyCatch = walk(path.join(root, "src")).filter(p => p.endsWith(".ts"))
+  .filter(p => readFileSync(p, "utf8").includes(".catch(() => [])"))
+  .map(p => path.relative(root, p));
+assert.deepEqual(untypedEmptyCatch, [], "빈 배열 폴백에 반환 타입을 적으세요: .catch((): T[] => [])\n" + untypedEmptyCatch.join("\n"));
 
 const storeText = readFileSync(path.join(root, "src", "state", "store.ts"), "utf8");
 assert.match(storeText, /async\s+importFile\s*\(/, "Store must expose importFile().");
@@ -193,6 +200,13 @@ for (const filename of ["session-view.ts", "chat-session-view.ts"]) {
     "Views supply adapters; the common engine owns execution order and response loops");
   assert.doesNotMatch(body, /this\.ai\.(generate|chatStream)\(/, "Native generation uses the common engine");
   assert.doesNotMatch(source, /trimIncompleteTail\(/, "Do not restore duplicated output processing");
+}
+
+// 생성 엔진 밖에서 메시지 한 개를 받는 경로(선채팅·QR)도 마무리를 다시 구현하지 않는다 —
+// session/generation-postprocess.ts 의 finishSingleMessage 를 쓴다.
+for (const file of ["proactive-service.ts", "qr-runner.ts"]) {
+  const source = readFileSync(path.join(root, "src", "services", file), "utf8");
+  assert.doesNotMatch(source, /trimIncompleteTail\(|trimChatCompletionOutput\(/, `${file}: use finishSingleMessage instead of re-implementing output processing`);
 }
 
 {

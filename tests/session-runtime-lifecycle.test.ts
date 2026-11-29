@@ -1,3 +1,4 @@
+import { parseSessionDocument } from "../src/session/parse-session-document";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
@@ -88,7 +89,7 @@ class Vault {
 const disk = moduleAt("src/util/session-ops.ts", { obsidian, "./new-session": newSession });
 let uid = 0;
 const { StellaStore } = moduleAt("src/state/store.ts", {
-  obsidian, "../session/runtime": { SessionRuntime }, "../session/navigation": { SessionNavigation },
+  obsidian, "../session/runtime": { SessionRuntime }, "../session/parse-session-document": { parseSessionDocument }, "../session/navigation": { SessionNavigation },
   "../session/document-cache": { SessionDocumentCache },
   "../session/range-anchor": { SessionRangeSources, createRangeAnchor, resolveRangeAnchor },
   "../session/generation": { SessionGenerations }, "../session/work-coordinator": { SessionWorkCoordinator },
@@ -355,6 +356,11 @@ async function main() {
   assert.equal(await renameFix.store.getSessionTranslations(moved.newSessionFile), liveTranslations, "translation document follows the rename");
   assert.equal(renameFix.store.requireTranslationCommand(moved.newSessionFile, liveTranslations, { operations: [{ type: "display", mode: "translation" }] }) !== undefined, true);
   await assert.rejects(renameFix.store.saveSessionNotes(moved.newSessionFile, note.createEmptySessionNotes()), /손상/, "corruption guard follows the rename");
+  // 이름을 바꾸기 전에 시작한 자동 요약·삽화가 옛 경로로 저장해도 새 폴더에 쓰인다(옛 폴더를 되살리지 않는다).
+  await renameFix.store.saveSessionSummaries(path, { schemaVersion: 1, anchors: {} } as any);
+  assert.ok(renameFix.vault.texts.has(moved.newFolder + "/summaries.json"), "late addon write follows the rename");
+  assert.equal([...renameFix.vault.texts.keys()].some(p => p.startsWith(folder + "/SESSIONS/old/")), false, "old folder is not revived");
+  assert.equal(await renameFix.store.getSessionSummaries(path), await renameFix.store.getSessionSummaries(moved.newSessionFile));
 
   // 삽화 고치기는 매번 최신 파일 기준이다 — 창을 열 때의 옛 사본이 지운 삽화를 되살리지 않는다.
   const gallery = await fixture();

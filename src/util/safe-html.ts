@@ -225,12 +225,26 @@ function declarationUrlsAreSafe(decl: string): boolean {
  * 남은 선언은 그대로 둔다(카드 디자인을 살리는 게 목적).
  * `url()` 은 주소가 안전할 때만 통과한다(그림 배경을 쓰는 카드가 많다).
  */
+/** CSS 선언을 판정용으로 정규화 — 주석 제거, 이스케이프 해독, 소문자. 출력에는 원문을 쓴다. */
+function normalizeCssForCheck(decl: string): string {
+  return decl
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/\\([^\n])/g, "$1")
+    .toLowerCase();
+}
+
 export function sanitizeStyleValue(css: string): string {
   const out: string[] = [];
   for (const decl of splitDeclarations(css ?? "")) {
     const trimmed = decl.trim();
     if (!trimmed) continue;
-    const lower = trimmed.toLowerCase();
+    // 판정은 브라우저가 해석하는 모양으로 한다 — 주석(/**/)과 CSS 이스케이프(p\osition, \70 …)를
+    // 걸러내지 않으면 'position:/**/fixed' 같은 표기가 화면 덮기 차단을 그대로 통과한다.
+    const lower = normalizeCssForCheck(trimmed);
     // 코드 실행 통로.
     if (/expression\s*\(|@import|behavior\s*:|-moz-binding/.test(lower)) continue;
     // 바깥을 부르는 주소.

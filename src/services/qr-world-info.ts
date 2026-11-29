@@ -1,4 +1,5 @@
 import type { StellaLorebook } from "../types/lorebook";
+import { allocateLorebookEntryIds } from "../export/to-sillytavern-worldinfo";
 
 interface WorldInfoStore {
   getLorebooks(): Promise<{ lorebookFile: string; lorebook: StellaLorebook }[]>;
@@ -22,7 +23,10 @@ export async function setQrEntryField(
       : `/setentryfield: 로어북을 찾을 수 없습니다: ${file}`;
   }
   const { lorebookFile, lorebook } = matches[0];
-  const entries = lorebook.entries.filter(entry => entry.uid === uid);
+  // /wi-list-entries 가 보여 준 번호(ST 월드인포로 내보낼 때의 번호 배정)와 저장된 uid 둘 다로 찾는다 —
+  // Stella 에서 만든 항목은 uid 가 UUID 라 목록 번호와 직접 비교하면 영영 일치하지 않는다.
+  const listed = allocateLorebookEntryIds(lorebook.entries);
+  const entries = lorebook.entries.filter((entry, i) => entry.uid === uid || String(listed[i]) === uid.trim());
   if (entries.length !== 1) return `/setentryfield: 로어북 UID를 확인해 주세요: ${uid}`;
   const entry = entries[0];
   const text = value.replace(/\\([{}|])/g, "$1");

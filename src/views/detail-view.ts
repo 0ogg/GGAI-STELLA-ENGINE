@@ -455,7 +455,6 @@ export class DetailView extends ItemView {
         !!s &&
         s.sessionFieldsCollapsed &&
         s.sessionLorebookCollapsed &&
-        s.formCollapsed &&
         s.seriesCollapsed
       );
     }

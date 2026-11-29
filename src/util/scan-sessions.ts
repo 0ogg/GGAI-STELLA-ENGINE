@@ -1,5 +1,6 @@
 import { TFolder, Vault } from "obsidian";
 import type { StellaSession } from "../types/session";
+import { parseSessionDocument } from "../session/parse-session-document";
 
 export interface SessionListItem {
   /** 예: "GGAI/SCENARIOS/Natasha/SESSIONS/세션1" */
@@ -55,7 +56,8 @@ export async function scanSessions(
 
     try {
       const text = await vault.adapter.read(path);
-      const session = JSON.parse(text) as StellaSession;
+      // 세션을 열 때와 같은 검사 — 통과하지 못한 파일은 목록에도 공유 세션으로도 올리지 않는다.
+      const session = parseSessionDocument(text);
       items.push({
         folder: child.path,
         folderName: child.name,

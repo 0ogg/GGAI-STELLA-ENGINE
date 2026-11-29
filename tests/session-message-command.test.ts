@@ -12,6 +12,7 @@ import { SessionRangeSources } from "../src/session/range-anchor";
 import * as translationTools from "../src/util/translate-paragraphs";
 import * as translationCommands from "../src/session/translation-command";
 import { buildChatMessages } from "../src/util/chat-messages";
+import * as postprocess from "../src/session/generation-postprocess";
 
 function fixture(mode = "chat"): StellaSession {
   return JSON.parse(JSON.stringify({
@@ -107,7 +108,9 @@ async function main() {
     "../util/uuid": { uuidv4: () => "added-" + (++id) },
     "../util/session-regex": { applyRawRegexToGeneration: async (_p: unknown, _f: string, text: string) => { events.push("regex"); return text.replace("RAW", "saved"); } },
     "../views/session-host": { isSessionGenerating: () => false },
+    "../session/generation-postprocess": postprocess,
     "../util/idle-duration": { formatIdleEn: () => "" },
+    "./ai-service": { isCancelledError: (err: any) => err?.code === "cancelled" },
     "../util/build-session-context": { planSessionRequest: async () => ({
       profile: { id: "p", model: "m", name: "profile" }, payload: { kind: "chat", messages: [] },
       meta: { scenarioName: "Guide" }, updatedVariables: { next: "yes" }, output: { updatedTimingStates: {} },
@@ -405,7 +408,10 @@ async function main() {
   assert.equal(active.meta.variables!.previous, "yes");
   assert.ok(!events.includes("save")); assert.ok(!events.includes("complete"));
   mutateDuringAi = false; saveFails = true; active = fixture(); events = [];
-  await assert.rejects(service.send("session.json"), /disk/);
+  // 저장 실패도 throw 대신 결과 객체(예약 발화가 예외로 멈춰 1분마다 재요청하지 않게).
+  const failedSave = await service.send("session.json");
+  assert.equal(failedSave.ok, false);
+  assert.match((failedSave as { error: string }).error, /disk/);
   assert.ok(!events.includes("complete"));
   assert.notEqual(active.meta.activeLeafId, "root", "failed save retains accepted in-memory message");
   console.log("session-message-command: atomic append, legacy fields, QR and proactive adapters passed");

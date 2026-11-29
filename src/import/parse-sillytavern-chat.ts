@@ -25,6 +25,8 @@ export interface StChatMessage {
   swipes: StChatSwipe[];
   /** 활성(마지막에 보고 있던) 스와이프 인덱스. */
   activeIndex: number;
+  /** ST 에서 숨긴 메시지(프롬프트에서 제외, /hide). 화면에는 남기고 전송본에서만 뺀다. */
+  hidden?: boolean;
 }
 
 export interface ParsedStChat {
@@ -128,12 +130,15 @@ export function parseSillyTavernChat(text: string): ParsedStChat {
       continue;
     }
 
-    // 시스템 메시지(UI 알림/노트)는 제외.
-    if (obj.is_system === true) continue;
+    // ST 는 '메시지 숨기기'(/hide)도 is_system=true 로 기록한다. 시스템 안내(extra.type 이 있는 환영·도움말·
+    // 내레이터 등)만 빼고, 숨긴 실제 대화는 가져와 '전송본에서 제외' 상태로 보존한다.
+    if (obj.is_system === true && typeof obj.extra?.type === "string" && obj.extra.type) continue;
     // 메시지 판별 — mes 문자열 또는 swipes 배열.
     if (typeof obj.mes !== "string" && !Array.isArray(obj.swipes)) continue;
 
-    messages.push(parseMessage(obj));
+    const message = parseMessage(obj);
+    if (obj.is_system === true) message.hidden = true;
+    messages.push(message);
   }
 
   return { userName, characterName, messages };

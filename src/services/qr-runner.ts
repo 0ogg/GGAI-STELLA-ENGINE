@@ -23,6 +23,8 @@ import { planSessionRequest } from "../util/build-session-context";
 import { buildChatMessages, CHAT_MESSAGE_SEPARATOR } from "../util/chat-messages";
 import { withoutOutputCap } from "../util/generation-params";
 import { applyMacros, type MacroContext } from "../util/macros";
+import { resolveMediaPrompt } from "../util/default-media-prompts";
+import { finishSingleMessage } from "../session/generation-postprocess";
 import {
   compareQrRule,
   parseDetailsBlock,
@@ -422,8 +424,13 @@ async function runCommand(state: QrRunState, cmd: QrCommand): Promise<QrValue> {
     case "comment":
       return await runComment(state, unquoteQrBody(body()));
 
-    case "input":
-      return await runInput(state, unquoteQrBody(body()), arg("default"));
+    case "input": {
+      // ST inputCallback: 취소해도 스크립트는 멈추지 않고 빈 값으로 계속한다. onCancel/onSuccess 클로저를 실행한다.
+      const value = await runInput(state, unquoteQrBody(body()), arg("default"));
+      const handler = value === null ? cmd.named.onCancel : cmd.named.onSuccess;
+      if (handler !== undefined && handler.trim()) await runClosure(state, unwrapQrClosure(handler));
+      return value ?? "";
+    }
 
     case "setvar": {
       const key = (arg("key") || arg("name")).trim();
@@ -974,17 +981,15 @@ function runInput(
   state: QrRunState,
   question: string,
   initial: string
-): Promise<string> {
+): Promise<string | null> {
+  // 취소는 null 로 돌려준다(호출부가 onCancel 을 고른다). 스크립트를 중단하지 않는다(ST 와 같다).
   return new Promise((resolve) => {
     new PromptModal(
       state.plugin.app,
       question || "입력",
       "",
       initial,
-      (value) => {
-        if (value === null) state.aborted = true;
-        resolve(value ?? "");
-      }
+      (value) => resolve(value)
     ).open();
   });
 }
@@ -1028,21 +1033,25 @@ function runInject(
   const file = state.host.sessionFile();
   if (!file) return "";
   const pos = arg("position").trim().toLowerCase();
-  const depthArg = Number.parseInt(arg("depth"), 10);
+  const depthArg = Number(arg("depth") || "4");
   const roleArg = arg("role").trim().toLowerCase();
+  // ST injectCallback: id 가 없으면 새 id(겹쳐 쓰지 않는다), 기본 위치 after·깊이 4, 반환값은 id.
+  const id = arg("id").trim() || uuidv4().slice(0, 8);
   setQrInjection(file, {
-    id: arg("id").trim() || "qr",
+    id,
     text,
-    // ST `position=chat` = 히스토리 안 depth 위치. 그 외는 캐릭터 설명 뒤.
-    position: pos === "chat" ? "at_depth" : "after_char",
-    depth: Number.isFinite(depthArg) ? Math.max(0, depthArg) : 0,
+    // before = 메인 프롬프트·캐릭터 정의 앞, after(기본) = 캐릭터 정의 뒤, chat = 히스토리 깊이,
+    // none = 프롬프트에 넣지 않음(scan 이면 로어북 키워드 검색에만 쓰인다).
+    position: pos === "chat" ? "at_depth" : pos === "before" ? "before_char" : pos === "none" ? "none" : "after_char",
+    depth: Number.isFinite(depthArg) ? Math.max(0, depthArg) : 4,
     role: roleArg === "user" || roleArg === "assistant" ? roleArg : "system",
+    scan: isQrFlagOn(cmd.named.scan, arg("scan")),
     // ST 기본은 지속. `ephemeral` 이 켜져 있으면 다음 생성 한 번 뒤 사라진다.
     // 실물 QR 은 `ephemeral=on` 으로 적는다 — `true|1` 만 보면 **영구 주입**이 되어
     // 버튼을 한 번 누른 뒤 모든 생성에 그 지시가 계속 따라붙는다(세션 오염).
     ephemeral: isQrFlagOn(cmd.named.ephemeral, arg("ephemeral")),
   });
-  return text;
+  return id;
 }
 
 /**
@@ -1363,7 +1372,7 @@ async function resolveSpeakerId(
   if (!groupId || !name) return null;
   const group = await state.plugin.store.getGroupById(groupId).catch(() => null);
   if (!group) return null;
-  const scenarios = await state.plugin.store.getScenarios().catch(() => []);
+  const scenarios = await state.plugin.store.getScenarios().catch((): Awaited<ReturnType<typeof state.plugin.store.getScenarios>> => []);
   const lower = name.trim().toLowerCase();
   for (const member of group.group.members) {
     const sc = scenarios.find(
@@ -1388,14 +1397,12 @@ async function resolveSpeakerId(
  */
 async function runImpersonate(state: QrRunState, extra: string): Promise<string> {
   const macro = state.macro;
-  const who = macro.user || "the user";
-  const text = await runGen(
-    state,
-    `[Write the next message as ${who} (the user), in their voice — one message ` +
-      `only, no narration about them, no quotation of this instruction.` +
-      (extra ? ` ${extra}` : "") +
-      `]`
-  );
+  // 지시문은 편집 가능한 미디어 프롬프트(impersonate)에서 온다 — 코드에 숨긴 지시문을 쓰지 않는다.
+  const template = resolveMediaPrompt("impersonate", state.plugin.data.impersonatePromptId,
+    state.plugin.data.mediaPrompts)?.prompt ?? "";
+  const instruction = applyMacros(template.split("{{extra}}").join(extra ? ` ${extra}` : ""),
+    { ...macro, user: macro.user || "the user" });
+  const text = await runGen(state, instruction, { asMessage: true });
   if (!text) return "";
   const file = state.host.sessionFile();
   if (!file) return text;
@@ -1530,7 +1537,7 @@ function runRand(
  * 결과는 세션에 저장하지 않고 파이프로만 넘긴다(ST `/gen` 과 같은 성격).
  * 전송본은 `planSessionRequest` 단일 경로 — 미리보기와 같은 payload 를 그대로 쓴다.
  */
-async function runGen(state: QrRunState, prompt: string): Promise<string> {
+async function runGen(state: QrRunState, prompt: string, opts?: { asMessage?: boolean }): Promise<string> {
   const file = state.host.sessionFile();
   if (!file || !prompt.trim()) return "";
   const plugin = state.plugin;
@@ -1569,7 +1576,15 @@ async function runGen(state: QrRunState, prompt: string): Promise<string> {
           paramsOverride: params,
           label: "빠른 답장 /gen",
         });
-  return (res.text ?? "").trim();
+  if (!opts?.asMessage) return (res.text ?? "").trim();
+  // 본문 메시지로 붙일 결과(/impersonate)는 생성 엔진과 같은 마무리를 받는다(그룹 이름 턴·미완성 문장).
+  // 저장 원문 정규식은 뒤의 appendSessionMessage 가 적용한다.
+  const session = await plugin.store.getSession(file);
+  return finishSingleMessage({
+    text: res.text ?? "",
+    names: plan.payload.kind === "chat" ? plan.payload.names : undefined,
+    trimIncomplete: session?.meta.trimIncomplete === true,
+  });
 }
 
 /**
@@ -1729,7 +1744,7 @@ async function buildQrMacroContext(
   }
   const scenarioFile = scenarioFileOfSessionFile(sessionFile);
   if (!scenarioFile) return ctx;
-  const scenarios = await plugin.store.getScenarios().catch(() => []);
+  const scenarios = await plugin.store.getScenarios().catch((): Awaited<ReturnType<typeof plugin.store.getScenarios>> => []);
   const item = scenarios.find((i) => i.scenarioFile === scenarioFile);
   const data = item?.scenario.data;
   if (data) {

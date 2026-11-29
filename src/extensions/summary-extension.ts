@@ -30,6 +30,7 @@ import { selectPromptSummaries } from "../session/summary-contribution";
 async function promptSummaries(input: ExtensionContextInput) {
   const summaries = await input.plugin.store.getSessionSummaries(input.sessionFile);
   return selectPromptSummaries(input.session, summaries, input.leafId,
+    // body-raw: 요약 앵커의 유효성 판정용 원문 — AI 전송 본문이 아니다.
     leaf => input.plugin.store.getSessionDocument(input.session, leaf));
 }
 

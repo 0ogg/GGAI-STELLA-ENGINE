@@ -4,7 +4,7 @@ import { createBlankSession, planChatEpisodeTail } from "../src/util/new-session
 import { buildSpans, spansToText } from "../src/util/session-text";
 import { seedSessionTail } from "../src/session/seed-command";
 import { buildMediaEpisodeTail, planEpisodeMedia } from "../src/session/episode-media";
-import { nodeImageAttachments, sessionAttachmentContributions, appendNovelAttachmentContext, latestPromptAttachments, safeRelativeAssetPath } from "../src/session/media-contributions";
+import { nodeImageAttachments, sessionAttachmentContributions, novelAttachmentContext, latestPromptAttachments, safeRelativeAssetPath } from "../src/session/media-contributions";
 import { getActiveTranslation, paragraphKey } from "../src/util/translate-paragraphs";
 import { getActiveIllustration } from "../src/util/illustrations";
 import type { AddonDocument } from "../src/session/addons";
@@ -28,9 +28,8 @@ assert.equal(latestPromptAttachments(source, "answer", false, new Set()).length,
 assert.equal(latestPromptAttachments(source, "answer", true, new Set()).length, 1);
 assert.equal(latestPromptAttachments(source, "answer", true, new Set(["user"])).length, 0);
 assert.equal(latestPromptAttachments(source, "answer", true, new Set(["answer"])).length, 1, "tail exclusion precedes hidden filtering");
-assert.equal(appendNovelAttachmentContext("body", source, "answer", new Set(["user"]), "guidance"), "body");
-assert.match(appendNovelAttachmentContext("body", source, "answer", new Set(), "guidance"), /saved caption/);
-assert.ok(appendNovelAttachmentContext("body", source, "answer", new Set(), "guidance").endsWith("body"));
+assert.equal(novelAttachmentContext(source, "answer", new Set(["user"]), "guidance"), "");
+assert.match(novelAttachmentContext(source, "answer", new Set(), "guidance"), /saved caption/);
 for (const bad of ["../secret", "/absolute", "C:/x", "https://x", "a\\b", "a/../b", "a//b", "a\u0000b"]) assert.equal(safeRelativeAssetPath(bad), false, bad);
 assert.equal(safeRelativeAssetPath("assets/한글.png"), true);
 
@@ -82,7 +81,7 @@ assert.equal(chatBuilt.nodes[chatBuilt.nodeMap.user].speaker, "speaker");
 assert.equal(chatBuilt.nodes[chatBuilt.nodeMap.user].kind, "user-write");
 
 const planner = fs.readFileSync("src/util/build-session-context.ts", "utf8");
-assert.match(planner, /appendNovelAttachmentContext\(/); assert.match(planner, /latestPromptAttachments\(/);
+assert.match(planner, /novelAttachmentContext\(/); assert.match(planner, /latestPromptAttachments\(/);
 for (const name of ["session-view", "chat-session-view"]) {
   const view = fs.readFileSync(`src/views/${name}.ts`, "utf8");
   assert.match(view, /createSessionImageWidget/); assert.match(view, /getSessionAssetResource/);

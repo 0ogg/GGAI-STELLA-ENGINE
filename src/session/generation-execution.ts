@@ -94,7 +94,9 @@ export async function runSessionGeneration(
         }
       }
     } catch (error) {
-      aborted = state.abort.signal.aborted || (error as { code?: string } | null)?.code === "cancelled";
+      // 사용자 중단은 우리가 보낸 중단 신호로만 판정한다. Core 는 자체 요청 시간 초과도 같은
+      // 'cancelled' 코드로 알리므로, 코드만으로 중단으로 보면 시간 초과가 아무 안내 없이 끝난다.
+      aborted = state.abort.signal.aborted;
       run.onError(error, aborted, state);
     } finally {
       if (!run.isCurrent()) return;

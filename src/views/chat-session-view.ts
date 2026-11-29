@@ -122,7 +122,7 @@ import {
   type GalleryItem,
 } from "./gallery-modal";
 import { IllustrationCarousel } from "./illustration-carousel";
-import { createNoteWidgetEl } from "./note-widget";
+import { createNoteWidgetEl, updateNoteWidgetEl } from "./note-widget";
 import { notesOfNode, type SessionNotes } from "../types/note";
 import {
   isNodeHidden,
@@ -208,6 +208,8 @@ export class ChatSessionView extends ItemView {
   private characterAssetFolders: string[] = [];
   /** 전체 로그의 이미지 생성을 피하고 화면 근처 슬롯만 활성화한다. */
   private characterAssetObserver: IntersectionObserver | null = null;
+  /** 다른 창의 한글 조합이 끝난 뒤로 미룬 재렌더가 이미 예약됐는가. */
+  private renderAfterIme = false;
 
   // ── 미디어/보기 (C3) ──
   private translations: SessionTranslations | null = null;
@@ -421,8 +423,16 @@ export class ChatSessionView extends ItemView {
         throw error;
       }
     }
-    // 번역 보기에서 편집 중인 말풍선도 커밋 (translations.json 에만 저장).
-    if (this.trEdit) await this.endTranslationBubbleEdit(this.trEdit.bubble);
+    // 번역 보기에서 편집 중인 말풍선도 커밋 (translations.json 에만 저장). 거절되면 편집 상태를
+    // 되돌린다 — 비운 채 두면 다음 재렌더가 쓰던 번역을 원문으로 덮는다.
+    if (this.trEdit) {
+      try {
+        await this.endTranslationBubbleEdit(this.trEdit.bubble);
+      } catch (error) {
+        this.editing = editingBeforeFlush;
+        throw error;
+      }
+    }
     // 양방향 번역 — 대기 중인 말풍선 수정을 원문에 반영한다(디바운스를 앞당김).
     // 미리보기·전송본이 수정 전 원문으로 나가지 않게 하는 단일 진실 소스 규약.
     if (this.bidiReflectTimer != null) {
@@ -635,6 +645,7 @@ export class ChatSessionView extends ItemView {
 
   /** 표시용 매크로 컨텍스트 재구성 — 시나리오/페르소나 이름 + 아바타 재료. */
   private async refreshMacroContext(): Promise<void> {
+    this.macroTextCache.clear();
     const { profile: user, userFile } = await this.plugin.resolveActiveUserProfile();
     let scenarioData: any = null;
     this.scenarioThumbPath = null;
@@ -646,7 +657,7 @@ export class ChatSessionView extends ItemView {
     this.characterAssetFolders = [];
     let assetFilenames: string[] = [];
     if (this.sessionFile) {
-      const scenarios = await this.store.getScenarios().catch(() => []);
+      const scenarios = await this.store.getScenarios().catch((): Awaited<ReturnType<typeof this.store.getScenarios>> => []);
       const scenarioFile = scenarioFileOfSessionFile(this.sessionFile);
       if (scenarioFile) {
         const item = scenarios.find((i) => i.scenarioFile === scenarioFile);
@@ -708,7 +719,7 @@ export class ChatSessionView extends ItemView {
       }
     }
     if (userFile) {
-      const users = await this.store.getUsers().catch(() => []);
+      const users = await this.store.getUsers().catch((): Awaited<ReturnType<typeof this.store.getUsers>> => []);
       this.personaThumbPath =
         users.find((u) => u.userFile === userFile)?.thumbnailPath ?? null;
     }
@@ -1121,6 +1132,9 @@ export class ChatSessionView extends ItemView {
     // — 모바일 제목줄에서 보이는 버튼과 동기.
     renderHeaderCommandBar(this.app, root);
 
+    // 에셋 관찰자는 옛 메시지 영역을 root 로 잡고 있다 — 새 영역에선 다시 만들어야 그림이 뜬다.
+    this.characterAssetObserver?.disconnect();
+    this.characterAssetObserver = null;
     this.messagesEl = root.createDiv({ cls: "ggai-chat-messages" });
     this.guard.attach(this.messagesEl);
     this.messagesEl.addEventListener("scroll", () => {
@@ -1160,9 +1174,16 @@ export class ChatSessionView extends ItemView {
       const btn = target?.closest?.(".ggai-card-btn");
       if (!(btn instanceof HTMLElement)) return;
       e.preventDefault();
-      if (this.paraSelectMode || this.generation || this.editing) return;
+      if (this.paraSelectMode || this.editing || this.isGenerating()) return;
       const label = (btn.textContent ?? btn.getAttribute("value") ?? "").trim();
-      if (label) void this.applyQuickReplyText(label, true);
+      if (!label) return;
+      // 선택지 버튼은 입력창을 거쳐 보낸다. 쓰던 글이나 붙인 사진이 있으면 덮지 않는다
+      // (덮으면 쓰던 글은 사라지고 사진은 선택지와 함께 전송된다).
+      if ((this.inputEl?.value ?? this.inputDraft).trim() || this.pendingImages.length > 0) {
+        new Notice("입력창에 쓰던 글이나 붙인 사진이 있어 선택지를 보내지 않았습니다. 먼저 보내거나 지워 주세요.");
+        return;
+      }
+      void this.applyQuickReplyText(label, true);
     });
     this.applyViewStyle();
 
@@ -1392,6 +1413,15 @@ export class ChatSessionView extends ItemView {
   private renderMessages(): void {
     const host = this.messagesEl;
     if (!host || !this.session) return;
+    // 다른 창(시나리오·페르소나 편집 등)에서 한글을 조합하는 중이면 배경에서 다시 그리지 않는다 —
+    // 배경 뷰의 DOM 개입이 그 조합을 얼린다(회귀 규칙: 입력 마비). 조합이 끝나면 한 번만 그린다.
+    if (isImeComposing() && !this.guard.isComposing) {
+      if (!this.renderAfterIme) {
+        this.renderAfterIme = true;
+        runWhenImeIdle(() => { this.renderAfterIme = false; this.renderMessages(); });
+      }
+      return;
+    }
     if (this.isBubbleEditing()) {
       // 말풍선 편집 중에만 재렌더를 미룬다 (버튼 포커스는 막지 않는다) —
       // blur 시점에 renderPending 을 반영. 광역 가드는 "갱신이 한참 미뤄지다
@@ -1741,15 +1771,8 @@ export class ChatSessionView extends ItemView {
         this.noteWidgetPool.set(note.id, el);
       }
       // External edits may keep the same note ID. Refresh content without resetting open state.
-      el.querySelector(".ggai-note-head")?.setAttribute("aria-label", note.title || "노트");
-      el.querySelector(".ggai-note-title")?.setAttribute("data-title", note.title || "노트");
-      const body = el.querySelector<HTMLTextAreaElement>(".ggai-note-body");
-      const changed = body != null && body.value !== note.body;
-      if (body && changed) body.value = note.body;
       if (el.parentElement !== stack) stack.appendChild(el);
-      if (body && changed && el.hasClass("is-open")) {
-        body.style.height = "auto"; body.style.height = `${body.scrollHeight}px`;
-      }
+      updateNoteWidgetEl(el, note);
     }
     let ref: ChildNode | null = null;
     for (const note of [...notes].reverse()) {
@@ -2746,8 +2769,20 @@ export class ChatSessionView extends ItemView {
     const text = this.translationViewActive
       ? this.translatedTextOf(base, this.prevTailOf(index))
       : base;
-    return this.displayRegexText(this.macroText(text), index);
+    // 랜덤 그림·주사위 같은 표시 매크로는 메시지마다 한 번만 굴린다 — 재렌더마다 다시 굴리면
+    // 그림이 바뀌고, 행이 매번 '바뀜'으로 판정돼 실행형 카드가 재시작되며, 복사본도 화면과 달라진다.
+    const key = JSON.stringify([msg.nodeId, text]);
+    let expanded = this.macroTextCache.get(key);
+    if (expanded === undefined) {
+      if (this.macroTextCache.size > 2000) this.macroTextCache.clear();
+      expanded = this.macroText(text);
+      this.macroTextCache.set(key, expanded);
+    }
+    return this.displayRegexText(expanded, index);
   }
+
+  /** 메시지별 표시 매크로 결과. 매크로 재료(이름·에셋)가 바뀌면 비운다. */
+  private readonly macroTextCache = new Map<string, string>();
 
   /** 표시 텍스트 — 메시지 앞 구분자만 벗긴다 (원문 그대로, trim 은 안 함). */
   private displayTextOf(msg: ChatSessionMessage): string {
@@ -3405,8 +3440,14 @@ export class ChatSessionView extends ItemView {
     // blur 가 완료 버튼보다 먼저 와도 그 의도가 사라지지 않게 한다.
     if (newText.trim() === "" && oldDisplay.trim() !== "") {
       if (opts?.allowEmpty) {
-        // 아래 replace 로 빈 메시지의 삭제 노드를 남긴다.
+        // '수정 완료'로 비운 말풍선 = 메시지 삭제. 빈 replace 는 앞 구분자를 남겨 빈 말풍선이 되므로
+        // 구분자까지 지우는 메시지 삭제 경로로 보낸다.
+        await this.deleteMessages(index, false);
+        return;
       } else if (this.editing?.index === index) {
+        // 편집칸이 열린 동안의 빈 내용은 저장하지 않되, '수정 완료'가 처리할 수 있게 대기로 남긴다
+        // (blur·디바운스가 먼저 비워 버리면 완료 버튼이 커밋할 대상이 없다).
+        this.pendingEditBubble = bubble;
         return;
       } else {
         bubble.setText(oldDisplay);
@@ -3916,8 +3957,13 @@ export class ChatSessionView extends ItemView {
               this.renderMessages();
               this.updateSendButton();
             },
+            // 저장된 결과의 후처리(자동 번역·삽화·요약)는 결과 노드가 세션에 남아 있으면 실행한다 —
+            // 사용자가 곧바로 이어 쓰거나 되돌려 화면 위치가 바뀌어도 빠지지 않게(마무리 파이프 규칙).
+            canComplete: () => this.store.ownsSessionWork(session, work) &&
+              !this.store.getSessionRuntimeState(session).deleted && !!session.nodes[nodeId],
             complete: () => this.plugin.extensions.runGenerationComplete({
-              sessionFile: this.sessionFile!, nodeId, generatedText, parentText, profile,
+              sessionFile: this.store.getSessionRuntimeState(session).file ?? this.sessionFile!,
+              nodeId, generatedText, parentText, profile,
             }),
             afterComplete: () => { if (opts?.chain) this.scheduleAutoChain(); },
           };

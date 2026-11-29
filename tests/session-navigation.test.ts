@@ -58,11 +58,18 @@ assert.deepEqual(history.redoCandidates(session), []);
 session.nodes.orphan = node("orphan", "missing", 6);
 session.nodes.cycle = node("cycle", "cycle", 7);
 session.nodes.otherRoot = node("otherRoot", null, 8);
-for (const nodeId of ["orphan", "cycle", "otherRoot", "__proto__"]) {
+for (const nodeId of ["orphan", "cycle", "__proto__"]) {
   const snapshot = JSON.stringify(session);
   assert.equal(go({ action: "select", nodeId }).ok, false);
   assert.equal(JSON.stringify(session), snapshot);
 }
+// Alternate greetings are sibling roots (parent=null): selectable, and navigable from.
+assert.equal(go({ action: "select", nodeId: "r" }).ok, true);
+assert.equal(go({ action: "select", nodeId: "otherRoot" }).ok, true, "switch to another first message");
+assert.equal(session.meta.activeLeafId, "otherRoot");
+assert.equal(go({ action: "select", nodeId: "r" }).ok, true, "and back");
+assert.equal(session.meta.rootId, "r", "session identity root is unchanged");
+delete session.nodes.orphan; delete session.nodes.cycle; delete session.nodes.otherRoot;
 // Deleted or reparented candidates must not be replayed just because their ID existed.
 const altered = fixture();
 const otherHistory = new SessionNavigation();

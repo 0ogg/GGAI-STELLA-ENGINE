@@ -49,6 +49,10 @@ export interface MediaPromptLibrary {
   proConvert?: MediaPromptItem[];
   /** 집필 프로 — 문단 쌍에서 번역 용어(고유명사 표기/말투) 자동 수집. */
   translationGlossary?: MediaPromptItem[];
+  /** 자동·수동 세션 제목 생성 지시문. */
+  sessionTitle?: MediaPromptItem[];
+  /** QR `/impersonate` — 사용자 대신 다음 메시지를 쓰게 하는 지시문. `{{extra}}` = 명령 뒤 덧붙인 글. */
+  impersonate?: MediaPromptItem[];
 }
 
 /**

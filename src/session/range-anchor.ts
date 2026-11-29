@@ -61,7 +61,7 @@ export function resolveRangeAnchor(session: StellaSession, value: unknown,
   if (anchor.sessionId !== session.meta.id || anchor.rootId !== session.meta.rootId) return { ok: false, reason: "stale-source" };
   const path = pathToLeaf(session, session.meta.activeLeafId);
   const index = path.findIndex(node => node.id === anchor.leafId);
-  if (index < 0 || path[0]?.id !== anchor.rootId) return { ok: false, reason: "different-branch" };
+  if (index < 0) return { ok: false, reason: "different-branch" };
   const base = read(anchor.leafId);
   if (base.checkpoint !== anchor.checkpoint || anchor.to > base.length ||
       base.textRange(anchor.from, anchor.to) !== anchor.expected ||
@@ -114,7 +114,7 @@ export class SessionRangeSources {
 
   capture(session: StellaSession, projection: SessionDocument): SessionRangeSource | null {
     const path = pathToLeaf(session, projection.leafId);
-    if (!path.length || path[0].id !== projection.rootId || projection.rootId !== session.meta.rootId) return null;
+    if (!path.length || projection.rootId !== session.meta.rootId) return null;
     // Materialize once, shared with the projection cache. Never retain a mutable baseline.
     void projection.text;
     const source = Object.freeze({ sessionId: session.meta.id, rootId: projection.rootId,

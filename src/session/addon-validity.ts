@@ -31,7 +31,7 @@ export function assessSessionAddons(session: StellaSession, snapshot: SessionAdd
   read: (leafId: string) => SessionDocument, busy = false): readonly AddonAssessment[] {
   const path = pathToLeaf(session, session.meta.activeLeafId);
   const indices = new Map(path.map((n, i) => [n.id, i]));
-  const validPath = path[0]?.id === session.meta.rootId && path.every(n => own(session.nodes, n.id) && session.nodes[n.id] === n);
+  const validPath = path.length > 0 && path.every(n => own(session.nodes, n.id) && session.nodes[n.id] === n);
   let paragraphIndex: Map<string, SessionParagraph[]> | undefined;
   const paragraphs = () => {
     if (!paragraphIndex) {

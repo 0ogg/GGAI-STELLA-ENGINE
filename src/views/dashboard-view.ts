@@ -219,6 +219,13 @@ export class DashboardView extends ItemView {
 
   /** 갤러리 탭 집계(전 세션 삽화) — null 이면 아직/다시 로드해야 함. */
   private galleryEntries: GalleryEntry[] | null = null;
+  /**
+   * 갤러리 집계가 낡았는가. 삽화가 바뀌어도 목록을 비우지 않는다 — 보던 목록을 그대로 둔 채
+   * 뒤에서 다시 모아 바꿔 끼운다(비우면 화면이 한 줄로 줄어 스크롤이 맨 위로 튄다).
+   */
+  private galleryStale = false;
+  /** 진행 중인 갤러리 집계 — 겹쳐 시작하지 않고, 늦게 끝난 옛 집계가 새 결과를 덮지 않게. */
+  private galleryLoading: Promise<void> | null = null;
   /** 갤러리 분류 필터 — "" 전체 / "__fav__" 즐겨찾기 / 그 외 시나리오 folder. */
   private galleryFilter = "";
   /** 갤러리 정렬 — 최신순/오래된순. */
@@ -375,7 +382,7 @@ export class DashboardView extends ItemView {
     // 스텔라 폰 갤러리 변경 (PH5) — 갤러리 집계 무효화 + 보고 있으면 다시 그림.
     this.registerEvent(
       this.store.on("phone-gallery-changed", () => {
-        this.galleryEntries = null;
+        this.invalidateGallery();
         if (
           this.activeTab === "gallery" &&
           !this.detailFolder &&
@@ -580,7 +587,7 @@ export class DashboardView extends ItemView {
   // ─── data ─────────────────────────────────────────────
 
   private async refreshScenarioData(): Promise<void> {
-    this.scenarios = await this.store.refreshScenarios().catch(() => []);
+    this.scenarios = await this.store.refreshScenarios().catch((): Awaited<ReturnType<typeof this.store.refreshScenarios>> => []);
     await this.loadGroupCovers();
     await this.refreshRecentData();
   }
@@ -588,7 +595,7 @@ export class DashboardView extends ItemView {
   /** 그룹별 멤버 표지 목록을 미리 모아 둔다 (그룹 세션 카드에서 겹쳐 표시용). */
   private async loadGroupCovers(): Promise<void> {
     this.groupCoversById.clear();
-    const groups = await this.store.getGroups().catch(() => []);
+    const groups = await this.store.getGroups().catch((): Awaited<ReturnType<typeof this.store.getGroups>> => []);
     if (groups.length === 0) return;
     const byStellaId = new Map<string, ScenarioListItem>();
     for (const s of this.scenarios) {
@@ -644,8 +651,18 @@ export class DashboardView extends ItemView {
   private async refreshRecentData(): Promise<void> {
     this.recentSessions = await this.loadRecentSessions();
     this.allSessions = await this.loadAllSessions();
-    // 삽화/세션이 바뀌었으니 갤러리 집계는 다음 렌더에서 다시 만든다.
-    this.galleryEntries = null;
+    // 삽화/세션이 바뀌었으니 갤러리 집계는 다음 렌더에서 다시 만든다(보던 목록은 유지).
+    this.invalidateGallery();
+  }
+
+  /** 갤러리 집계를 낡음으로 표시한다. 이미 모은 목록은 다시 모을 때까지 그대로 보여 준다. */
+  private invalidateGallery(): void {
+    if (this.galleryEntries !== null) this.galleryStale = true;
+  }
+
+  /** 갤러리 집계가 없거나 낡았으면 뒤에서 다시 모은다. */
+  private ensureGalleryEntries(): void {
+    if (this.galleryEntries === null || this.galleryStale) void this.loadGalleryEntries();
   }
 
   /** 모든 시나리오의 세션을 모아 최근 플레이순으로. 세션 탭/갤러리 공통 소스. */
@@ -656,7 +673,7 @@ export class DashboardView extends ItemView {
       [];
     for (const scenario of this.scenarios) {
       if (scenario.sessionCount === 0) continue;
-      const sessions = await this.store.getSessions(scenario.folder).catch(() => []);
+      const sessions = await this.store.getSessions(scenario.folder).catch((): Awaited<ReturnType<typeof this.store.getSessions>> => []);
       for (const session of sessions) flat.push({ session, scenario });
     }
     flat.sort(
@@ -666,18 +683,18 @@ export class DashboardView extends ItemView {
   }
 
   private async refreshUserData(): Promise<void> {
-    this.users = await this.store.refreshUsers().catch(() => []);
+    this.users = await this.store.refreshUsers().catch((): Awaited<ReturnType<typeof this.store.refreshUsers>> => []);
   }
 
   private async refreshLoreData(): Promise<void> {
-    this.lorebooks = await this.store.refreshLorebooks().catch(() => []);
+    this.lorebooks = await this.store.refreshLorebooks().catch((): Awaited<ReturnType<typeof this.store.refreshLorebooks>> => []);
     this.loreGroups = await buildLorebookGroups(this.store, this.lorebooks).catch(
       () => null
     );
   }
 
   private async refreshPromptData(): Promise<void> {
-    this.promptPresets = await this.store.getPromptPresets().catch(() => []);
+    this.promptPresets = await this.store.getPromptPresets().catch((): Awaited<ReturnType<typeof this.store.getPromptPresets>> => []);
   }
 
   private async refreshQuickReplyData(): Promise<void> {
@@ -695,7 +712,7 @@ export class DashboardView extends ItemView {
 
     const flat: Array<{ session: SessionListItem; scenario: ScenarioListItem }> = [];
     for (const scenario of candidates) {
-      const sessions = await this.store.getSessions(scenario.folder).catch(() => []);
+      const sessions = await this.store.getSessions(scenario.folder).catch((): Awaited<ReturnType<typeof this.store.getSessions>> => []);
       for (const session of sessions) flat.push({ session, scenario });
     }
     flat.sort((a, b) => sessionRecentTime(b.session) - sessionRecentTime(a.session));
@@ -719,12 +736,8 @@ export class DashboardView extends ItemView {
       const illustrations = await this.store.getSessionIllustrations(
         session.sessionFile
       );
-      const hideNsfw = this.nsfwProtectionActive();
-      const latest = hideNsfw
-        ? latestMatchingIllustrationVariant(
-            illustrations,
-            (variant) => !isNsfwIllustration(variant)
-          )
+      const latest = this.nsfwProtectionActive()
+        ? latestMatchingIllustrationVariant(illustrations, (variant) => this.showsIllustration(variant))
         : latestIllustrationVariant(illustrations);
       if (latest) {
         const path = `${session.folder}/${latest.path}`;
@@ -1644,10 +1657,8 @@ export class DashboardView extends ItemView {
 
   /** 홈 "최근 삽화" 가로 스트립(캐러셀). 갤러리 집계가 없으면 로드만 걸고 건너뛴다. */
   private renderHomeIllustrationStrip(body: HTMLElement): void {
-    if (this.galleryEntries === null) {
-      void this.loadGalleryEntries();
-      return;
-    }
+    this.ensureGalleryEntries();
+    if (this.galleryEntries === null) return;
     const safeEntries = this.visibleGalleryEntries();
     if (safeEntries.length === 0) return;
     const recent = safeEntries
@@ -2218,9 +2229,9 @@ export class DashboardView extends ItemView {
 
   /** 세션 하나의 삽화를 갤러리 팝업으로. 세션 탭 [갤러리] 버튼용. */
   private async openSessionGallery(session: SessionListItem): Promise<void> {
-    const items = await this.buildGalleryItems(session);
+    const { items, hidden } = await this.buildGalleryItems(session);
     if (items.length === 0) {
-      new Notice("이 세션에 생성된 삽화가 없습니다.");
+      new Notice(hidden > 0 ? "NSFW 보호 중이라 표시할 삽화가 없습니다." : "이 세션에 생성된 삽화가 없습니다.");
       return;
     }
     // 창을 열 때 읽은 사본은 화면 표시용이다. 저장은 매번 store 가 최신 내용으로 고친다 —
@@ -2256,16 +2267,18 @@ export class DashboardView extends ItemView {
 
   private async buildGalleryItems(
     session: SessionListItem
-  ): Promise<GalleryItem[]> {
+  ): Promise<{ items: GalleryItem[]; hidden: number }> {
     const out: GalleryItem[] = [];
+    let hidden = 0;
     const illus = await this.store
       .getSessionIllustrations(session.sessionFile)
       .catch(() => null);
-    if (!illus) return [];
+    if (!illus) return { items: [], hidden };
     for (const [nodeId, entry] of Object.entries(illus.nodes)) {
       for (const v of Object.values(entry.variants)) {
         const path = `${session.folder}/${v.path}`;
         if (!this.app.vault.getAbstractFileByPath(path)) continue;
+        if (!this.showsIllustration(v)) { hidden++; continue; }
         out.push({
           src: this.app.vault.adapter.getResourcePath(path),
           nodeId,
@@ -2277,7 +2290,7 @@ export class DashboardView extends ItemView {
         });
       }
     }
-    return out;
+    return { items: out, hidden };
   }
 
   /**
@@ -2328,9 +2341,9 @@ export class DashboardView extends ItemView {
     if (!body) return;
     body.empty();
 
+    this.ensureGalleryEntries();
     if (this.galleryEntries === null) {
       body.createDiv({ cls: "ggai-dash-empty", text: "삽화를 불러오는 중…" });
-      void this.loadGalleryEntries();
       return;
     }
     const displayEntries = this.visibleGalleryEntries();
@@ -2482,7 +2495,18 @@ export class DashboardView extends ItemView {
     });
   }
 
-  private async loadGalleryEntries(): Promise<void> {
+  private loadGalleryEntries(): Promise<void> {
+    if (this.galleryLoading) return this.galleryLoading;
+    const run = this.collectGalleryEntries().finally(() => {
+      if (this.galleryLoading === run) this.galleryLoading = null;
+    });
+    this.galleryLoading = run;
+    return run;
+  }
+
+  private async collectGalleryEntries(): Promise<void> {
+    // 모으는 도중 또 바뀌면 끝난 뒤 한 번 더 모은다.
+    this.galleryStale = false;
     const entries: GalleryEntry[] = [];
     for (const { session, scenario } of this.allSessions) {
       const illus = await this.store
@@ -2531,11 +2555,25 @@ export class DashboardView extends ItemView {
     }
     entries.sort((a, b) => b.createdAt - a.createdAt);
     this.galleryEntries = entries;
-    // 아직 갤러리/홈 탭을 보고 있으면 다시 그린다(삽화 스트립·서재 카운트 반영).
-    if (!this.detailFolder && !this.branchSessionFile) {
+    // 아직 갤러리/홈 탭을 보고 있으면 다시 그린다(삽화 스트립·서재 카운트 반영). 보던 스크롤 위치는 지킨다.
+    if (!this.detailFolder && !this.branchSessionFile && !this.editorRoute) {
+      const scrollTop = this.contentEl.scrollTop;
       if (this.activeTab === "gallery") this.renderGalleryTab();
       else if (this.activeTab === "home") this.renderHome();
+      this.contentEl.scrollTop = scrollTop;
     }
+    if (this.galleryStale) {
+      // 모으는 동안 또 바뀌었다 — 이번 집계가 끝난 다음 차례에 다시 모은다.
+      window.setTimeout(() => this.ensureGalleryEntries(), 0);
+    }
+  }
+
+  /**
+   * 대시보드 이미지 표시의 공용 NSFW 판정 — 삽화 하나를 지금 보여도 되는가. 대표 이미지·세션 갤러리
+   * 팝업처럼 삽화 기록에서 바로 고르는 경로는 모두 이것을 거친다(새 경로가 보호를 빠뜨리지 않게).
+   */
+  private showsIllustration(variant: Parameters<typeof isNsfwIllustration>[0]): boolean {
+    return !this.nsfwProtectionActive() || !isNsfwIllustration(variant);
   }
 
   private visibleGalleryEntries(): GalleryEntry[] {
@@ -3161,7 +3199,7 @@ export class DashboardView extends ItemView {
     if (!this.detailFolder) return;
     this.detailSessions = await this.store
       .getSessions(this.detailFolder)
-      .catch(() => []);
+      .catch((): Awaited<ReturnType<typeof this.store.getSessions>> => []);
     // 사라진 세션이 선택에 남지 않게 정리.
     const live = new Set(this.detailSessions.map((s) => s.sessionFile));
     for (const f of Array.from(this.sessionSelection)) {

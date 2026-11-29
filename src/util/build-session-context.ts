@@ -37,7 +37,7 @@ import { REGEX_PLACEMENT } from "../types/regex";
 import { getRegexedString } from "./regex-engine";
 import { collectRegexScripts } from "./regex-scripts";
 import { appendAttachmentContext } from "./chat-attachments";
-import { nodeImageAttachments, appendNovelAttachmentContext, latestPromptAttachments } from "../session/media-contributions";
+import { nodeImageAttachments, novelAttachmentContext, latestPromptAttachments } from "../session/media-contributions";
 import { buildCharacterAssetMacros } from "./character-assets";
 
 /**
@@ -162,6 +162,7 @@ import { buildSessionLog } from "./session-view-logic";
 import { renderLorebookTemplates } from "./lorebook-template";
 import { stripGlobalScope, withGlobalScope } from "./variables";
 import { spansToText } from "./session-text";
+import { novelScanUnits } from "./novel-scan-units";
 import {
   applyChatTurnNames,
   buildNaiFormatSegments,
@@ -515,10 +516,14 @@ export async function planSessionRequest(
   const injections = opts.dryRun
     ? listQrInjections(sessionFile)
     : consumeQrInjections(sessionFile);
-  if (injections.length) {
+  // position=none 은 프롬프트에 넣지 않는다(ST). scan 이 켜진 주입은 로어북 키워드 검색에 쓰인다.
+  const injectedScanTexts = injections.filter((inj) => inj.scan).map((inj) => inj.text);
+  const placedInjections = injections.filter(
+    (inj): inj is typeof inj & { position: Exclude<typeof inj.position, "none"> } => inj.position !== "none");
+  if (placedInjections.length) {
     lorebooks.push({
       meta: defaultLorebookMeta("sillytavern", "빠른 답장 주입", "stella-qr-inject"),
-      entries: injections.map((inj) => ({
+      entries: placedInjections.map((inj) => ({
         ...defaultLorebookEntry("sillytavern"),
         uid: `qr-inject-${inj.id}`,
         name: inj.id,
@@ -622,6 +627,21 @@ export async function planSessionRequest(
       plugin.data.chatImageReactionPromptId,
       plugin.data.mediaPrompts
     )?.prompt ?? "";
+  // 소설 첨부 이미지 설명은 본문과 따로 예산이 잡히는 고정 문맥으로 넣는다(가상 로어북 상시 항목 —
+  // 확장 custom 슬롯·QR /inject 와 같은 기계). 본문 앞에 붙이면 긴 소설에서 가장 먼저 잘린다.
+  if (session.meta.mode !== "chat") {
+    const attachmentContext = novelAttachmentContext(session, leafId, hiddenIds, attachmentPrompt);
+    if (attachmentContext) {
+      contextLorebooks.push({
+        meta: defaultLorebookMeta("sillytavern", "첨부 이미지", "stella-novel-attachments"),
+        entries: [{
+          ...defaultLorebookEntry("sillytavern"),
+          uid: "novel-attachments", name: "", keys: [], content: attachmentContext,
+          constant: true, position: "after_char", order: 0, addMemo: false,
+        }],
+      });
+    }
+  }
   let characterAssets: ReturnType<typeof buildCharacterAssetMacros> | undefined;
   if (
     plugin.isExtensionEnabled("stella:character-assets") &&
@@ -657,6 +677,10 @@ export async function planSessionRequest(
           content: regexMessage(m.content, m.role, log.length - 1 - i),
         }));
 
+  const novelUnits = session.meta.mode === "chat"
+    ? undefined
+    : novelScanUnits(session, leafId,
+      spansToText(hiddenIds.size > 0 ? plugin.store.getSessionSpans(session, leafId) : parentSpans), hiddenIds);
   const v2input: ContextBuilderInputV2 = {
     preset,
     // 그룹 챗이면 시나리오 슬롯 = 이번 발화자의 풀 카드 (그 외엔 호스트 카드).
@@ -702,9 +726,7 @@ export async function planSessionRequest(
               attachmentPrompt,
               regexScripts.length > 0 ? regexMessage : undefined
             )
-        : applyPromptRegex(buildSessionLog([{ author: "ai", text: appendNovelAttachmentContext(
-            spansToText(parentSpans), session, leafId, hiddenIds, attachmentPrompt,
-          ) }], session.meta.mode)),
+        : applyPromptRegex(buildSessionLog([{ author: "ai", text: spansToText(parentSpans) }], session.meta.mode)),
     memory: session.meta.memory,
     authorNote: frameAuthorNote(
       session.meta.authorNote,
@@ -725,7 +747,14 @@ export async function planSessionRequest(
       keywordMatching: lorebookPlus.keywordMatching,
       forcedEntryKeys,
     },
-    turnNumber: Object.keys(session.nodes).length,
+    // 소설의 로어북 스캔 깊이는 노드 단위(AI 생성 한 번 / 이어 쓴 사용자 글 한 덩어리)로 센다.
+    lorebookScanMessages: novelUnits,
+    lorebookScanExtras: injectedScanTexts.length ? injectedScanTexts : undefined,
+    // 로어북 지연·유지·대기의 "턴"은 현재 분기의 메시지 수다(ST chat.length). 모든 분기의 노드 수로
+    // 세면 편집·재생성·다른 분기가 턴을 소모한다.
+    turnNumber: novelUnits
+      ? novelUnits.length
+      : buildChatMessages(session, leafId).filter((m) => m.text.trim()).length,
     maxOutputTokens: settings.params?.maxOutputTokens,
     tokenBudget,
     countTokens: (s) => plugin.ai.countTokens(s, profile.id),
@@ -767,6 +796,17 @@ export async function planSessionRequest(
       }
       output = buildContext(v2input);
     }
+  }
+
+  // ST 처럼 필수 프롬프트(고정 프롬프트·로어북·메모·작가노트)만으로 예산을 다 써 본문이 하나도
+  // 들어가지 못하면 보내지 않는다 — 그대로 보내면 이야기 없이 생성돼 엉뚱한 글이 나온다.
+  const hadHistory = v2input.sessionLog.some((m) => m.content.trim());
+  const keptHistory = output.messages.some((m) => m.contextKind === "history" && m.content.trim());
+  if (hadHistory && !keptHistory) {
+    return {
+      error: "고정 프롬프트·로어북·메모만으로 토큰 예산을 다 써서 본문을 넣을 수 없습니다. " +
+        "최대 컨텍스트를 늘리거나 프롬프트·로어북을 줄여 주세요.",
+    };
   }
 
   const paramsOverride = paramsToOverride(

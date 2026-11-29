@@ -49,10 +49,12 @@ const previous = createBlankSession("story", "scenario", "hello", undefined, "no
   series: { id: "series", name: "story", index: 1 },
 });
 let next: any, opened = false;
+const order: string[] = [];
 const deps: Record<string, unknown> = {
   obsidian: { Notice: class {}, Platform: {} },
   "../util/new-session": newSession, "../util/session-text": sessionText,
   "../session/episode-media": episodeMedia,
+  "../session/seed-command": { seedSessionTail },
   "../util/uuid": { uuidv4: () => "series" },
   "../util/scenario-list-helpers": { defaultSessionName: () => "created" },
   "./session-host": { runAutoQuickRepliesFor: async () => {} },
@@ -71,11 +73,18 @@ async function main() {
       getSession: async () => previous, getSessionSummaries: async () => ({}), getSessions: async () => [],
       patchSessionMetadata, seedSessionTail,
       getSessionDocument: (s: any) => new SessionDocumentCache().read(s, 0),
+      preflightSessionMediaInheritance: async (_source: string, preview: any, map: Record<string, string>) => {
+        order.push("preflight");
+        assert.ok(Object.values(map).every(id => preview.nodes[id]), "preflight sees the same tail");
+      },
       inheritSessionMedia: async (_source: string, _target: string, map: Record<string, string>) => {
+        order.push("inherit");
+        assert.equal(next.meta.series, undefined, "series is attached only after inheritance");
         assert.ok(Object.keys(map).length, "actual workflow passes the ownership map");
         assert.ok(Object.values(map).every(id => next.nodes[id]));
       },
       createSession: async (_folder: string, scenario: string, name: string, seed: string, settings: any, mode: any) => {
+        order.push("create");
         next = createBlankSession(name, scenario, seed, settings, mode);
         return { session: next, sessionFile: "new" };
       },
@@ -84,6 +93,7 @@ async function main() {
   };
   assert.equal(await exported.startNextEpisode(plugin, "story/SESSIONS/old/session.json", 3), true);
   assert.equal(opened, true);
+  assert.deepEqual(order, ["preflight", "create", "inherit"], "media is checked before the new episode exists");
   assert.equal(next.meta.memory, "keep");
   assert.equal(next.meta.series.prevId, previous.meta.id);
   assert.equal(next.meta.series.index, 2);

@@ -20,9 +20,12 @@ export interface QrInjection {
   /** ST `id=` — 같은 id 로 다시 심으면 덮어쓴다. */
   id: string;
   text: string;
-  position: LorebookPosition;
+  /** ST position — before/after/chat 는 그 자리에, none 은 프롬프트에 넣지 않는다(로어북 검색용). */
+  position: LorebookPosition | "none";
   depth: number;
   role: LorebookRole;
+  /** ST scan — 이 글도 로어북 키워드 검색 대상에 넣는다. */
+  scan: boolean;
   /** 다음 생성 한 번 뒤 사라진다 (ST ephemeral). */
   ephemeral: boolean;
 }

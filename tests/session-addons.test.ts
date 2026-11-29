@@ -1,3 +1,4 @@
+import { parseSessionDocument } from "../src/session/parse-session-document";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
@@ -80,7 +81,7 @@ const deps: Record<string, unknown> = {
   "../session/episode-media": episodeMedia, "../session/media-contributions": mediaContributions,
   "../util/character-assets": characterAssets,
   "../session/addon-validity": { assessSessionAddons },
-  "../session/runtime": { SessionRuntime }, "../session/document-cache": { SessionDocumentCache },
+  "../session/runtime": { SessionRuntime }, "../session/parse-session-document": { parseSessionDocument }, "../session/document-cache": { SessionDocumentCache },
   "../session/range-anchor": { SessionRangeSources }, "../session/navigation": { SessionNavigation },
   "../session/generation": { SessionGenerations }, "../session/work-coordinator": { SessionWorkCoordinator },
   "./write-queue": { WriteQueue }, "../types/media": { normalizeSessionTranslations },

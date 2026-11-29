@@ -140,6 +140,10 @@ export interface StellaPluginData {
   mediaPrompts?: MediaPromptLibrary;
   /** 챗 첨부 이미지 반응 프롬프트. 미지정이면 내장 영어 기본값. */
   chatImageReactionPromptId?: string;
+  /** 세션 제목 생성 프롬프트. 미지정이면 내장 기본값. */
+  sessionTitlePromptId?: string;
+  /** QR /impersonate 프롬프트. 미지정이면 내장 기본값. */
+  impersonatePromptId?: string;
   /** 문단 재생성 패널에서 마지막으로 선택한 프롬프트 id. */
   paragraphRegenPromptId?: string;
   /** 문단 재생성 시 세션 컨텍스트(앞뒤 문단+요약) 첨부를 끄는지. 기본 false(첨부). */
@@ -628,7 +632,7 @@ export default class StellaEnginePlugin extends Plugin {
           return;
         }
         const result = await this.proactive.send(sessionFile);
-        if (!result.ok) new Notice(`선채팅 실패: ${result.error}`);
+        if (!result.ok && !result.cancelled) new Notice(`선채팅 실패: ${result.error}`);
       },
     });
 
@@ -1498,11 +1502,16 @@ export default class StellaEnginePlugin extends Plugin {
    * 열려 있는 세션 뷰의 미저장 본문 편집을 store 에 커밋한다.
    * convert=false 는 분기 이동·제목 변경처럼 초안만 보존하고 AI 변환은 하지 않는 경로다.
    */
+  /**
+   * 열린 세션창의 미저장 편집을 확정한다. 기본은 **확정만** 하고 양방향 초고를 AI 로 변환하지 않는다 —
+   * QR·선채팅·다음화처럼 사용자가 생성을 요청하지 않은 경로가 이 함수를 부른다(회귀 규칙: 시키지 않은
+   * 순간에 AI 호출 금지). 사용자가 시작한 미리보기처럼 변환이 필요한 곳만 `{ convert: true }` 를 넘긴다.
+   */
   async flushSessionEdits(sessionFile: string, opts?: { convert?: boolean }): Promise<void> {
     for (const leaf of getSessionHostLeaves(this.app.workspace)) {
       const view = leaf.view;
       if (isSessionHostView(view) && view.getSessionFile() === sessionFile) {
-        await view.flushPendingEdits(opts);
+        await view.flushPendingEdits({ ...opts, convert: opts?.convert === true });
       }
     }
   }
@@ -2195,6 +2204,8 @@ export default class StellaEnginePlugin extends Plugin {
     // detachLeavesOfType 호출은 사용자 레이아웃을 해치는 안티패턴이라 하지 않음.
     document.body.removeClass("ggai-stella-panel-active");
     document.body.style.removeProperty("--ggai-toolbar-bottom-gap");
+    // 폰 창은 플러그인 수명에 묶는다 — 끄거나 업데이트한 뒤 남은 창이 옛 데이터로 문자 파일을 덮지 않게.
+    this.phoneOverlay?.close();
     this.ai?.stop();
   }
 }

@@ -22,6 +22,19 @@ export interface NoteWidgetHandlers {
   onDelete(note: SessionNote): void;
 }
 
+/**
+ * 풀에서 다시 쓰는 위젯의 내용을 노트에 맞춘다. 같은 ID 의 내용이 바뀌어도(외부 편집) 펼침 상태는
+ * 그대로 두고, 펼쳐져 있으면 높이를 다시 맞춘다. 소설·챗이 함께 쓴다.
+ */
+export function updateNoteWidgetEl(el: HTMLElement, note: SessionNote): void {
+  el.querySelector(".ggai-note-head")?.setAttribute("aria-label", note.title || "노트");
+  el.querySelector(".ggai-note-title")?.setAttribute("data-title", note.title || "노트");
+  const body = el.querySelector<HTMLTextAreaElement>(".ggai-note-body");
+  if (!body || body.value === note.body) return;
+  body.value = note.body;
+  if (el.classList.contains("is-open")) fitNoteHeight(body);
+}
+
 export function createNoteWidgetEl(
   note: SessionNote,
   handlers: NoteWidgetHandlers

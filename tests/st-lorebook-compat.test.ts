@@ -13,6 +13,9 @@ import { buildContext } from "../src/util/context-builder";
 import { buildDefaultPromptPreset } from "../src/util/default-prompt-preset";
 import { applyMacros } from "../src/util/macros";
 import type { StellaLorebook, StellaLorebookEntry } from "../src/types/lorebook";
+import { novelScanUnits } from "../src/util/novel-scan-units";
+import { createBlankSession } from "../src/util/new-session";
+import * as sessionText from "../src/util/session-text";
 
 // 1) world_info_position 0~7 과 world_info_logic 0~3 을 그대로 가져오고 그대로 내보낸다.
 const positions = ["before_char", "after_char", "before_author_note", "after_author_note",
@@ -98,17 +101,51 @@ const enhance = prompt.prompts.find((p) => p.identifier === "enhanceDefinitions"
 assert.equal(enhance?.kind, "text");
 assert.equal((enhance as { content: string }).content, "정의를 보강하라");
 
-// 7) 소설은 본문 전체가 메시지 하나다. 스캔 깊이는 문단 수로 세어, 1장에 한 번 나온 키워드는 켜지지 않는다.
+// 7) 소설의 스캔 깊이는 노드 단위 — AI 생성 한 번이 한 단위, 이어 쓴 사용자 글은 한 덩어리, 편집은 단위를 만들지 않는다.
+const novel = createBlankSession("소설", "scenario", "옛마을을 떠났다.");
+const appendNode = (id: string, parent: string, kind: any, text: string, author: "ai" | "user") => {
+  novel.nodes[id] = { id, parent, kind, createdAt: 1, patches: [{ op: "append", spans: [{ author, text }] }] };
+};
+appendNode("a1", novel.meta.rootId, "ai-continue", " AI 하나.", "ai");
+appendNode("u1", "a1", "user-write", " 사용자", "user");
+appendNode("u2", "u1", "user-write", " 이어 씀.", "user");   // 자동 저장으로 나뉜 같은 덩어리
+novel.nodes.e1 = { id: "e1", parent: "u2", kind: "user-edit", createdAt: 1,
+  patches: [{ op: "replace", from: 0, to: 3, spans: [{ author: "user", text: "옛 마을" }] }] }; // 1장 오타 수정
+appendNode("a2", "e1", "ai-continue", " AI 둘.", "ai");
+appendNode("a3", "a2", "ai-continue", " AI 셋.", "ai");
+const novelText = sessionText.spansToText(sessionText.buildSpans(novel, "a3"));
+const units = novelScanUnits(novel, "a3", novelText);
+assert.deepEqual(units, ["옛 마을을 떠났다.", " AI 하나.", " 사용자 이어 씀.", " AI 둘.", " AI 셋."], "node-based scan units");
+assert.deepEqual(novelScanUnits(novel, "a3", novelText, new Set(["a2"])), ["옛 마을을 떠났다.", " AI 하나.", " 사용자 이어 씀.", " AI 셋."], "hidden node units are not scanned");
 const novelLore: StellaLorebook = { ...book, meta: { ...book.meta, scanDepth: null }, entries: [
-  { ...book.entries[1], uid: "town", keys: ["옛마을"], content: "옛마을 설정", probability: 100, selective: false, scanDepth: null, name: "" },
+  { ...book.entries[1], uid: "town", keys: ["옛 마을"], content: "옛마을 설정", probability: 100, selective: false, scanDepth: null, name: "" },
 ] };
-const body = (first: string, last: string) => [first, ...Array.from({ length: 10 }, (_, i) => "문단 " + i), last].join("\n");
-const novelOut = (text: string) => buildContext({
+const novelOut = (depth: number | null) => buildContext({
   preset: buildDefaultPromptPreset("Default"), scenario: { name: "캐릭터", description: "설명" },
-  persona: { name: "유저", description: "" }, lorebooks: [novelLore], mode: "novel",
-  sessionLog: [{ role: "assistant", content: text }], tokenBudget: 100000, countTokens: (s) => Math.ceil(s.length / 4),
-});
-assert.ok(!novelOut(body("옛마을을 떠났다.", "끝")).messages.some((m) => m.content.includes("옛마을 설정")), "keyword only in chapter 1 stays off");
-assert.ok(novelOut(body("시작", "다시 옛마을이다.")).messages.some((m) => m.content.includes("옛마을 설정")), "keyword in recent paragraphs activates");
+  persona: { name: "유저", description: "" }, lorebooks: [{ ...novelLore, meta: { ...novelLore.meta, scanDepth: depth } }], mode: "novel",
+  sessionLog: [{ role: "assistant", content: novelText }], lorebookScanMessages: units,
+  tokenBudget: 100000, countTokens: (s) => Math.ceil(s.length / 4),
+}).messages.some((m) => m.content.includes("옛마을 설정"));
+assert.equal(novelOut(null), false, "default depth 4 does not reach chapter 1 five units back");
+assert.equal(novelOut(5), true, "scan depth 5 reaches it");
 
-console.log("st-lorebook-compat: positions/logic round trip, regex & Korean whole words, card extensions, AN/outlet placement, Enhance Definitions passed");
+// 8) 시간 효과(ST timedWorldInfo): 켜진 시점의 메시지 수 기준. 재생성(메시지 수 그대로)은 턴을 소모하지 않고,
+//    유지(sticky)가 끝난 뒤부터 대기(cooldown)가 시작된다.
+{
+  const timed: StellaLorebook = { ...book, entries: [{ ...book.entries[1], uid: "t", keys: ["용"], probability: 100,
+    selective: false, sticky: 2, cooldown: 1, delay: 0, scanDepth: null }] };
+  const states = new Map();
+  const hit = (turn: number, text: string) =>
+    matchLorebookEntries([timed], { recentMessages: [text], turnNumber: turn, timingStates: states }).length === 1;
+  assert.equal(hit(5, "용"), true, "activates by keyword");
+  assert.equal(hit(5, "없음"), false, "same message count (regen) does not ride the sticky");
+  assert.equal(hit(5, "용"), true);
+  assert.equal(hit(6, "없음"), true, "sticky keeps it on the next message");
+  assert.equal(hit(7, "용"), false, "cooldown starts when sticky ends");
+  assert.equal(hit(8, "용"), true, "after cooldown it can activate again");
+  const delayed: StellaLorebook = { ...book, entries: [{ ...timed.entries[0], uid: "d", sticky: 0, cooldown: 0, delay: 3 }] };
+  assert.equal(matchLorebookEntries([delayed], { recentMessages: ["용"], turnNumber: 2 }).length, 0, "delay counts messages");
+  assert.equal(matchLorebookEntries([delayed], { recentMessages: ["용"], turnNumber: 3 }).length, 1);
+}
+
+console.log("st-lorebook-compat: positions/logic round trip, regex & Korean whole words, card extensions, AN/outlet placement, Enhance Definitions, novel node scan units passed");

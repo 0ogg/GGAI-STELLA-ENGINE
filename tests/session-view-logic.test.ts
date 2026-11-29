@@ -31,7 +31,6 @@ import {
   parseLorebookSelectionResponse,
 } from "../src/util/lorebook-ai-select";
 import { paramsToOverride } from "../src/util/generation-params";
-import { planStreamTail } from "../src/util/stream-tail";
 import { buildSummaryPrompt } from "../src/util/generate-summary";
 import { applyMacros } from "../src/util/macros";
 import { normalizeMessagesForChat } from "../src/util/normalize-messages";
@@ -70,11 +69,6 @@ import { buildSpans, spansToText } from "../src/util/session-text";
 import { generatorSpanRanges, textBetweenNodes } from "../src/util/node-segments";
 import {
   buildBodyRuns,
-  commonRunPrefix,
-  commonRunSuffix,
-  runStartOffsets,
-  runsTailTextLength,
-  runsTextLength,
 } from "../src/util/body-runs";
 import {
   buildChatLog,
@@ -1038,7 +1032,8 @@ const asyncTests: Promise<void>[] = [];
     countTokens: (s) => s.length,
   });
   assert.equal(second.matchedLorebookEntries.includes("Sticky dragon"), true);
-  assert.equal(second.updatedTimingStates?.["lb:entry-0"]?.stickyRemaining, 1);
+  // 남은 턴은 깎아 저장하지 않는다 — 켜진 시점(10)과 유지 길이(2)로 계산한다(ST timedWorldInfo).
+  assert.deepEqual(second.updatedTimingStates?.["lb:entry-0"], { lastActivatedAt: 10, stickyRemaining: 2, cooldownRemaining: 0 });
 }
 
 {
@@ -1196,7 +1191,7 @@ const asyncTests: Promise<void>[] = [];
     countTokens: (s) => s.length,
   });
   assert.equal(second.matchedLorebookEntries.includes("Cooldown constant"), false);
-  assert.equal(second.updatedTimingStates?.["lb:entry-0"]?.cooldownRemaining, 1);
+  assert.deepEqual(second.updatedTimingStates?.["lb:entry-0"], { lastActivatedAt: 10, stickyRemaining: 0, cooldownRemaining: 2 });
 }
 
 {
@@ -2997,58 +2992,6 @@ const asyncTests: Promise<void>[] = [];
   assert.ok(runs[0].cls.includes("ggai-span-ai"));
   assert.ok(runs[4].cls.includes("ggai-span-user"));
 
-  // 이어쓰기 = 끝에 붙기. 앞 런은 하나도 안 바뀌므로 다시 그릴 지점은 맨 끝.
-  const appended = buildBodyRuns(
-    [...spans, { author: "ai", text: "\n이어 쓴 문장." }],
-    []
-  );
-  const keep = commonRunPrefix(runs, appended);
-  assert.equal(keep, runs.length, "이어쓰기는 기존 런을 그대로 유지해야 한다");
-  assert.equal(
-    runsTextLength(appended, keep),
-    spans.map((s) => s.text).join("").length
-  );
-
-  // 재생성 = 마지막 턴만 교체. 그 턴 앞까지는 유지된다.
-  const regen = buildBodyRuns(
-    [spans[0], { author: "user", text: "\n다시 쓴 줄." }],
-    []
-  );
-  const keepRegen = commonRunPrefix(runs, regen);
-  assert.equal(keepRegen, 4, "바뀐 문단 직전까지만 유지");
-  assert.equal(runsTextLength(regen, keepRegen), "첫 문단.\n두 번째 문단.\n".length);
-
-  // 가운데만 바뀌면(문단 재생성) 앞뒤 공통 부분이 모두 살아남는다.
-  const middle = buildBodyRuns(
-    [
-      { author: "ai", text: "첫 문단.\n고쳐 쓴 문단." },
-      { author: "user", text: "\n내가 쓴 줄." },
-    ],
-    []
-  );
-  const mHead = commonRunPrefix(runs, middle);
-  const mTail = commonRunSuffix(runs, middle, mHead);
-  assert.equal(mHead, 2, "앞 문단 + 간격은 그대로");
-  assert.equal(mTail, 2, "뒤 간격 + 마지막 문단도 그대로");
-  assert.equal(runsTailTextLength(runs, mTail), "\n내가 쓴 줄.".length);
-
-  // {{user}} 등 매크로 표시값 변경 = 런 구조는 그대로, 흩어진 몇 개만 다르다.
-  const before = buildBodyRuns(
-    [{ author: "ai", text: "철수야.\n어이 철수.\n딴 얘기." }],
-    []
-  );
-  const after = buildBodyRuns(
-    [{ author: "ai", text: "김철수야.\n어이 김철수.\n딴 얘기." }],
-    []
-  );
-  assert.equal(before.length, after.length, "이름만 바뀌면 런 개수는 같다");
-  const changed = before
-    .map((r, i) => (r.text === after[i].text ? -1 : i))
-    .filter((i) => i >= 0);
-  assert.deepEqual(changed, [0, 2], "이름이 든 문단만 다시 그리면 된다");
-  // 그 자리들의 시작 offset 은 옛 계획 기준으로 잡는다(뒤에서 앞으로 고치는 이유).
-  assert.deepEqual(runStartOffsets(before).slice(0, 3), [0, 4, 5]);
-
   // 숨김 구간은 글자를 그대로 두고 클래스만 바뀐다 — 텍스트 합은 불변.
   const hidden = buildBodyRuns(spans, [{ from: 0, to: 4 }]);
   assert.equal(
@@ -3056,7 +2999,6 @@ const asyncTests: Promise<void>[] = [];
     spans.map((s) => s.text).join("")
   );
   assert.ok(hidden[0].cls.includes("ggai-span-nosend"));
-  assert.equal(commonRunPrefix(runs, hidden), 0, "숨김이 바뀌면 그 지점부터 다시");
 }
 
 void Promise.all(asyncTests)
@@ -3522,7 +3464,7 @@ void Promise.all(asyncTests)
       swipe_info: [],
     },
     // 시스템 알림(UI 메시지)은 대화에 들어가지 않는다.
-    { name: "System", is_user: false, is_system: true, mes: "무시될 알림" },
+    { name: "System", is_user: false, is_system: true, mes: "무시될 알림", extra: { type: "generic" } },
     { name: "유리", is_user: true, mes: "안녕하세요." },
     {
       name: "스텔라",
@@ -3537,6 +3479,13 @@ void Promise.all(asyncTests)
   assert.equal(isSillyTavernChat(jsonl), true);
   const parsedFile = parseSillyTavernChat(jsonl);
   assert.equal(parsedFile.messages.length, 3, "시스템 메시지는 제외");
+  // ST '메시지 숨기기'(is_system, 안내 종류 없음)는 버리지 않고 숨김 상태로 가져온다.
+  const hiddenParsed = parseSillyTavernChat([
+    JSON.stringify({ user_name: "유리", character_name: "스텔라" }),
+    JSON.stringify({ name: "유리", is_user: true, is_system: true, mes: "숨긴 말" }),
+    JSON.stringify({ name: "스텔라", is_user: false, mes: "보이는 말" }),
+  ].join("\n"));
+  assert.deepEqual(hiddenParsed.messages.map((m) => m.hidden === true), [true, false], "숨긴 메시지 보존");
 
   const builtFile = buildChatImportSession(parsedFile, "chat", 1000);
   // 임포트 결과는 **세션 생성 첫 쓰기**에 그대로 들어간다 — 저장/재로딩 왕복 후에도
@@ -4219,25 +4168,18 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
   ]);
   assert.deepEqual(collectStylePairs(baseline, tr, 0), []);
 
-  // 포맷 — 빈 쌍은 빈 문자열(첨부 없음), 방향별 안내 한 줄.
-  assert.equal(formatStylePairs([], "koToEn"), "");
-  const block = formatStylePairs(
-    [{ en: "Gamma en.", ko: "감마 한국어." }],
-    "enToKo"
-  );
-  assert.ok(block.includes('"ko":"감마 한국어."'));
-  // 방향별 안내는 따라야 할 쪽을 가리킨다 (enToKo = 저자 목소리, koToEn = 원고 목소리).
-  assert.ok(block.includes("author's own voice"));
-  const koToEn = formatStylePairs(
-    [{ en: "Gamma en.", ko: "감마 한국어." }],
-    "koToEn"
-  );
-  assert.ok(koToEn.includes("manuscript voice"));
-  assert.notEqual(koToEn, block);
+  // 포맷 — 빈 쌍은 빈 문자열(첨부 없음). 데이터만 만들고 안내문은 편집 가능한 프롬프트에 둔다.
+  assert.equal(formatStylePairs([]), "");
+  const block = formatStylePairs([{ en: "Gamma en.", ko: "감마 한국어." }]);
+  assert.deepEqual(JSON.parse(block), [{ ko: "감마 한국어.", en: "Gamma en." }], "숨은 지시문 없이 데이터만");
+  const { DEFAULT_MEDIA_PROMPTS } =
+    require("../src/util/default-media-prompts") as typeof import("../src/util/default-media-prompts");
+  assert.ok(DEFAULT_MEDIA_PROMPTS.proConvert[0].prompt.includes("{{pairs}}"), "문체 예시 안내는 기본 프롬프트에 보인다");
+  assert.ok(DEFAULT_MEDIA_PROMPTS.translation[0].prompt.includes("{{pairs}}"));
   // 언어를 못박지 않는다 — 출력 언어는 원고(context)가 정한다. 하드코딩 회귀 방지.
   const { PRO_CONVERT_IO_INSTRUCTIONS } =
     require("../src/util/pro-convert") as typeof import("../src/util/pro-convert");
-  for (const text of [block, koToEn, PRO_CONVERT_IO_INSTRUCTIONS]) {
+  for (const text of [block, PRO_CONVERT_IO_INSTRUCTIONS]) {
     assert.ok(!/\bEnglish\b|\bKorean\b/.test(text));
   }
 }
@@ -4932,68 +4874,3 @@ function makeFakePng(): Uint8Array {
   ]);
 }
 
-// ── 스트리밍 tail: 매 조각마다 "쓰고 있는 한 줄"만 다시 그린다 — stream-tail.ts ──
-//
-// 회귀 대상: 조각이 올 때마다 tail 전체를 지웠다 다시 만들던 방식.
-// 비용이 생성 길이의 제곱으로 늘고, 지운 순간 높이가 0 이 되어 스크롤이 튀었다.
-{
-  // 스트리밍을 그대로 재생하며, 실제 렌더가 하는 것과 같은 순서로 조각을 굳힌다.
-  const replay = (chunks: string[]) => {
-    let prev = "";
-    let committed = 0;
-    let frozen = ""; // 굳혀 그린 것 (다시 안 건드림)
-    let open = ""; // 지금 쓰고 있는 줄 (매번 다시 그림)
-    let resets = 0;
-    let redrawn = 0; // 다시 그린 총 글자 수 = 실제 DOM 작업량
-    let text = "";
-    for (const chunk of chunks) {
-      text = text.startsWith(prev) || prev === "" ? text + chunk : chunk;
-      const plan = planStreamTail(prev, committed, text);
-      if (plan.reset) {
-        resets++;
-        frozen = "";
-        committed = 0;
-      }
-      if (plan.commitTo > plan.commitFrom) {
-        frozen += text.slice(plan.commitFrom, plan.commitTo);
-        committed = plan.commitTo;
-      }
-      open = text.slice(plan.openFrom);
-      redrawn += open.length;
-      prev = text;
-    }
-    return { shown: frozen + open, resets, redrawn, committed };
-  };
-
-  // 화면에 보이는 결과는 옛 방식(매번 전문 재생성)과 글자 단위로 같아야 한다.
-  const story = "그는 고개를 들었다.\n*무언가 잘못됐다.*\n아무도 답하지 않았다.";
-  const chunks = story.match(/.{1,3}/gs) ?? [];
-  const run = replay(chunks);
-  assert.equal(run.shown, story, "덧붙이기만 해도 표시 결과는 전문과 같다");
-  assert.equal(run.resets, 0, "뒤에 붙기만 하면 통째로 다시 그리지 않는다");
-
-  // 비용: 다시 그리는 양이 "지금 쓰는 줄" 길이로 묶여, 생성이 길어져도 안 터진다.
-  const longest = Math.max(...story.split("\n").map((l) => l.length));
-  assert.ok(
-    run.redrawn <= chunks.length * (longest + 1),
-    "다시 그리는 양은 줄 길이에 묶인다 (제곱으로 늘지 않는다)"
-  );
-
-  // 줄바꿈이 지나간 줄은 굳는다 — 그 뒤로는 그 구간을 건드리지 않는다.
-  assert.equal(
-    run.committed,
-    story.lastIndexOf("\n") + 1,
-    "마지막 줄바꿈까지가 굳은 구간"
-  );
-
-  // 되받아쓰기 앵커 판정으로 표시량이 되돌아가면(생성 초반) 그때만 처음부터 다시.
-  const shrink = planStreamTail("앞 문장을 받아썼다. 이어서", 0, "이어서");
-  assert.equal(shrink.reset, true, "앞이 달라지면 굳힌 것을 버린다");
-  assert.equal(shrink.commitFrom, 0);
-
-  // 한 줄 안에서 글자만 늘어나는 동안은 굳힐 것이 없다(닫는 `**` 를 기다리는 구간).
-  const midLine = planStreamTail("**굵게", 0, "**굵게 되는");
-  assert.equal(midLine.reset, false);
-  assert.equal(midLine.commitTo, midLine.commitFrom, "줄이 안 끝나면 굳히지 않는다");
-  assert.equal(midLine.openFrom, 0, "그 줄 전체를 다시 그려 표시가 제때 바뀐다");
-}

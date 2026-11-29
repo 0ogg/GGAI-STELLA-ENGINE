@@ -14,7 +14,6 @@ import { NextEpisodeModal } from "../next-episode-modal";
 import type { SessionListItem } from "../../util/scan-sessions";
 import { EditGuard } from "../edit-guard";
 import { LorebookSelectModal } from "../lorebook-select-modal";
-import { getSessionHostLeaves, isSessionHostView } from "../session-host";
 import { renderMediaPromptPicker } from "./media-prompt-panel";
 
 const DEBOUNCE_MS = 400;
@@ -22,7 +21,6 @@ const DEBOUNCE_MS = 400;
 export interface ScenarioSectionUiState {
   sessionFieldsCollapsed: boolean;
   sessionLorebookCollapsed: boolean;
-  formCollapsed: boolean;
   seriesCollapsed: boolean;
 }
 
@@ -48,10 +46,6 @@ export class ScenarioSection {
   private authorNoteTemplateAreaEl: HTMLElement | null = null;
   private sessionFieldsCollapsed = false;
   private sessionFieldsBodyEl: HTMLElement | null = null;
-  private formEls: Partial<Record<ScenarioField, HTMLTextAreaElement>> = {};
-  private formCollapsed = true;
-  private formBodyEl: HTMLElement | null = null;
-  private formHeaderEl: HTMLElement | null = null;
   private sessionLorebookCollapsed = true;
   private sessionLorebookBodyEl: HTMLElement | null = null;
   private seriesCollapsed = false;
@@ -59,8 +53,6 @@ export class ScenarioSection {
   /** 시리즈 화 목록 영역 — 부분 갱신용. */
   private seriesAreaEl: HTMLElement | null = null;
 
-  /** 시나리오 폼 안의 로어북 영역 — 부분 갱신용. */
-  private lorebookAreaEl: HTMLElement | null = null;
   /** 메모리/작가노트 옆의 "이 세션의 로어북" 영역 — 부분 갱신용. */
   private sessionLorebookAreaEl: HTMLElement | null = null;
   private lorebooks: LorebookListItem[] = [];
@@ -69,8 +61,6 @@ export class ScenarioSection {
 
   private sessionSaveTimer: number | null = null;
   private sessionPending: { memory?: string; authorNote?: string } = {};
-  private scenarioSaveTimer: number | null = null;
-  private scenarioPending: Partial<Record<ScenarioField, string>> = {};
   /** 조합/포커스/자기저장 공용 가드 — 복붙 금지, edit-guard.ts 참조. */
   private guard = new EditGuard();
 
@@ -89,9 +79,6 @@ export class ScenarioSection {
     if (uiState?.sessionLorebookCollapsed !== undefined) {
       this.sessionLorebookCollapsed = uiState.sessionLorebookCollapsed;
     }
-    if (uiState?.formCollapsed !== undefined) {
-      this.formCollapsed = uiState.formCollapsed;
-    }
     if (uiState?.seriesCollapsed !== undefined) {
       this.seriesCollapsed = uiState.seriesCollapsed;
     }
@@ -101,7 +88,6 @@ export class ScenarioSection {
     return {
       sessionFieldsCollapsed: this.sessionFieldsCollapsed,
       sessionLorebookCollapsed: this.sessionLorebookCollapsed,
-      formCollapsed: this.formCollapsed,
       seriesCollapsed: this.seriesCollapsed,
     };
   }
@@ -110,12 +96,10 @@ export class ScenarioSection {
   setCollapsed(v: boolean): void {
     this.sessionFieldsCollapsed = v;
     this.sessionLorebookCollapsed = v;
-    this.formCollapsed = v;
     this.seriesCollapsed = v;
     for (const body of [
       this.sessionFieldsBodyEl,
       this.sessionLorebookBodyEl,
-      this.formBodyEl,
       this.seriesBodyEl,
     ]) {
       if (!body) continue;
@@ -137,7 +121,6 @@ export class ScenarioSection {
     void (async () => {
       await this.resolveActive();
       if (same) {
-        this.renderLorebookArea();
         this.renderSessionLorebookArea();
       } else {
         this.render();
@@ -176,11 +159,6 @@ export class ScenarioSection {
       this.sessionSaveTimer = null;
       void this.persistSessionNow();
     }
-    if (this.scenarioSaveTimer != null) {
-      window.clearTimeout(this.scenarioSaveTimer);
-      this.scenarioSaveTimer = null;
-      void this.persistScenarioNow();
-    }
   }
 
   // ─── load ──────────────────────────────────────────────────────────
@@ -200,7 +178,7 @@ export class ScenarioSection {
       }
     }
     this.session = await this.plugin.store.refreshSession(this.activeSessionFile);
-    this.lorebooks = await this.plugin.store.refreshLorebooks().catch(() => []);
+    this.lorebooks = await this.plugin.store.refreshLorebooks().catch((): Awaited<ReturnType<typeof this.plugin.store.refreshLorebooks>> => []);
     this.groupMemberLore = await this.computeGroupMemberLore();
   }
 
@@ -217,7 +195,7 @@ export class ScenarioSection {
       .getGroupById(session.meta.groupId)
       .catch(() => null);
     if (!gi) return [];
-    const scenarios = await this.plugin.store.getScenarios().catch(() => []);
+    const scenarios = await this.plugin.store.getScenarios().catch((): Awaited<ReturnType<StellaEnginePlugin["store"]["getScenarios"]>> => []);
     const byId = new Map(
       scenarios.map(
         (i) => [i.scenario.data?.extensions?.stella?.id, i] as const
@@ -266,9 +244,8 @@ export class ScenarioSection {
 
   /** 외부에서 로어북 목록이 바뀌었을 때 — 두 영역 모두 부분 갱신. */
   async refreshLorebooks(): Promise<void> {
-    this.lorebooks = await this.plugin.store.refreshLorebooks().catch(() => []);
+    this.lorebooks = await this.plugin.store.refreshLorebooks().catch((): Awaited<ReturnType<typeof this.plugin.store.refreshLorebooks>> => []);
     this.groupMemberLore = await this.computeGroupMemberLore();
-    this.renderLorebookArea();
     this.renderSessionLorebookArea();
   }
 
@@ -280,12 +257,8 @@ export class ScenarioSection {
     this.authorNoteEl = null;
     this.authorNoteTemplateAreaEl = null;
     this.sessionFieldsBodyEl = null;
-    this.formEls = {};
-    this.formBodyEl = null;
-    this.formHeaderEl = null;
     this.sessionLorebookAreaEl = null;
     this.sessionLorebookBodyEl = null;
-    this.lorebookAreaEl = null;
     this.seriesBodyEl = null;
     this.seriesAreaEl = null;
 
@@ -868,150 +841,6 @@ export class ScenarioSection {
     }
   }
 
-  private renderScenarioForm(): void {
-    const form = this.root.createDiv({ cls: "ggai-collapsible" });
-
-    const header = form.createDiv({ cls: "ggai-section-header is-clickable" });
-    header.createSpan({ cls: "ggai-section-title", text: "시나리오" });
-    header.setAttr("role", "button");
-    header.setAttr("tabindex", "0");
-    header.setAttr("aria-expanded", String(!this.formCollapsed));
-    const toggle = () => {
-      this.formCollapsed = !this.formCollapsed;
-      this.formBodyEl?.toggleClass("is-collapsed", this.formCollapsed);
-      header.setAttr("aria-expanded", String(!this.formCollapsed));
-    };
-    header.addEventListener("click", toggle);
-    header.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" && e.key !== " ") return;
-      e.preventDefault();
-      toggle();
-    });
-    this.formHeaderEl = header;
-
-    const body = form.createDiv({ cls: "ggai-scenario-form-body" });
-    body.toggleClass("is-collapsed", this.formCollapsed);
-    this.formBodyEl = body;
-
-    if (!this.scenario || !this.scenarioFile) {
-      body.createDiv({
-        cls: "ggai-detail-empty",
-        text: "시나리오를 찾을 수 없습니다.",
-      });
-      return;
-    }
-
-    // 복사 버튼
-    const actions = body.createDiv({ cls: "ggai-scenario-form-actions" });
-    const copyBtn = actions.createEl("button", {
-      cls: "ggai-btn",
-      text: "복제 (현재 세션을 새 시나리오로)",
-    });
-    copyBtn.addEventListener("click", () => void this.handleCopy());
-
-    // 로어북 영역 — 기본 1개 + 추가 N개. 부분 갱신을 위해 별도 컨테이너.
-    this.lorebookAreaEl = body.createDiv({ cls: "ggai-scenario-lorebooks" });
-    this.renderLorebookArea();
-
-    const data = this.scenario.data;
-    for (const f of SCENARIO_FIELDS) {
-      const initial = ((data as any)[f.key] as string | undefined) ?? "";
-      const el = this.makeTextField(
-        body,
-        f.label,
-        null,
-        initial,
-        (v) => this.queueScenario(f.key, v),
-        f.rows
-      );
-      this.formEls[f.key] = el;
-    }
-  }
-
-  /**
-   * 시나리오 폼 안의 "기본 로어북" 드롭다운 + "추가 로어북" 체크리스트.
-   * 기본으로 선택된 책은 추가 리스트에서 제외 (중복 방지 + UX 단순).
-   */
-  private renderLorebookArea(): void {
-    const wrap = this.lorebookAreaEl;
-    if (!wrap || !this.scenario) return;
-    wrap.empty();
-
-    const ext = this.scenario.data.extensions?.stella;
-    const defaultId = ext?.defaultLorebookId ?? "";
-    const extraIds = new Set(ext?.extraLorebookIds ?? []);
-
-    // 기본 로어북 드롭다운
-    const defWrap = wrap.createDiv({ cls: "ggai-text-field" });
-    defWrap.createDiv({ cls: "ggai-text-field-label", text: "기본 로어북" });
-    const select = defWrap.createEl("select", { cls: "ggai-select" });
-    const noneOpt = select.createEl("option", { text: "(없음)" });
-    noneOpt.value = "";
-    if (!defaultId) noneOpt.selected = true;
-    for (const item of this.lorebooks) {
-      const meta = item.lorebook.meta;
-      const opt = select.createEl("option", {
-        text: meta.name || "(이름 없음)",
-      });
-      opt.value = meta.id;
-      if (meta.id === defaultId) opt.selected = true;
-    }
-    select.addEventListener("change", () =>
-      void this.handleSetDefaultLorebook(select.value)
-    );
-
-    // 추가 로어북 — 클릭하면 모달에서 선택 (기본 로어북은 제외).
-    wrap.createDiv({ cls: "ggai-text-field-label", text: "추가 로어북" });
-    const count = extraIds.size;
-    const btn = wrap.createEl("button", {
-      cls: "ggai-preset-btn ggai-media-lorebook-btn",
-      text: count > 0 ? `로어북 ${count}개 선택됨` : "로어북 선택",
-    });
-    if (count > 0) btn.addClass("is-active");
-    btn.addEventListener("click", () => {
-      void LorebookSelectModal.open(this.plugin, [...extraIds], {
-        title: "추가 로어북 선택",
-        excludeIds: defaultId ? [defaultId] : [],
-      }).then((ids) => {
-        if (ids) void this.handleSetExtraLorebooks(ids);
-      });
-    });
-  }
-
-  private async handleSetDefaultLorebook(id: string): Promise<void> {
-    const file = this.scenarioFile;
-    const scenario = this.scenario;
-    if (!file || !scenario) return;
-    const ext = ensureStellaExt(scenario);
-    ext.defaultLorebookId = id || undefined;
-    // default 로 옮긴 책이 extra 에 있었다면 제거 (중복 방지).
-    if (id && Array.isArray(ext.extraLorebookIds)) {
-      ext.extraLorebookIds = ext.extraLorebookIds.filter((x) => x !== id);
-    }
-    try {
-      await this.plugin.store.saveScenario(file, scenario);
-      this.renderLorebookArea(); // 추가 리스트에서 default 제외 반영
-    } catch (err) {
-      console.warn("[GGAI Stella] 기본 로어북 저장 실패:", err);
-      new Notice(`저장 실패: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  private async handleSetExtraLorebooks(ids: string[]): Promise<void> {
-    const file = this.scenarioFile;
-    const scenario = this.scenario;
-    if (!file || !scenario) return;
-    const ext = ensureStellaExt(scenario);
-    ext.extraLorebookIds = ids.length > 0 ? ids : undefined;
-    try {
-      await this.plugin.store.saveScenario(file, scenario);
-      this.renderLorebookArea(); // 버튼 카운트 갱신
-    } catch (err) {
-      console.warn("[GGAI Stella] 추가 로어북 저장 실패:", err);
-      new Notice(`저장 실패: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
   private makeTextField(
     parent: HTMLElement,
     label: string,
@@ -1066,8 +895,9 @@ export class ScenarioSection {
     try {
       // 펜딩 저장 먼저 — 미저장 메모리/작가노트가 컨텍스트에 반영되도록.
       this.flush();
-      // 세션창의 미저장 본문 편집도 커밋 — 미리보기 = 실제 전송본 불변식.
-      await this.plugin.flushSessionEdits(file);
+      // 세션창의 미저장 본문 편집도 커밋 — 미리보기 = 실제 전송본 불변식. 사용자가 연 미리보기라
+      // 양방향 초고 변환도 함께 한다(생성과 같은 전송본).
+      await this.plugin.flushSessionEdits(file, { convert: true });
       const result = await buildSessionContextDryRun(this.plugin, file);
       if ("error" in result) {
         new Notice(result.error);
@@ -1114,99 +944,9 @@ export class ScenarioSection {
 
   // ─── scenario field save ───────────────────────────────────────────
 
-  private queueScenario(key: ScenarioField, value: string): void {
-    this.scenarioPending[key] = value;
-    if (this.scenarioSaveTimer != null) window.clearTimeout(this.scenarioSaveTimer);
-    this.scenarioSaveTimer = window.setTimeout(() => {
-      this.scenarioSaveTimer = null;
-      void this.persistScenarioNow();
-    }, DEBOUNCE_MS);
-  }
-
-  private async persistScenarioNow(): Promise<void> {
-    const file = this.scenarioFile;
-    const scenario = this.scenario;
-    const patch = this.scenarioPending;
-    this.scenarioPending = {};
-    if (!file || !scenario) return;
-    if (Object.keys(patch).length === 0) return;
-    try {
-      for (const [k, v] of Object.entries(patch)) {
-        (scenario.data as any)[k] = v;
-      }
-      await this.plugin.store.saveScenario(file, scenario);
-    } catch (err) {
-      console.warn("[GGAI Stella] 시나리오 저장 실패:", err);
-      new Notice(`시나리오 저장 실패: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
   // ─── 복사 (deep copy + session move) ─────────────────────────────
 
-  private async handleCopy(): Promise<void> {
-    this.flush();
-    const sourceFile = this.scenarioFile;
-    const sessionFile = this.activeSessionFile;
-    if (!sourceFile || !sessionFile) return;
-
-    try {
-      const result = await this.plugin.store.copyScenarioForSession(
-        sourceFile,
-        sessionFile
-      );
-      this.retargetSessionViews(sessionFile, result.newSessionFile);
-
-      new Notice(`시나리오 복사 완료: ${result.newFolder.split("/").pop()}`);
-    } catch (err) {
-      console.error("[GGAI Stella] 시나리오 복사 실패:", err);
-      new Notice(`복사 실패: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  /** 같은 sessionFile 을 들고 있는 세션 호스트 leaf 들의 state 를 새 경로로 setState. */
-  private retargetSessionViews(oldFile: string, newFile: string): void {
-    for (const leaf of getSessionHostLeaves(this.plugin.app.workspace)) {
-      const view = leaf.view;
-      if (isSessionHostView(view) && view.getSessionFile() === oldFile) {
-        void leaf.setViewState({
-          type: leaf.view.getViewType(),
-          state: { sessionFile: newFile },
-        });
-      }
-    }
-  }
 }
-
-/**
- * 우측 사이드바에서 편집 가능한 시나리오 필드.
- * **컨텍스트 빌더가 실제로 사용하는 필드만 포함** — context-builder.ts 의 scenario 입력 / macros.ts 의
- * {{char}}/{{description}}/{{personality}}/{{scenario}}/{{first_message}}/{{example_dialogue}} 와 1:1 대응.
- *
- * 컨텍스트에 영향 없는 메타(tags, creator, system_prompt, alternate_greetings 등) 는 의도적으로 제외
- * — 편집할 일이 있으면 scenario.json 직접 수정.
- */
-type ScenarioField =
-  | "name"
-  | "description"
-  | "personality"
-  | "scenario"
-  | "first_mes"
-  | "mes_example";
-
-interface ScenarioFieldSpec {
-  key: ScenarioField;
-  label: string;
-  rows: number;
-}
-
-const SCENARIO_FIELDS: ScenarioFieldSpec[] = [
-  { key: "name", label: "이름", rows: 1 },
-  { key: "description", label: "설명 (description)", rows: 4 },
-  { key: "personality", label: "성격 (personality)", rows: 4 },
-  { key: "scenario", label: "시나리오 (scenario)", rows: 4 },
-  { key: "first_mes", label: "첫 메시지 (first_mes)", rows: 6 },
-  { key: "mes_example", label: "예시 대화 (mes_example)", rows: 6 },
-];
 
 // ─── helpers ─────────────────────────────────────────────────────────
 

@@ -57,7 +57,7 @@ export class NextEpisodeModal extends Modal {
     const scenarioFolder = this.sessionFile.split("/SESSIONS/")[0];
     const siblings: SessionListItem[] = await this.plugin.store
       .getSessions(scenarioFolder)
-      .catch(() => []);
+      .catch((): Awaited<ReturnType<typeof this.plugin.store.getSessions>> => []);
     const plan = resolveSeriesPlan(session, siblings);
     const settings = await this.plugin.resolveActiveSettings(this.sessionFile);
     const summaryOn = settings.summarize?.enabled === true;

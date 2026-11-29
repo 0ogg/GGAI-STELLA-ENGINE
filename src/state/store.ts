@@ -40,6 +40,7 @@ import { Events, EventRef, normalizePath, TFile, TFolder, Vault } from "obsidian
 import { BASE_FOLDER } from "../constants";
 import { assessSessionAddons } from "../session/addon-validity";
 import { planEpisodeMedia } from "../session/episode-media";
+import { parseSessionDocument } from "../session/parse-session-document";
 import { safeRelativeAssetPath } from "../session/media-contributions";
 import { ADDON_FILES, copyAddonJson, projectSessionAddons, type AddonDocument } from "../session/addons";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
@@ -276,6 +277,8 @@ export class StellaStore extends Events {
   private runSessionFileOperation<T>(work: () => Promise<T>): Promise<T> {
     const previous = this.sessionFileOperation;
     const run = Promise.resolve(previous).catch(() => undefined).then(async () => {
+      // 이미 시작된 부가 파일 쓰기가 끝난 뒤에 옮기거나 지운다(옛 폴더에 반쯤 쓰이지 않게).
+      while (this.addonWritesInFlight.size) await Promise.allSettled([...this.addonWritesInFlight]);
       try { return await work(); }
       finally { this.sessionTopologyPaths.clear(); }
     });
@@ -303,6 +306,40 @@ export class StellaStore extends Events {
     while (this.sessionFileOperation) await this.sessionFileOperation.catch(() => undefined);
   }
 
+  /** 이름 변경·이동으로 옮겨진 세션 파일의 옛 경로 → 새 경로. 오래 걸리는 작업이 시작 때 받은 경로를 따라간다. */
+  private readonly movedSessionFiles = new Map<string, string>();
+  /** 진행 중인 세션 부가 파일(요약·삽화·노트·노드 정보·변수 기록·에셋) 쓰기. 파일 작업은 이것이 끝나길 기다린다. */
+  private readonly addonWritesInFlight = new Set<Promise<unknown>>();
+
+  /** 옛 경로를 받으면 세션이 지금 있는 경로로 바꾼다. */
+  private currentSessionFile(file: string): string {
+    const seen = new Set<string>();
+    while (this.movedSessionFiles.has(file) && !seen.has(file)) {
+      seen.add(file);
+      file = this.movedSessionFiles.get(file)!;
+    }
+    return file;
+  }
+
+  /**
+   * 세션 부가 파일 쓰기의 공용 입구. 진행 중인 이름 변경·삭제를 기다린 뒤, 세션이 **지금 있는** 경로로
+   * 쓴다. 세션이 지워졌으면 옛 폴더를 되살리지 않고 거절한다.
+   */
+  private async writeSessionAddon<T>(sessionFile: string, work: (file: string) => Promise<T>): Promise<T> {
+    // 대기 확인과 등록 사이에 await 이 없어야 파일 작업이 끼어들지 못한다.
+    while (this.sessionFileOperation) await this.sessionFileOperation.catch(() => undefined);
+    const file = this.currentSessionFile(sessionFile);
+    const run = (async () => {
+      if (!(this.vault.getAbstractFileByPath(file) instanceof TFile)) {
+        throw new Error("세션이 삭제되거나 이동되어 저장할 수 없습니다.");
+      }
+      return work(file);
+    })();
+    this.addonWritesInFlight.add(run);
+    void run.finally(() => this.addonWritesInFlight.delete(run)).catch(() => undefined);
+    return run;
+  }
+
   private forgetSession(file: string): void {
     const session = this.sessionByFile.get(file);
     if (session) {
@@ -316,6 +353,8 @@ export class StellaStore extends Events {
 
   private retargetSession(oldFile: string, newFile: string): void {
     const session = this.sessionByFile.get(oldFile);
+    this.movedSessionFiles.delete(newFile);
+    this.movedSessionFiles.set(oldFile, newFile);
     this.sessionReadEpoch.set(oldFile, (this.sessionReadEpoch.get(oldFile) ?? 0) + 1);
     this.invalidatedSessions.delete(oldFile);
     this.sessionByFile.delete(oldFile);
@@ -461,6 +500,8 @@ export class StellaStore extends Events {
   private cacheSession(file: string, session: StellaSession, persisted = true): void {
     const existing = this.sessionByFile.get(file);
     if (existing && existing !== session) throw new Error("같은 파일의 다른 세션 객체로 덮어쓸 수 없습니다.");
+    // 이 경로에 세션이 (다시) 생겼으면 더 이상 옛 경로가 아니다.
+    this.movedSessionFiles.delete(file);
     const previous = this.sessionRuntime.read(session).revision;
     this.sessionRuntime.attach(session, file, persisted);
     const revision = this.sessionRuntime.read(session).revision;
@@ -1562,6 +1603,27 @@ export class StellaStore extends Events {
   }
 
   /** Copy retained media after preflight; never mutate the source episode. */
+  /**
+   * 다음화 미디어 인계의 사전 검사 — 새 화를 만들기 **전에** 아직 저장되지 않은 미리보기 세션으로
+   * 경로·스키마·원본 에셋 존재를 확인한다. 쓰기는 하지 않는다. 실패하면 새 화를 만들지 않는다.
+   */
+  async preflightSessionMediaInheritance(sourceFile: string, previewTarget: StellaSession, nodeMap: Record<string, string>): Promise<void> {
+    const source = await this.getSession(sourceFile);
+    if (!source || source === previewTarget) throw new Error("다음화 인계 대상을 확인할 수 없습니다.");
+    const sourceFolder = sessionFolderOfSessionFilePath(sourceFile);
+    if (!sourceFolder) throw new Error("잘못된 인계 경로입니다.");
+    const snapshot = await this.getSessionAddons(sourceFile);
+    this.resolveEpisodeMediaAssets(sourceFolder, planEpisodeMedia(source, previewTarget, nodeMap, snapshot.documents));
+  }
+
+  private resolveEpisodeMediaAssets(sourceFolder: string, plan: ReturnType<typeof planEpisodeMedia>): { path: string; file: TFile }[] {
+    return plan.assets.map(path => {
+      const file = this.vault.getAbstractFileByPath(`${sourceFolder}/${path}`);
+      if (!(file instanceof TFile)) throw new Error(`인계할 에셋 파일이 없습니다: ${path}`);
+      return { path, file };
+    });
+  }
+
   async inheritSessionMedia(sourceFile: string, targetFile: string, nodeMap: Record<string, string>, expectedCheckpoint: string): Promise<void> {
     const source = await this.getSession(sourceFile), target = await this.getSession(targetFile);
     if (!source || !target || source === target) throw new Error("다음화 인계 대상을 확인할 수 없습니다.");
@@ -1579,11 +1641,7 @@ export class StellaStore extends Events {
     check();
     const plan = planEpisodeMedia(source, target, nodeMap, snapshot.documents);
     // Validate everything before the first write; never overwrite existing target media.
-    const assetFiles = plan.assets.map(path => {
-      const file = this.vault.getAbstractFileByPath(`${sourceFolder}/${path}`);
-      if (!(file instanceof TFile)) throw new Error(`인계할 에셋 파일이 없습니다: ${path}`);
-      return { path, file };
-    });
+    const assetFiles = this.resolveEpisodeMediaAssets(sourceFolder, plan);
     return this.runSessionFileOperation(async () => {
       check();
       for (const path of [...plan.assets, ...Object.keys(plan.files)]) {
@@ -1698,6 +1756,11 @@ export class StellaStore extends Events {
   }
 
   /** Validate both documents before publishing either. No await is allowed in this boundary. */
+  /** 이 번역 문서가 지금 속한 세션 파일. 세션 이름이 바뀌면 새 경로를 돌려준다. */
+  sessionFileOfTranslations(translations: SessionTranslations): string | undefined {
+    return this.translationFiles.get(translations);
+  }
+
   applyTranslationCommand(sessionFile: string, translations: SessionTranslations, command: TranslationCommand,
     source?: { session: StellaSession; command: SessionEditCommand }): TranslationCommandResult {
     if (this.translationFiles.get(translations) !== sessionFile
@@ -2108,6 +2171,7 @@ export class StellaStore extends Events {
    * 이벤트: "session-summaries-changed" (sessionFile).
    */
   async getSessionSummaries(sessionFile: string): Promise<SessionSummaries> {
+    sessionFile = this.currentSessionFile(sessionFile);
     const cached = this.summariesBySessionFile.get(sessionFile);
     if (cached) return cached;
     const path = summariesFileOfSessionFile(sessionFile);
@@ -2132,16 +2196,18 @@ export class StellaStore extends Events {
     sessionFile: string,
     summaries: SessionSummaries
   ): Promise<void> {
-    const path = summariesFileOfSessionFile(sessionFile);
-    if (!path) throw new Error("Invalid session path");
-    this.assertAddonWritable(path, "요약");
-    this.summariesBySessionFile.set(sessionFile, summaries);
-    this.markSelfWrite(path);
-    const body = JSON.stringify(summaries, null, 2);
-    const f = this.vault.getAbstractFileByPath(path);
-    if (f instanceof TFile) await this.vault.modify(f, body);
-    else await this.vault.create(path, body);
-    this.trigger("session-summaries-changed", sessionFile);
+    return this.writeSessionAddon(sessionFile, async (sessionFile) => {
+      const path = summariesFileOfSessionFile(sessionFile);
+      if (!path) throw new Error("Invalid session path");
+      this.assertAddonWritable(path, "요약");
+      this.summariesBySessionFile.set(sessionFile, summaries);
+      this.markSelfWrite(path);
+      const body = JSON.stringify(summaries, null, 2);
+      const f = this.vault.getAbstractFileByPath(path);
+      if (f instanceof TFile) await this.vault.modify(f, body);
+      else await this.vault.create(path, body);
+      this.trigger("session-summaries-changed", sessionFile);
+    });
   }
 
   // ─────────────────────────── session notes (notes.json) ───────────────────────────
@@ -2152,6 +2218,7 @@ export class StellaStore extends Events {
    * 계속 보여주고 지울 수 있게 읽기·삭제만 남는다. 이벤트: "session-notes-changed".
    */
   async getSessionNotes(sessionFile: string): Promise<SessionNotes> {
+    sessionFile = this.currentSessionFile(sessionFile);
     const path = notesFileOfSessionFile(sessionFile);
     if (path) {
       const f = this.vault.getAbstractFileByPath(path);
@@ -2170,15 +2237,17 @@ export class StellaStore extends Events {
     sessionFile: string,
     notes: SessionNotes
   ): Promise<void> {
-    const path = notesFileOfSessionFile(sessionFile);
-    if (!path) throw new Error("Invalid session path");
-    this.assertAddonWritable(path, "노트");
-    this.markSelfWrite(path);
-    const body = JSON.stringify(notes, null, 2);
-    const f = this.vault.getAbstractFileByPath(path);
-    if (f instanceof TFile) await this.vault.modify(f, body);
-    else await this.vault.create(path, body);
-    this.trigger("session-notes-changed", sessionFile);
+    return this.writeSessionAddon(sessionFile, async (sessionFile) => {
+      const path = notesFileOfSessionFile(sessionFile);
+      if (!path) throw new Error("Invalid session path");
+      this.assertAddonWritable(path, "노트");
+      this.markSelfWrite(path);
+      const body = JSON.stringify(notes, null, 2);
+      const f = this.vault.getAbstractFileByPath(path);
+      if (f instanceof TFile) await this.vault.modify(f, body);
+      else await this.vault.create(path, body);
+      this.trigger("session-notes-changed", sessionFile);
+    });
   }
 
   async deleteSessionNote(sessionFile: string, noteId: string): Promise<void> {
@@ -2197,6 +2266,7 @@ export class StellaStore extends Events {
    * `session.json` 은 건드리지 않는다 — 이 파일만 지우면 도입 전과 완전히 같아진다.
    */
   async getSessionNodeMeta(sessionFile: string): Promise<SessionNodeMetaMap> {
+    sessionFile = this.currentSessionFile(sessionFile);
     const path = nodeMetaFileOfSessionFile(sessionFile);
     if (path) {
       const f = this.vault.getAbstractFileByPath(path);
@@ -2215,15 +2285,17 @@ export class StellaStore extends Events {
     sessionFile: string,
     map: SessionNodeMetaMap
   ): Promise<void> {
-    const path = nodeMetaFileOfSessionFile(sessionFile);
-    if (!path) throw new Error("Invalid session path");
-    this.assertAddonWritable(path, "노드 부가정보");
-    this.markSelfWrite(path);
-    const body = JSON.stringify(map, null, 2);
-    const f = this.vault.getAbstractFileByPath(path);
-    if (f instanceof TFile) await this.vault.modify(f, body);
-    else await this.vault.create(path, body);
-    this.trigger("session-node-meta-changed", sessionFile);
+    return this.writeSessionAddon(sessionFile, async (sessionFile) => {
+      const path = nodeMetaFileOfSessionFile(sessionFile);
+      if (!path) throw new Error("Invalid session path");
+      this.assertAddonWritable(path, "노드 부가정보");
+      this.markSelfWrite(path);
+      const body = JSON.stringify(map, null, 2);
+      const f = this.vault.getAbstractFileByPath(path);
+      if (f instanceof TFile) await this.vault.modify(f, body);
+      else await this.vault.create(path, body);
+      this.trigger("session-node-meta-changed", sessionFile);
+    });
   }
 
   /** 노드 하나의 값 변경. 실제로 달라질 때만 저장·방송한다. */
@@ -2245,6 +2317,7 @@ export class StellaStore extends Events {
    * 캐시 없이 매번 읽는다 (삽화는 표시/생성 시점에만 접근). 이벤트: "session-illustrations-changed".
    */
   async getSessionIllustrations(sessionFile: string): Promise<SessionIllustrations> {
+    sessionFile = this.currentSessionFile(sessionFile);
     const path = illustrationsFileOfSessionFile(sessionFile);
     if (path) {
       const f = this.vault.getAbstractFileByPath(path);
@@ -2289,15 +2362,17 @@ export class StellaStore extends Events {
     illustrations: SessionIllustrations,
     detail?: SessionChangeDetail
   ): Promise<void> {
-    const path = illustrationsFileOfSessionFile(sessionFile);
-    if (!path) throw new Error("Invalid session path");
-    this.assertAddonWritable(path, "삽화");
-    this.markSelfWrite(path);
-    const body = JSON.stringify(illustrations, null, 2);
-    const f = this.vault.getAbstractFileByPath(path);
-    if (f instanceof TFile) await this.vault.modify(f, body);
-    else await this.vault.create(path, body);
-    this.trigger("session-illustrations-changed", sessionFile, detail);
+    return this.writeSessionAddon(sessionFile, async (sessionFile) => {
+      const path = illustrationsFileOfSessionFile(sessionFile);
+      if (!path) throw new Error("Invalid session path");
+      this.assertAddonWritable(path, "삽화");
+      this.markSelfWrite(path);
+      const body = JSON.stringify(illustrations, null, 2);
+      const f = this.vault.getAbstractFileByPath(path);
+      if (f instanceof TFile) await this.vault.modify(f, body);
+      else await this.vault.create(path, body);
+      this.trigger("session-illustrations-changed", sessionFile, detail);
+    });
   }
 
   // ─────────────────────── session variables (variables.json) ───────────────────────
@@ -2311,6 +2386,7 @@ export class StellaStore extends Events {
    * 되짚기만 사라지고 세션은 무손상.
    */
   async getSessionVariableLog(sessionFile: string): Promise<SessionVariableLog> {
+    sessionFile = this.currentSessionFile(sessionFile);
     const path = variablesFileOfSessionFile(sessionFile);
     if (path) {
       const f = this.vault.getAbstractFileByPath(path);
@@ -2329,14 +2405,16 @@ export class StellaStore extends Events {
     sessionFile: string,
     log: SessionVariableLog
   ): Promise<void> {
-    const path = variablesFileOfSessionFile(sessionFile);
-    if (!path) throw new Error("Invalid session path");
-    this.assertAddonWritable(path, "변수 기록");
-    this.markSelfWrite(path);
-    const body = JSON.stringify(log, null, 2);
-    const f = this.vault.getAbstractFileByPath(path);
-    if (f instanceof TFile) await this.vault.modify(f, body);
-    else await this.vault.create(path, body);
+    return this.writeSessionAddon(sessionFile, async (sessionFile) => {
+      const path = variablesFileOfSessionFile(sessionFile);
+      if (!path) throw new Error("Invalid session path");
+      this.assertAddonWritable(path, "변수 기록");
+      this.markSelfWrite(path);
+      const body = JSON.stringify(log, null, 2);
+      const f = this.vault.getAbstractFileByPath(path);
+      if (f instanceof TFile) await this.vault.modify(f, body);
+      else await this.vault.create(path, body);
+    });
   }
 
   /**
@@ -2348,18 +2426,20 @@ export class StellaStore extends Events {
     filename: string,
     data: ArrayBuffer
   ): Promise<string> {
-    const folder = sessionFolderOfSessionFilePath(sessionFile);
-    if (!folder) throw new Error("Invalid session path");
-    const assetsFolder = `${folder}/assets`;
-    if (!(await this.vault.adapter.exists(assetsFolder))) {
-      await this.vault.createFolder(assetsFolder);
-    }
-    const path = normalizePath(`${assetsFolder}/${filename}`);
-    this.markSelfWrite(path);
-    const existing = this.vault.getAbstractFileByPath(path);
-    if (existing instanceof TFile) await this.vault.modifyBinary(existing, data);
-    else await this.vault.createBinary(path, data);
-    return `assets/${filename}`;
+    return this.writeSessionAddon(sessionFile, async (sessionFile) => {
+      const folder = sessionFolderOfSessionFilePath(sessionFile);
+      if (!folder) throw new Error("Invalid session path");
+      const assetsFolder = `${folder}/assets`;
+      if (!(await this.vault.adapter.exists(assetsFolder))) {
+        await this.vault.createFolder(assetsFolder);
+      }
+      const path = normalizePath(`${assetsFolder}/${filename}`);
+      this.markSelfWrite(path);
+      const existing = this.vault.getAbstractFileByPath(path);
+      if (existing instanceof TFile) await this.vault.modifyBinary(existing, data);
+      else await this.vault.createBinary(path, data);
+      return `assets/${filename}`;
+    });
   }
 
   /** 폴더 기준 상대 경로의 바이너리 에셋(표지 등)을 읽는다. 없으면 null. */
@@ -3783,19 +3863,6 @@ function parseSessionAddonDocument(text: string, collection: string, array = fal
   if (value !== undefined && (!value || typeof value !== "object" || Array.isArray(value) !== array))
     throw new Error("손상된 부가 문서 목록입니다.");
   return raw;
-}
-
-function parseSessionDocument(text: string): StellaSession {
-  const value = JSON.parse(text);
-  if (!value || value.schemaVersion !== 1 || !value.meta || !value.nodes ||
-    Array.isArray(value.nodes) || typeof value.nodes !== "object" ||
-    typeof value.meta.id !== "string" || typeof value.meta.rootId !== "string" ||
-    typeof value.meta.activeLeafId !== "string" ||
-    !Object.prototype.hasOwnProperty.call(value.nodes, value.meta.rootId) ||
-    !Object.prototype.hasOwnProperty.call(value.nodes, value.meta.activeLeafId)) {
-    throw new Error("유효한 세션 문서가 아니므로 현재 내용을 유지합니다.");
-  }
-  return value as StellaSession;
 }
 
 function assignSessionInPlace(target: StellaSession, fresh: StellaSession): void {

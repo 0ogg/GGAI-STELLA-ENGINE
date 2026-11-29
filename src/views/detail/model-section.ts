@@ -105,6 +105,37 @@ export class ModelSection {
       onChanged: () => this.render(),
       onDeleted: () => void this.saveChatImagePrompt(undefined),
     });
+    // 보조 AI 기능의 지시문도 숨기지 않고 고르고 고칠 수 있게 한다(사진 반응과 같은 방식).
+    renderMediaPromptPicker({
+      plugin: this.plugin,
+      parent: this.bodyEl,
+      label: "세션 제목 프롬프트",
+      bucket: "sessionTitle",
+      activeId: this.plugin.data.sessionTitlePromptId,
+      onSelect: (sessionTitlePromptId) => void this.saveAuxPrompt({ sessionTitlePromptId }),
+      onChanged: () => this.render(),
+      onDeleted: () => void this.saveAuxPrompt({ sessionTitlePromptId: undefined }),
+    });
+    renderMediaPromptPicker({
+      plugin: this.plugin,
+      parent: this.bodyEl,
+      label: "대신 말하기(/impersonate) 프롬프트",
+      bucket: "impersonate",
+      activeId: this.plugin.data.impersonatePromptId,
+      onSelect: (impersonatePromptId) => void this.saveAuxPrompt({ impersonatePromptId }),
+      onChanged: () => this.render(),
+      onDeleted: () => void this.saveAuxPrompt({ impersonatePromptId: undefined }),
+    });
+  }
+
+  private async saveAuxPrompt(patch: { sessionTitlePromptId?: string; impersonatePromptId?: string }): Promise<void> {
+    try {
+      await this.plugin.savePluginData(patch);
+      this.render();
+    } catch (err) {
+      console.error("[GGAI Stella] 보조 프롬프트 저장 실패:", err);
+      new Notice("프롬프트 저장 실패.");
+    }
   }
 
   private async saveChatImagePrompt(

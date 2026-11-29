@@ -11,6 +11,8 @@ import type { StellaLorebook, StellaLorebookEntry } from "../types/lorebook";
 export interface LorebookMatchContext {
   /** 세션 최근 N 메시지 텍스트. 끝이 가장 최신. */
   recentMessages: string[];
+  /** 깊이와 무관하게 늘 검색에 넣는 글 (QR /inject scan=true 등). */
+  alwaysScanTexts?: string[];
   /** 현재 편집 중인 본문 (마지막 메시지와 중복될 수 있지만 포함). */
   activeText?: string;
   /** 엔트리의 scanDepth 가 null 일 때 쓸 기본값. */
@@ -25,10 +27,33 @@ export interface LorebookMatchContext {
   forcedEntryKeys?: Set<string>;
 }
 
+/**
+ * 로어북 항목의 시간 효과 기록 (ST timedWorldInfo 와 같은 의미).
+ * 켜진 시점의 메시지 수(`lastActivatedAt`)와 그때의 유지·대기 길이를 담는다. 남은 턴은 저장된 값을
+ * 깎아서가 아니라 **지금 메시지 수 − 켜진 시점**으로 계산한다 — 재생성처럼 메시지 수가 그대로인
+ * 생성이 턴을 소모하지 않는다. 필드 이름은 저장 형식 호환을 위해 그대로 둔다.
+ */
 export interface EntryTimingState {
+  /** 켜진 시점의 메시지 수. */
   lastActivatedAt: number;
+  /** 켜진 시점부터의 유지(sticky) 길이. */
   stickyRemaining: number;
+  /** 대기(cooldown) 길이 — 유지가 있으면 유지가 끝난 뒤부터 센다. */
   cooldownRemaining: number;
+}
+
+/** 이 시점(메시지 수)에 유지·대기 중인가. 대화가 켜진 시점보다 진행되지 않았으면 둘 다 아니다. */
+function timingWindow(state: EntryTimingState, turn: number): { sticky: boolean; cooldown: boolean; over: boolean } {
+  const start = state.lastActivatedAt;
+  const stickyEnd = start + state.stickyRemaining;
+  const cooldownStart = state.stickyRemaining > 0 ? stickyEnd : start;
+  const cooldownEnd = cooldownStart + state.cooldownRemaining;
+  if (turn <= start) return { sticky: false, cooldown: false, over: true };
+  return {
+    sticky: state.stickyRemaining > 0 && turn < stickyEnd,
+    cooldown: state.cooldownRemaining > 0 && turn >= cooldownStart && turn < cooldownEnd,
+    over: turn >= Math.max(stickyEnd, cooldownEnd),
+  };
 }
 
 export interface MatchedLorebookEntry {
@@ -147,12 +172,9 @@ function passesTimingGate(
   }
 
   const state = states?.get(entryKey);
-  if (state && state.stickyRemaining > 0) {
-    return { pass: true, isSticky: true };
-  }
-  if (state && state.cooldownRemaining > 0) {
-    return { pass: false, isSticky: false };
-  }
+  const window = state ? timingWindow(state, turnNumber) : null;
+  if (window?.sticky) return { pass: true, isSticky: true };
+  if (window?.cooldown) return { pass: false, isSticky: false };
   return { pass: true, isSticky: false };
 }
 
@@ -163,17 +185,10 @@ function updateTimingStates(
 ): void {
   if (!states) return;
 
+  // 기간이 지났거나, 대화가 켜진 시점보다 진행되지 않은(재생성·되돌아간 분기) 기록은 지운다
+  // — ST timedWorldInfo 의 'chat not advanced'·'interval passed' 정리와 같다.
   for (const [key, state] of states) {
-    const next: EntryTimingState = {
-      lastActivatedAt: state.lastActivatedAt,
-      stickyRemaining: Math.max(0, state.stickyRemaining - 1),
-      cooldownRemaining: Math.max(0, state.cooldownRemaining - 1),
-    };
-    if (next.stickyRemaining === 0 && next.cooldownRemaining === 0) {
-      states.delete(key);
-    } else {
-      states.set(key, next);
-    }
+    if (timingWindow(state, turnNumber).over) states.delete(key);
   }
 
   for (const item of activated) {
@@ -199,6 +214,7 @@ function buildHaystack(
     scanned.push(ctx.activeText);
   }
   if (recursiveText.trim()) scanned.push(recursiveText);
+  for (const extra of ctx.alwaysScanTexts ?? []) if (extra.trim()) scanned.push(extra);
   return scanned.join("\n");
 }
 

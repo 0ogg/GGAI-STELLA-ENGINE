@@ -190,14 +190,14 @@ export class SidebarView extends ItemView {
   }
 
   private async refreshLorebooks(): Promise<void> {
-    this.lorebooks = await this.store.refreshLorebooks().catch(() => []);
+    this.lorebooks = await this.store.refreshLorebooks().catch((): Awaited<ReturnType<typeof this.store.refreshLorebooks>> => []);
     this.loreGroups = await buildLorebookGroups(this.store, this.lorebooks).catch(
       () => null
     );
   }
 
   private async refreshUsers(): Promise<void> {
-    this.users = await this.store.refreshUsers().catch(() => []);
+    this.users = await this.store.refreshUsers().catch((): Awaited<ReturnType<typeof this.store.refreshUsers>> => []);
   }
 
   /** 시나리오 + 확장된 세션 폴더 모두 새로고침 후 리스트만 다시 그린다. */

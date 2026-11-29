@@ -97,13 +97,17 @@ ST 파일에 있는 모르는 키는 라운드트립을 위해 그대로 보존�
 
 `/getat`은 JSON 객체·배열의 키, 음수 인덱스, 배열로 지정한 중첩 경로를 읽는다. `/re-test`는 매치 여부를 `true`/`false` 문자열로 반환한다. 두 명령은 `var=`/`globalvar=`도 읽는다. `getat`의 undefined 결과는 Stella 파이프 경계에서 빈 문자열로 통일한다.
 
-`/setentryfield file="로어북 이름" uid=N field=disable false`와 기본 `content` 필드를 지원한다. 저장은 `StellaStore.saveLorebook`을 통과하고 다른 항목의 활성 상태는 보존한다. **원본에는 있음 / Stella 추가·차이:** 다른 필드 편집은 아직 지원하지 않는다. 책 이름이 중복되거나 UID가 없으면 안내하고 쓰지 않는다. 과거 임포트에서 UID가 UUID로 바뀐 책은 원본을 다시 가져와야 하며 항목 순번으로 추정하지 않는다.
+`/setentryfield file="로어북 이름" uid=N field=disable false`와 기본 `content` 필드를 지원한다. 저장은 `StellaStore.saveLorebook`을 통과하고 다른 항목의 활성 상태는 보존한다. **원본에는 있음 / Stella 추가·차이:** 다른 필드 편집은 아직 지원하지 않는다. 책 이름이 중복되거나 UID가 없으면 안내하고 쓰지 않는다. Stella에서 만든 항목(uid = UUID)은 `/wi-list-entries`·내보내기가 보여 준 숫자 번호를 같은 배정 규칙으로 되짚어 찾는다(항목 순번으로 추정하지 않는다).
 
 `/run`은 활성 세트의 정확한 라벨을 먼저 찾고, 없으면 첫 점으로 `세트.라벨`을 나눠 전체 세트에서 찾는다. 숨김·비활성 세트도 전체 이름으로 호출할 수 있다. 활성 범위는 Stella QR 바와 동일한 세션 설정(없으면 현재 설정)이며 ST의 전역+채팅+캐릭터 세 목록 병합과는 다르다. `{{arg::이름}}`은 호출 인자, 미지정 인자는 빈 문자열이며 하위 호출 밖으로 새지 않는다. 세션·전역 변수와 `/abort`는 공유하고 하위 QR은 새 파이프로 시작해 마지막 반환값을 호출자에게 돌려준다. 이름 누락·불일치·64단계 초과는 오류다. 후속 오류가 앞에서 수행한 변수 변경을 취소하지 않는다.
 
 인라인 `/run {: … :}`, `/if` 클로저와 `/foreach JSON {: item= index= … :}`를 지원한다. 반복은 배열·객체, 이름 붙은 인자 선언, `{{var::item}}`·`{{var::index}}` 및 이전 `{{item}}`·`{{index}}` 매크로, 중첩 반복과 `/break`를 처리한다. 인자·반복 변수는 해당 클로저 범위에만 존재하며 세션 변수로 저장되지 않는다. 원문 따옴표·이스케이프 안의 `{: :}`는 실행 블록으로 바꾸지 않는다.
 
 `/if`는 원본 `ifCallback`과 같이 `a`/`left`/`first`/`x`·`b`/`right`/`second`/`y`, 변수 이름 해석, 대소문자 무시 비교, 오른쪽 값 없는 참/거짓 판정, `else=`를 따른다. 원본에는 없음 / Stella 추가: 두 번째 위치 클로저도 else로 받는다. 원본과 차이: 왼쪽 값이 없거나 모르는 규칙이면 원본은 오류로 멈추지만 Stella는 그 `/if`를 건너뛰고 '지원하지 않는 커맨드' 안내에 합친다.
+
+`/inject`는 원본 `injectCallback`과 같이 id가 없으면 새 id를 만들어(기존 주입을 덮지 않는다) 그 id를 반환하고, 기본 위치 `after`·깊이 4를 쓴다. `position=before`는 캐릭터 정의 앞, `after`는 뒤, `chat`은 히스토리 `depth`, `none`은 프롬프트에 넣지 않는다. `scan=true`면 그 글도 로어북 키워드 검색 대상이 된다(깊이와 무관). `role=`과 `ephemeral=`도 따른다. **Stella 차이:** 위치는 Stella 로어북 위치(before_char/after_char/at_depth)로 대응한다.
+
+`/input`은 취소하면 빈 값으로 이어 가며 파이프라인을 멈추지 않는다. `onCancel=`/`onSuccess=` 클로저가 있으면 결과에 맞는 쪽을 실행한다(원본과 같음). 없는 변수를 `{{getvar::}}`·`{{getglobalvar::}}`로 읽으면 빈 문자열이다(원본과 같음).
 
 `/let`은 현재 실행 범위에 선언하고 `/var`는 가장 가까운 선언을 조회·변경한다. 자식 선언은 부모를 가리며 자식에서 부모 변수를 수정하면 부모에 반영된다. 중복 선언과 미선언 접근은 오류다. `key=`와 위치 인자를 지원하고 `/var index= as=`는 JSON 속성·배열을 편집한다. 이 변수는 `/setvar` 세션 변수와 별개이며 영속 저장되지 않는다.
 
@@ -119,7 +123,7 @@ ST 파일에 있는 모르는 키는 라운드트립을 위해 그대로 보존�
 
 `qr-lalib.ts`가 목록 추가·제거·평탄화·슬라이스·삽입·섞기·추출·역순, 객체·키, 문자열 분할·결합·패딩·트림, JSON 정돈, URI 인코딩, 단어·문장·grapheme 분할, setat, 빈 값 대체, 시각·정규식 이스케이프를 담당한다. 모든 변수 변경은 실행기 범위/세션/전역 저장 경로를 사용한다. 전체 목록은 공개 API 인벤토리의 partial 항목으로 추적한다.
 
-`qr-data.ts`는 `/message-get`·`/message-list`, `/char-get`·`/group-get`, `/wi-list-books`·`/wi-list-entries`를 조회한다. 메시지는 편집 확정 뒤 활성 분기에서 복원하며 음수 번호와 범위, 숨김·익명 발화자를 반영한다. 로어북은 시나리오/세션/그룹의 연결과 비활성 설정을 반영한다. **Stella 추가·차이:** avatar는 파일명이 아닌 시나리오 UUID이고, 그룹은 Stella 필드에 members·disabled_members를 대응한다. 메시지의 ST 전용 extra·스와이프 정보는 아직 제공하지 않는다. `wi-list-books source=`는 복수 세션 로어북을 단일 ST chat 필드로 변환할 수 없어 명시적 오류다. 표시용 가상 로어북과 확장 선택기의 임시 기여는 목록에 넣지 않는다. 새 UUID 항목은 내보내기 숫자 ID가 배정되지만 이 ID로 setentryfield를 호출하는 왕복은 아직 지원하지 않는다.
+`qr-data.ts`는 `/message-get`·`/message-list`, `/char-get`·`/group-get`, `/wi-list-books`·`/wi-list-entries`를 조회한다. 메시지는 편집 확정 뒤 활성 분기에서 복원하며 음수 번호와 범위, 숨김·익명 발화자를 반영한다. 로어북은 시나리오/세션/그룹의 연결과 비활성 설정을 반영한다. **Stella 추가·차이:** avatar는 파일명이 아닌 시나리오 UUID이고, 그룹은 Stella 필드에 members·disabled_members를 대응한다. 메시지의 ST 전용 extra·스와이프 정보는 아직 제공하지 않는다. `wi-list-books source=`는 복수 세션 로어북을 단일 ST chat 필드로 변환할 수 없어 명시적 오류다. 표시용 가상 로어북과 확장 선택기의 임시 기여는 목록에 넣지 않는다. 새 UUID 항목도 목록에 보인 숫자 ID로 setentryfield를 호출할 수 있다.
 
 이 명령 추가는 전체 STScript·LALib·Tavern Helper 호환 완료를 뜻하지 않는다. 남은 실행 문법, LALib 전체 연산과 환경 기능, Helper 전체 API·이벤트·iframe, 외부 EJS·구조화 변수 연동은 [확장 전체 이식 계획](docs/extension-porting-plan.md)을 따른다. 첨부 제작물에 쓰이지 않은 공개 기능도 범위에 포함한다.
 
@@ -128,8 +132,8 @@ ST 파일에 있는 모르는 키는 라운드트립을 위해 그대로 보존�
 **모르는 커맨드는 조용히 건너뛰고 알림만** — 임포트한 세트가 지원 밖 커맨드를 써도 버튼 전체가 죽지 않는다.
 
 세트 플래그 해석 (ST `QuickReplySet.execute`):
-`injectInput` 이면 입력창 텍스트와 `message` 를 합치고(`placeBeforeInput` 으로 앞/뒤),
-`disableSend` 면 전송하지 않고 입력창에 넣기만 한다.
+`injectInput` 이면 입력창 텍스트와 `message` 를 공백 하나로 합치고(`placeBeforeInput` 으로 앞/뒤, 자동 실행 버튼은 합치지 않음),
+`disableSend` 면 실행·전송하지 않고 입력창에 넣기만 한다 — 원본처럼 합치기를 먼저 적용하고, 전송이 켜져 있을 때만 명령을 실행한다.
 
 ### 모드별 "입력/전송"
 - **챗 모드**: 입력창에 넣고, `disableSend` 아니면 전송.

@@ -10,7 +10,7 @@ import { buildSpans, spansToText } from "../src/util/session-text";
 async function exercise(options: {
   mode?: "novel" | "chat" | "headless";
   wire?: "text" | "chat";
-  outcome?: "ok" | "blank" | "cancel" | "cancel-empty" | "partial-error" | "done-only";
+  outcome?: "ok" | "blank" | "cancel" | "cancel-empty" | "partial-error" | "done-only" | "core-timeout";
   normalize?: boolean;
   regexBlank?: boolean;
   stop?: string;
@@ -67,7 +67,9 @@ async function exercise(options: {
           yield { type: "text-delta", delta: content };
           step("delta");
         }
-        if (options.outcome === "cancel" || options.outcome === "cancel-empty" || options.outcome === "partial-error") {
+        // 사용자 중단 = 우리가 중단 신호를 보낸 뒤 Core 가 cancelled 로 끝낸다.
+        if (options.outcome === "cancel" || options.outcome === "cancel-empty") state!.abort.abort();
+        if (options.outcome === "cancel" || options.outcome === "cancel-empty" || options.outcome === "partial-error" || options.outcome === "core-timeout") {
           throw Object.assign(new Error("transport"), { code: options.outcome === "partial-error" ? "provider" : "cancelled" });
         }
         yield { type: "done", response };
@@ -192,6 +194,9 @@ async function main() {
     assert.equal(cancelled.session.nodes.new, undefined);
     assert.equal(cancelled.session.meta.activeLeafId, mode === "novel" ? "root" : "old");
     assert.ok(!cancelled.calls.includes("extensions"));
+    // Core 자체 시간 초과(cancelled 코드, 우리 중단 신호 없음)는 사용자 중단이 아니라 실패로 알린다.
+    const timeout = await exercise({ mode, outcome: "core-timeout" });
+    assert.ok(timeout.calls.includes("error") && !timeout.calls.includes("cancelled"), "Core timeout is reported as a failure");
     const partial = await exercise({ mode, outcome: "cancel" });
     assert.match(spansToText(buildSpans(partial.session)), /Final answer\.$/);
     assert.ok(!partial.calls.includes("extensions"));

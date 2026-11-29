@@ -66,7 +66,7 @@ async function scanWorld(store: StellaStore): Promise<WorldIndex> {
     else links.set(bookId, [link]);
   };
 
-  const scenarios = await store.getScenarios().catch(() => []);
+  const scenarios = await store.getScenarios().catch((): Awaited<ReturnType<typeof store.getScenarios>> => []);
   for (const item of scenarios) {
     const stella = item.scenario.data?.extensions?.stella;
     const scenarioName =
@@ -92,7 +92,7 @@ async function scanWorld(store: StellaStore): Promise<WorldIndex> {
       push(id, { kind: "scenario-illustration", ...base });
     }
 
-    const sessions = await store.getSessions(item.folder).catch(() => []);
+    const sessions = await store.getSessions(item.folder).catch((): Awaited<ReturnType<typeof store.getSessions>> => []);
     for (const s of sessions) {
       const meta = s.session.meta;
       sessionIds.add(meta.id);
@@ -159,7 +159,7 @@ export async function collectSessionLorebooks(
 ): Promise<SessionLorebookRow[]> {
   const session = await store.getSession(sessionFile).catch(() => null);
   if (!session) return [];
-  const scenarios = await store.getScenarios().catch(() => []);
+  const scenarios = await store.getScenarios().catch((): Awaited<ReturnType<typeof store.getScenarios>> => []);
   const stella = scenarios.find(
     (i) => i.scenario.data?.extensions?.stella?.id === session.meta.scenarioId
   )?.scenario.data?.extensions?.stella;

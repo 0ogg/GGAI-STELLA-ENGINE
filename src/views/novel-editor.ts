@@ -4,6 +4,7 @@ import { standardKeymap, insertNewline, moveLineUp, moveLineDown, copyLineUp, co
   selectLine, indentLess, indentMore, deleteLine, simplifySelection } from "@codemirror/commands";
 import type { TextDiff } from "../util/session-diff";
 import { planSessionRender } from "../session/render-plan";
+import { inlineMarkdownClass, inlineMarkdownMatches } from "../util/markdown-inline";
 
 export interface NovelMark { from: number; to: number; cls: string }
 export interface NovelWidget { at: number; el: HTMLElement; replaceTo?: number }
@@ -35,11 +36,11 @@ const streamPaint = ViewPlugin.fromClass(class {
       if (from >= to) continue;
       ranges.push(Decoration.mark({ class: "ggai-span-ai" }).range(from, to));
       const text = view.state.sliceDoc(from, to);
-      for (const match of text.matchAll(/\*\*((?:[^*]|\*(?!\*))+?)\*\*|__((?:[^_]|_(?!_))+?)__|\*([^*\n]+?)\*|_([^_\n]+?)_|`([^`\n]+?)`/g)) {
-        const bold = match[0].startsWith("**") || match[0].startsWith("__"), width = bold ? 2 : 1;
-        const a = from + match.index!, b = a + match[0].length;
+      // 확정 본문과 같은 규칙(util/markdown-inline.ts).
+      for (const m of inlineMarkdownMatches(text)) {
+        const a = from + m.from, b = from + m.to, width = m.markerLength;
         ranges.push(Decoration.mark({ class: "ggai-md-marker" }).range(a, a + width));
-        ranges.push(Decoration.mark({ class: bold ? "ggai-md-bold" : match[0][0] === "`" ? "ggai-md-code" : "ggai-md-italic" }).range(a + width, b - width));
+        ranges.push(Decoration.mark({ class: inlineMarkdownClass(m.kind) }).range(a + width, b - width));
         ranges.push(Decoration.mark({ class: "ggai-md-marker" }).range(b - width, b));
       }
     }
@@ -195,13 +196,22 @@ export class NovelEditor {
     this.widgetRenderState.set(group, plan.snapshot);
   }
   private repaint() {
-    const ranges = [...this.marks, ...this.highlights].filter(m => m.to > m.from && m.to <= this.length)
+    // 호스트가 준 표시·위젯 위치는 기준(baseline) 좌표다. 아직 확정 안 된 입력이 있으면 그만큼 옮겨
+    // 그린다 — 안 옮기면 글자 색·굵게가 밀리고, 에셋 치환 구간이 방금 친 글을 가리거나 지운다.
+    const base = this.edits.length;
+    const map = (pos: number, assoc: -1 | 1) => this.edits.mapPos(Math.max(0, Math.min(pos, base)), assoc);
+    const ranges = [...this.marks, ...this.highlights].filter(m => m.to > m.from && m.to <= base)
+      .map(m => ({ from: map(m.from, 1), to: map(m.to, -1), cls: m.cls }))
+      .filter(m => m.to > m.from)
       .map(m => Decoration.mark({ class: m.cls }).range(m.from, m.to));
     for (const widgets of this.widgets.values()) for (const widget of widgets) {
-      const at = Math.max(0, Math.min(widget.at, this.length));
-      if (widget.replaceTo != null && widget.replaceTo > at && widget.replaceTo <= this.length) {
+      const at = map(widget.at, -1);
+      const replaceTo = widget.replaceTo != null && widget.replaceTo <= base ? map(widget.replaceTo, -1) : null;
+      // 치환 구간 안에서 글이 고쳐지면(구간이 원래 길이가 아니면) 숨기지 않는다 — 친 글이 사라지지 않게.
+      const intact = replaceTo != null && widget.replaceTo != null && replaceTo - map(widget.at, 1) === widget.replaceTo - widget.at;
+      if (replaceTo != null && replaceTo > at && intact) {
         ranges.push(Decoration.replace({ widget: new MediaWidget(widget.el), block: true,
-          inclusive: false, assetReplacement: true }).range(at, widget.replaceTo));
+          inclusive: false, assetReplacement: true }).range(at, replaceTo));
       } else {
         ranges.push(Decoration.widget({ widget: new MediaWidget(widget.el), block: true, side: -1 }).range(at));
       }

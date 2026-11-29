@@ -36,8 +36,7 @@ export class SessionGenerations {
     const source = input.node;
     const path = source.parent ? pathToLeaf(session, source.parent) : [];
     const previousPath = pathToLeaf(session, input.expectedLeafId);
-    if (!path.length || path[0].id !== session.meta.rootId ||
-        !previousPath.length || previousPath[0].id !== session.meta.rootId ||
+    if (!path.length || !previousPath.length ||
         path[path.length - 1].id !== source.parent ||
         previousPath[previousPath.length - 1].id !== input.expectedLeafId ||
         [...path, ...previousPath].some(node => session.nodes[node.id] !== node) ||
@@ -123,7 +122,7 @@ export class SessionGenerations {
     } else {
       const fallback = session.nodes[state.previousLeafId] ? state.previousLeafId : state.node.parent!;
       const path = pathToLeaf(session, fallback);
-      if (!path.length || path[0].id !== session.meta.rootId ||
+      if (!path.length ||
           path[path.length - 1].id !== fallback || path.some(node => session.nodes[node.id] !== node)) {
         this.release(session, nodeId);
         return { ok: false, reason: "lost-ownership" };

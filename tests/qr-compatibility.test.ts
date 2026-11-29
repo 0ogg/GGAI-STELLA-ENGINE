@@ -45,6 +45,17 @@ async function main() {
   assert.ok(await setQrEntryField(store, 'EDEN', '0', 'disable', 'false'));
   assert.ok(await setQrEntryField(store, 'EDEN', '8', 'unsupported', 'false'));
   assert.equal(writes, 2);
+  // Stella 에서 만든 항목(uid = UUID)도 /wi-list-entries 가 보여 준 번호로 고칠 수 있다.
+  let stellaBook: typeof book = { ...book, meta: { ...book.meta, name: "STELLA" }, entries: [
+    { ...book.entries[0], uid: "aaaa-uuid", content: "첫" }, { ...book.entries[1], uid: "bbbb-uuid", content: "둘" },
+  ] };
+  const listedIds = Object.keys((lorebookToSillyTavern(stellaBook) as any).entries);
+  const stellaStore = {
+    async getLorebooks() { return [{ lorebookFile: 'stella.json', lorebook: stellaBook }]; },
+    async saveLorebook(_file: string, next: typeof book) { stellaBook = next; },
+  };
+  assert.equal(await setQrEntryField(stellaStore, 'STELLA', listedIds[1], 'content', '바뀜'), null);
+  assert.equal(stellaBook.entries[1].content, '바뀜', "listed number resolves to the same entry");
   const exported = lorebookToSillyTavern(book) as any;
   assert.deepEqual(Object.keys(exported.entries), ['8', '30']);
   assert.equal(exported.entries[30].disable, true);

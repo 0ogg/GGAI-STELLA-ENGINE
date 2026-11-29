@@ -1,3 +1,4 @@
+import { parseSessionDocument } from "../src/session/parse-session-document";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
@@ -34,7 +35,7 @@ function moduleAt(file: string, deps: Record<string, unknown>): any {
 }
 const disk = moduleAt("src/util/session-ops.ts", { obsidian });
 const { StellaStore } = moduleAt("src/state/store.ts", {
-  obsidian, "../session/runtime": { SessionRuntime },
+  obsidian, "../session/runtime": { SessionRuntime }, "../session/parse-session-document": { parseSessionDocument },
   "../session/document-cache": { SessionDocumentCache },
   "../session/range-anchor": { SessionRangeSources, createRangeAnchor, resolveRangeAnchor },
   "../session/navigation": { SessionNavigation }, "../session/generation": { SessionGenerations },

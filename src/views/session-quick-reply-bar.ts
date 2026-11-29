@@ -316,7 +316,7 @@ export class SessionQuickReplyBar {
     try {
       for (const { set, qr } of targets) {
         try {
-          await this.execute(set, qr);
+          await this.execute(set, qr, { auto: true });
         } catch (err) {
           console.warn("[GGAI Stella] 빠른 답장 자동 실행 실패:", qr.label, err);
         }
@@ -333,7 +333,7 @@ export class SessionQuickReplyBar {
   private async execute(
     set: StellaQuickReplySet,
     qr: StellaQuickReply,
-    opts?: { chainWith?: StellaQuickReply[] }
+    opts?: { chainWith?: StellaQuickReply[]; auto?: boolean }
   ): Promise<void> {
     let text = qr.message;
     // isChained — 상위 버튼 내용 뒤에 이어붙인다(ST 규칙). 하위 메뉴가 여러 단이면
@@ -347,7 +347,15 @@ export class SessionQuickReplyBar {
       text = `${ancestor.message}${joiner}${text}`;
     }
 
-    if (isQrCommandScript(text)) {
+    // ST QuickReplySet.executeWithOptions 순서: 입력창 끼워 넣기(공백으로 잇기, 자동 실행 제외)를 먼저
+    // 하고, 그 결과가 커맨드이면서 '전송 안 함'이 꺼져 있을 때만 실행한다. 전송 안 함 세트의 커맨드는
+    // 실행하지 않고 입력창에 글자로 넣는다(클릭·자동 실행·/run 이 같은 규칙).
+    if (!opts?.auto && set.injectInput) {
+      const cur = this.host.currentInput?.() ?? "";
+      if (cur) text = set.placeBeforeInput ? `${text} ${cur}` : `${cur} ${text}`;
+    }
+
+    if (isQrCommandScript(text) && !set.disableSend) {
       try {
         await runQuickReplyScript(this.plugin, {
           sessionFile: () => this.host.sessionFile(),
@@ -361,11 +369,6 @@ export class SessionQuickReplyBar {
         new Notice("빠른 답장 커맨드 실행 실패");
       }
       return;
-    }
-
-    if (set.injectInput) {
-      const cur = this.host.currentInput?.() ?? "";
-      if (cur) text = set.placeBeforeInput ? `${text}${cur}` : `${cur}${text}`;
     }
 
     try {

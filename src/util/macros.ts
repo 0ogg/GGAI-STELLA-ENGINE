@@ -175,13 +175,15 @@ function resolveMacro(match: string, key: string, ctx: MacroContext): string {
   const getGlobalMatch = k.match(/^getglobalvar::(.+)$/i);
   if (getGlobalMatch && ctx.variables) {
     const name = getGlobalMatch[1].trim();
-    return ctx.variables[GLOBAL_VAR_PREFIX + name] ?? match;
+    // ST getGlobalVariable: 없는 변수는 빈 문자열(`globalVariable || ''`).
+    return ctx.variables[GLOBAL_VAR_PREFIX + name] ?? "";
   }
 
   const getvarMatch = k.match(/^getvar::(.+)$/);
   if (getvarMatch && ctx.variables) {
     const name = getvarMatch[1].trim();
-    return ctx.variables[name] ?? match;
+    // ST getLocalVariable: 없는 변수는 빈 문자열(`localVariable || ''`). 매크로 글자를 남기지 않는다.
+    return ctx.variables[name] ?? "";
   }
 
   const addvarMatch = k.match(/^addvar::([^:]+)::(.+)$/);

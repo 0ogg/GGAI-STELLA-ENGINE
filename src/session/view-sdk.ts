@@ -105,7 +105,16 @@ export async function connectSessionView(store: StellaStore, file: string, onDis
       catch (error) { return Promise.resolve({ ok: false, applied: false, persisted: false, reason: String(error) }); }
     },
     append: command => {
-      try { const input = copy(command); return write(() => store.appendSessionMessage(session, input)); }
+      try {
+        const input = copy(command);
+        // v1 은 사용자 글만 받는다. AI 글은 생성 엔진을 거쳐야 저장 정규식·자동 번역·삽화·요약
+        // (마무리 파이프)이 함께 붙는다 — 여기서 바로 붙이면 그 단계가 빠진 AI 노드가 생긴다.
+        if (input?.node?.kind !== "user-write" ||
+          input.node.patches?.some((p: { op: string; spans?: { author: string }[] }) => p.spans?.some((s) => s.author !== "user"))) {
+          return Promise.resolve({ ok: false, applied: false, persisted: false, reason: "unsupported-ai-append" });
+        }
+        return write(() => store.appendSessionMessage(session, input));
+      }
       catch (error) { return Promise.resolve({ ok: false, applied: false, persisted: false, reason: String(error) }); }
     },
     selectPresentation: (expected, id) => write(() => ({

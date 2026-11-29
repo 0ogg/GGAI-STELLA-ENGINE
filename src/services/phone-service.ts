@@ -2484,7 +2484,8 @@ export class PhoneService {
       const items: { id: string; source: string }[] = [];
       /** 짧은 요청 id → 반영 대상 (게시글 id + 답글 id?). */
       const applyTo = new Map<string, { postId: string; replyId?: string }>();
-      feed.posts.forEach((p, pi) => {
+      // 지금 접속한 서버의 글만 — 화면의 '번역할 글' 판정과 같은 범위(다른 서버 글에 비용을 쓰지 않는다).
+      this.snsPostsOfActiveList(feed).forEach((p, pi) => {
         if ((opts?.force || !p.translation) && p.text.trim()) {
           const id = `p${pi}`;
           items.push({ id, source: p.text });
@@ -2635,14 +2636,12 @@ export class PhoneService {
   }
 
   /** 활성 서버의 글만 (v3.1) — 서버가 없으면 빈 배열. */
-  snsPostsOfActiveList(feed: SnsFeedFile): SnsPost[] {
-    const id = this.activeSnsListId();
+  snsPostsOfActiveList(feed: SnsFeedFile, id: string | null = this.activeSnsListId()): SnsPost[] {
     return id ? feed.posts.filter((p) => p.listId === id) : [];
   }
 
   /** 활성 서버의 주민만 (v3.1). */
-  snsAccountsOfActiveList(accounts: PhoneAccountsFile): SnsAccount[] {
-    const id = this.activeSnsListId();
+  snsAccountsOfActiveList(accounts: PhoneAccountsFile, id: string | null = this.activeSnsListId()): SnsAccount[] {
     return id ? accounts.accounts.filter((a) => a.listId === id) : [];
   }
 
@@ -2689,20 +2688,17 @@ export class PhoneService {
    * 사건 반영 북마크 키 (v3.1) — 서버마다 따로 센다. 한 세계가 여러 리스트에
    * 담길 수 있으므로, 서버 A 가 소비한 장면을 서버 B 도 "새 사건"으로 봐야 한다.
    */
-  snsProgressKey(sessionFile: string): string {
-    const id = this.activeSnsListId();
+  snsProgressKey(sessionFile: string, id: string | null = this.activeSnsListId()): string {
     return id ? `${id}|${sessionFile}` : sessionFile;
   }
 
   /** 활성 서버의 최상단 이슈 상태. */
-  private activeBoom(feed: SnsFeedFile): SnsBoom | undefined {
-    const id = this.activeSnsListId();
+  private activeBoom(feed: SnsFeedFile, id: string | null = this.activeSnsListId()): SnsBoom | undefined {
     return id ? feed.booms?.[id] : undefined;
   }
 
   /** 활성 서버의 최상단 이슈 갱신 (undefined = 해제). */
-  private setActiveBoom(feed: SnsFeedFile, boom: SnsBoom | undefined): void {
-    const id = this.activeSnsListId();
+  private setActiveBoom(feed: SnsFeedFile, boom: SnsBoom | undefined, id: string | null = this.activeSnsListId()): void {
     if (!id) return;
     if (boom) feed.booms = { ...(feed.booms ?? {}), [id]: boom };
     else if (feed.booms) delete feed.booms[id];
@@ -3107,7 +3103,7 @@ export class PhoneService {
     for (const sc of scenarios) {
       if (sc.sessionCount === 0) continue;
       const world = sc.scenario.data?.name?.trim() || "세계";
-      const sessions = await store.getSessions(sc.folder).catch(() => []);
+      const sessions = await store.getSessions(sc.folder).catch((): Awaited<ReturnType<typeof store.getSessions>> => []);
       for (const item of sessions) {
         rows.push({
           sessionFile: item.sessionFile,
@@ -3134,7 +3130,7 @@ export class PhoneService {
     const pairs: { file: string; at: number }[] = [];
     for (const sc of scenarios) {
       if (sc.sessionCount === 0) continue;
-      const sessions = await store.getSessions(sc.folder).catch(() => []);
+      const sessions = await store.getSessions(sc.folder).catch((): Awaited<ReturnType<typeof store.getSessions>> => []);
       for (const item of sessions) {
         pairs.push({
           file: item.sessionFile,
@@ -3617,7 +3613,7 @@ export class PhoneService {
         charByName,
         hasNews,
         consumed,
-      } = await this.collectSnsMaterial(persona, personaName, profile);
+      } = await this.collectSnsMaterial(persona, personaName, profile, activeList);
       if (eventBlocks.length === 0) return;
       // 일상 축 비율 (v3) — 세션 사건과 무관한 생활글 비중. 진행분이 없으면
       // 100%(잡담 모드): 새 플롯 사건을 발명하지 않고 일상·기존 이슈 반응만.
@@ -3631,8 +3627,9 @@ export class PhoneService {
       // (컨텍스트 전용, 모델이 댓글을 달 수 없고 파서도 폐기 — 이중 방어).
       // 발췌는 **이 서버 글만** (v3.1) — 다른 서버 피드는 존재하지 않는다.
       const feed = await store.getSnsFeed();
-      const myPosts = this.snsPostsOfActiveList(feed);
-      const boom = this.activeBoom(feed);
+      // 생성 도중 서버를 바꿔도 시작한 서버 기준으로 읽고 쓴다.
+      const myPosts = this.snsPostsOfActiveList(feed, activeList.id);
+      const boom = this.activeBoom(feed, activeList.id);
       const boomPost = boom
         ? myPosts.find((p) => p.id === boom.postId)
         : undefined;
@@ -3718,7 +3715,7 @@ export class PhoneService {
       const banned = new Set(activeList.bannedAccountIds ?? []);
       const bannedWorlds = new Set(activeList.bannedScenarioIds ?? []);
       // 명부도 이 서버 주민만 (v3.1).
-      const visible = this.snsAccountsOfActiveList(accountsFile).filter(
+      const visible = this.snsAccountsOfActiveList(accountsFile, activeList.id).filter(
         (a) =>
           a.kind !== "persona" &&
           !banned.has(a.id) &&
@@ -3912,7 +3909,7 @@ export class PhoneService {
       // 상한(cap)은 활동 총합(게시글+댓글) 기준. 작성자 해석은 계정 엔진(v2 §6.1)
       // — 핸들 매칭 재등장 우선, 신규 발명은 배치당 상한, 페르소나 사칭 폐기.
       const fresh = await store.getSnsFeed();
-      const freshPosts = this.snsPostsOfActiveList(fresh);
+      const freshPosts = this.snsPostsOfActiveList(fresh, activeList.id);
       const now = Date.now();
       let budget = cap;
       let seq = 0;
@@ -4090,7 +4087,7 @@ export class PhoneService {
       // 반응 없는 배치가 2번 이어지거나 10턴이 차면 은퇴/교체.
       // 최상단 이슈는 **서버마다 하나**다 (v3.1) — 다른 서버의 이슈와 자리를
       // 다투지 않는다.
-      const freshBoom = this.activeBoom(fresh);
+      const freshBoom = this.activeBoom(fresh, activeList.id);
       const cur = freshBoom
         ? fresh.posts.find((p) => p.id === freshBoom.postId)
         : undefined;
@@ -4110,15 +4107,15 @@ export class PhoneService {
           )[0] ?? null;
       }
       if (next) {
-        this.setActiveBoom(fresh, { postId: next.id, turns: 1 });
+        this.setActiveBoom(fresh, { postId: next.id, turns: 1 }, activeList.id);
         next.bumpedAt = now + seq;
       } else if (cur) {
         if (expired) {
           // 이슈가 저물었는데 교체 후보도 없음 — 최상단이 빈다.
-          this.setActiveBoom(fresh, undefined);
+          this.setActiveBoom(fresh, undefined, activeList.id);
         } else if (engaged) {
           // 반응을 받으며 상단 유지 — 이슈가 커진다 (한도 5).
-          this.setActiveBoom(fresh, { postId: cur.id, turns: curTurns + 1 });
+          this.setActiveBoom(fresh, { postId: cur.id, turns: curTurns + 1 }, activeList.id);
           const grown = Math.min(5, (cur.issueScale ?? 2) + 1);
           if (grown > (cur.issueScale ?? 2)) {
             cur.issueScale = grown;
@@ -4144,7 +4141,7 @@ export class PhoneService {
         const map = { ...(plugin.data.snsProgress ?? {}) };
         let moved = false;
         for (const [file, nodeId] of consumed) {
-          const key = this.snsProgressKey(file);
+          const key = this.snsProgressKey(file, activeList.id);
           if (map[key] !== nodeId) {
             map[key] = nodeId;
             moved = true;
@@ -4152,7 +4149,7 @@ export class PhoneService {
         }
         if (moved) await plugin.savePluginData({ snsProgress: map });
       }
-      if (opts.notify) this.notifyIncoming("SNS 새 소식");
+      if (opts.notify) this.notifyIncoming("SNS", "sns");
       // 자동 번역 (§4) — 켜져 있으면 이번 배치가 건드린 글만 바로 번역한다.
       if (this.isAutoTranslateOn()) {
         for (const id of touchedPostIds) {
@@ -4185,7 +4182,9 @@ export class PhoneService {
   private async collectSnsMaterial(
     persona: StellaUserProfile,
     userName: string,
-    profile: GenerationProfileLite
+    profile: GenerationProfileLite,
+    /** 이번 배치가 시작된 서버 — 도중에 서버를 바꿔도 이 서버 기준으로 모은다. */
+    list: SnsList
   ): Promise<{
     eventBlocks: string[];
     rosterBlock: string;
@@ -4214,7 +4213,6 @@ export class PhoneService {
     const includeLore = phone?.snsIncludeLore !== false;
     // 리스트(v3) — 사건 재료는 리스트에 담은 세계에서만 온다. 밴은 인물 축
     // 제외(등장 자체 금지)이고, 리스트 밖 인물도 답글·잡담으로는 등장한다.
-    const list = this.activeSnsList();
     const listSet = new Set(list?.scenarioIds ?? []);
     const excluded = new Set(list?.bannedScenarioIds ?? []);
 
@@ -4257,7 +4255,7 @@ export class PhoneService {
     const allPairs: { sc: ScItem; item: SessionItem }[] = [];
     for (const sc of named) {
       if (sc.sessionCount === 0) continue;
-      const sessions = await store.getSessions(sc.folder).catch(() => []);
+      const sessions = await store.getSessions(sc.folder).catch((): Awaited<ReturnType<typeof store.getSessions>> => []);
       for (const item of sessions) allPairs.push({ sc, item });
     }
 
@@ -4380,6 +4378,7 @@ export class PhoneService {
       const block = takeBlock(
         pair.item.sessionFile,
         await this.buildParticipantBlock({
+          listId: list.id,
           scenario: sc.scenario,
           sessionFile: pair.item.sessionFile,
           session: pair.item.session,
@@ -4404,6 +4403,7 @@ export class PhoneService {
       const block = takeBlock(
         anchor.item.sessionFile,
         await this.buildParticipantBlock({
+          listId: list.id,
           scenario: anchor.sc.scenario,
           sessionFile: anchor.item.sessionFile,
           session: anchor.item.session,
@@ -4429,6 +4429,7 @@ export class PhoneService {
         const block = takeBlock(
           pair.item.sessionFile,
           await this.buildParticipantBlock({
+            listId: list.id,
             scenario: pair.sc.scenario,
             sessionFile: pair.item.sessionFile,
             session: pair.item.session,
@@ -4470,7 +4471,7 @@ export class PhoneService {
     const rosterBlock = rosterParts.join("\n\n");
 
     // ── 뷰어(페르소나) 목록 — 계정으로 사칭하지 않게, 로그인 뷰어 표시.
-    const users = await store.getUsers().catch(() => []);
+    const users = await store.getUsers().catch((): Awaited<ReturnType<typeof store.getUsers>> => []);
     const viewerBlock = users
       .slice(0, 20)
       .map((u) => {
@@ -4551,6 +4552,8 @@ export class PhoneService {
     count: (s: string) => number;
     usedSessions: Map<string, string>;
     openFile: string | null;
+    /** 사건 반영 북마크를 읽을 서버. */
+    listId: string;
     /**
      * false = 이 세계는 인물(계정)로 등장하지 않는다 (SNS 참가 제외 시나리오) —
      * 장면·로어북은 첨부하되 작성자 귀속 노트를 뺀다.
@@ -4599,7 +4602,7 @@ export class PhoneService {
     // 새 진행분 = 북마크 이후. 배경은 그 앞부분만 — 겹쳐 붙이지 않는다.
     const news = newTextSinceMark(
       session,
-      this.plugin.data.snsProgress?.[this.snsProgressKey(sessionFile)],
+      this.plugin.data.snsProgress?.[this.snsProgressKey(sessionFile, opts.listId)],
       hidden
     ).trim();
     const background = (
@@ -4681,8 +4684,8 @@ export class PhoneService {
   }
 
   /** 수신 알림 — 인앱 Notice, 클릭하면 폰이 열린다. */
-  private notifyIncoming(senderName: string): void {
-    const notice = new Notice(`📱 새 문자 — ${senderName}`, 8_000);
+  private notifyIncoming(senderName: string, kind: "text" | "sns" = "text"): void {
+    const notice = new Notice(kind === "sns" ? "📱 SNS에 새 글이 올라왔습니다" : `📱 새 문자 — ${senderName}`, 8_000);
     notice.noticeEl.addEventListener("click", () => {
       void this.plugin.openStellaPhone();
       notice.hide();

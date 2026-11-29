@@ -22,12 +22,13 @@ export function sessionAttachmentContributions(session: StellaSession, leafId = 
     nodeImageAttachments(session, message.nodeId).map(attachment => ({ nodeId: message.nodeId, attachment })));
 }
 
-/** Novel history stays one assistant block; attachment context is presentation-independent. */
-export function appendNovelAttachmentContext(text: string, session: StellaSession, leafId: string,
+/**
+ * 소설 첨부 이미지 설명(본문과 별개인 고정 문맥). 본문 앞에 붙이면 예산 맞추기가 본문을 뒤에서부터
+ * 남기므로 긴 소설에서 가장 먼저 잘린다 — 호출부가 본문과 따로 예산이 잡히는 자리에 넣는다.
+ */
+export function novelAttachmentContext(session: StellaSession, leafId: string,
   hidden: ReadonlySet<string>, prompt: string): string {
-  const context = appendAttachmentContext("", sessionAttachmentContributions(session, leafId, hidden).map(x => x.attachment), prompt).trimStart();
-  // Keep the actual story tail last so text-completion continues prose, not the image guidance.
-  return context ? `${context}\n\n${text}` : text;
+  return appendAttachmentContext("", sessionAttachmentContributions(session, leafId, hidden).map(x => x.attachment), prompt).trimStart();
 }
 
 /** Do not resend every historical binary. Hide filtering follows tail exclusion. */

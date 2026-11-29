@@ -256,25 +256,14 @@ export function collectStylePairs(
 }
 
 /**
- * 문단 쌍을 프롬프트 첨부 블록으로 — `{{pairs}}` 자리(없으면 본문 뒤)에 결합된다.
- * direction 에 따라 "어느 쪽 목소리를 따라야 하는지" 한 줄이 달라진다.
+ * 문단 쌍을 프롬프트 첨부 데이터로 — `{{pairs}}` 자리(없으면 본문 뒤)에 결합된다.
+ * **데이터만** 만든다. 어느 쪽 목소리를 따를지 같은 설명은 편집 가능한 프롬프트(기본 프롬프트의
+ * `{{pairs}}` 앞 문장)에 둔다 — 엔진이 몰래 붙이는 지시문을 두지 않는다.
+ * en/ko 는 데이터 키 이름일 뿐 언어를 못박지 않는다 — 실제 언어는 짝 내용이 보여준다.
  */
-export function formatStylePairs(
-  pairs: ProConvertPair[],
-  direction: "koToEn" | "enToKo"
-): string {
+export function formatStylePairs(pairs: ProConvertPair[]): string {
   if (pairs.length === 0) return "";
-  const guide =
-    direction === "koToEn"
-      ? 'Match the manuscript voice shown in "en" when composing new manuscript text.'
-      : 'Match the author\'s own voice shown in "ko" when writing in the author\'s language.';
-  const payload = JSON.stringify(pairs.map((p) => ({ ko: p.ko, en: p.en })));
-  return [
-    // en/ko 는 데이터 키 이름일 뿐 언어를 못박지 않는다 — 실제 언어는 짝 내용이 보여준다.
-    'Paired style examples from this manuscript ("ko" = the author\'s own draft, "en" = the manuscript text):',
-    guide,
-    payload,
-  ].join("\n");
+  return JSON.stringify(pairs.map((p) => ({ ko: p.ko, en: p.en })));
 }
 
 export interface AuthoredPairScan {

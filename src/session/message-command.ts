@@ -39,7 +39,7 @@ export function appendSessionMessage(session: StellaSession, input: AppendSessio
     return { ok: false, reason: "stale-document" };
   }
   const path = pathToLeaf(session, input.expectedLeafId);
-  if (!path.length || path[0].id !== session.meta.rootId || path[path.length - 1].id !== input.expectedLeafId ||
+  if (!path.length || path[path.length - 1].id !== input.expectedLeafId ||
       path.some(node => session.nodes[node.id] !== node) ||
       readText() !== input.expectedText) {
     return { ok: false, reason: "stale-document" };

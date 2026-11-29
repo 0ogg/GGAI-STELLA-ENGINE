@@ -28,7 +28,7 @@ export function applySessionEdit(
     return { ok: false, reason: "stale-document" };
   }
   const path = pathToLeaf(session, command.expectedLeafId);
-  if (!path.length || path[0].id !== session.meta.rootId) return { ok: false, reason: "stale-document" };
+  if (!path.length) return { ok: false, reason: "stale-document" };
   const source = readSpans();
   let length = Array.isArray(source) ? spansLength(source) : source.length;
   if ((Array.isArray(source) ? spansToText(source) : source.text) !== command.expectedText) return { ok: false, reason: "stale-document" };

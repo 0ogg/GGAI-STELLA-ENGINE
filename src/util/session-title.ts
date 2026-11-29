@@ -32,12 +32,11 @@ export async function requestSessionTitle(
     profile: GenerationProfileLite;
     scenarioName: string;
     params?: PromptPresetParams;
+    /** 편집 가능한 미디어 프롬프트(sessionTitle)에서 고른 지시문 — 코드에 숨긴 지시문을 쓰지 않는다. */
+    instruction: string;
   }
 ): Promise<string | null> {
-  const instruction =
-    "Create one concise Korean session title based on the provided story excerpt. " +
-    "Avoid spoilers beyond the provided text, and output only the title. " +
-    "No quotes or decorative punctuation. Keep it under 24 Korean characters if possible.";
+  const instruction = input.instruction;
   // 추론 모델은 사고(thinking) 토큰이 출력 예산을 함께 소모한다. 제목 자체는 짧지만
   // 예전의 32 토큰 캡은 사고할 여지를 남기지 않아 추론 모델이 제목을 비운 채 돌려주고,
   // 그러면 기본 날짜 이름으로 되돌아갔다. 사고할 여유를 넉넉히 주고 사고량은 낮게 요청한다.

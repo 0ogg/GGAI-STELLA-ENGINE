@@ -93,7 +93,7 @@ export class ScenarioEditorSection {
   }
 
   async load(): Promise<void> {
-    await this.reloadAndRender();
+    await this.reloadAndRender(true);
     this.eventRefs.push(
       this.plugin.store.on("scenarios-changed", () => {
         if (!this.scenarioFile || this.guard.isSavingSelf || this.dirty) return;
@@ -122,7 +122,7 @@ export class ScenarioEditorSection {
     await this.flushNow();
   }
 
-  private async reloadAndRender(): Promise<void> {
+  private async reloadAndRender(force = false): Promise<void> {
     if (!this.scenarioFile) {
       this.scenario = null;
       this.render();
@@ -130,14 +130,24 @@ export class ScenarioEditorSection {
     }
     const scenarios = await this.plugin.store.refreshScenarios();
     const item = scenarios.find((s) => s.scenarioFile === this.scenarioFile);
-    this.scenario = item?.scenario ?? null;
-    this.lorebooks = await this.plugin.store.refreshLorebooks().catch(() => []);
+    const lorebooks = await this.plugin.store.refreshLorebooks().catch((): LorebookListItem[] => []);
+    // 다시 읽는 동안 입력을 시작했으면(창으로 돌아오자마자 친 글자 등) 그 편집을 지킨다.
+    if (!force && (this.dirty || this.isEditing())) return;
+    const next = item?.scenario ?? null;
+    // 디스크 내용이 지금과 같으면 다시 그리지 않는다 — 커서·스크롤·펼침을 그대로 둔다.
+    const sameScenario = !force && JSON.stringify(next) === JSON.stringify(this.scenario);
+    const sameLorebooks = !force &&
+      JSON.stringify(lorebooks.map((b) => [b.lorebookFile, b.lorebook.meta])) ===
+      JSON.stringify(this.lorebooks.map((b) => [b.lorebookFile, b.lorebook.meta]));
+    if (sameScenario && sameLorebooks) return;
+    this.scenario = next;
+    this.lorebooks = lorebooks;
     this.dirty = false;
     this.render();
   }
 
   private async reloadLorebooks(): Promise<void> {
-    this.lorebooks = await this.plugin.store.refreshLorebooks().catch(() => []);
+    this.lorebooks = await this.plugin.store.refreshLorebooks().catch((): Awaited<ReturnType<typeof this.plugin.store.refreshLorebooks>> => []);
     this.render();
   }
 
@@ -253,7 +263,8 @@ export class ScenarioEditorSection {
             bytes,
             ext
           );
-          await this.reloadAndRender();
+          // 표지는 JSON 밖 파일이라 내용 비교로는 안 바뀐다 — 항상 다시 그린다.
+          await this.reloadAndRender(true);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           new Notice(`표지 저장 실패: ${msg}`);
@@ -445,7 +456,7 @@ export class ScenarioEditorSection {
     if (!scenarioFile || !scenario) return;
     await this.flushNow();
     const folder = scenarioFile.replace(/\/scenario\.json$/, "");
-    const sessions = await this.plugin.store.getSessions(folder).catch(() => []);
+    const sessions = await this.plugin.store.getSessions(folder).catch((): Awaited<ReturnType<typeof this.plugin.store.getSessions>> => []);
     new ScenarioSessionCopyModal(
       this.plugin.app,
       scenario.data.name || "시나리오",

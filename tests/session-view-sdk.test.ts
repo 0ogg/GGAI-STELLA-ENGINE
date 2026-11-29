@@ -1,3 +1,4 @@
+import { parseSessionDocument } from "../src/session/parse-session-document";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
@@ -5,6 +6,7 @@ import ts from "typescript";
 import { webcrypto } from "node:crypto";
 import { connectSessionView } from "../src/session/view-sdk";
 import { SessionSdkEditor } from "../src/session/view-sdk-editor";
+import { textDiff, rangePatch } from "../src/util/session-diff";
 import { SessionRuntime } from "../src/session/runtime";
 import { SessionDocumentCache } from "../src/session/document-cache";
 import { SessionNavigation } from "../src/session/navigation";
@@ -30,7 +32,7 @@ const exported: any = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/state/store.ts", "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText, { exports: exported, console, Date, require: (name: string) => ({
-  obsidian: { TFile, Events }, "../session/runtime": { SessionRuntime },
+  obsidian: { TFile, Events }, "../session/runtime": { SessionRuntime }, "../session/parse-session-document": { parseSessionDocument },
   "../session/document-cache": { SessionDocumentCache }, "../session/navigation": { SessionNavigation },
   "../session/generation": { SessionGenerations }, "../session/work-coordinator": { SessionWorkCoordinator },
   "../session/range-anchor": { ...ranges }, "../session/edit-command": editing,
@@ -66,6 +68,12 @@ async function main() {
   const api = await connectSessionView(store, file, () => disposed++);
   const other = await connectSessionView(store, file);
   const first = new SessionSdkEditor(api), second = new SessionSdkEditor(other);
+  // SDK 편집기는 바뀐 구간만 보낸다(원고 전체 교체 금지). 이모지 반쪽에서 자르지 않는다.
+  assert.deepEqual(textDiff("가나다라", "가나X라"), { from: 2, to: 3, inserted: "X" });
+  assert.deepEqual(textDiff("a😀b", "a😃b"), { from: 1, to: 3, inserted: "😃" });
+  assert.equal(textDiff("same", "same"), null);
+  assert.deepEqual(rangePatch(4, 4, "!", 4), { op: "append", spans: [{ author: "user", text: "!" }] });
+  assert.deepEqual(rangePatch(1, 2, "", 4), { op: "delete", from: 1, to: 2 });
   const snap = api.snapshot(); snap.session.meta.name = "not live";
   assert.equal(session.meta.name, "SDK");
   let notices = 0; const off = api.subscribe(() => notices++);
