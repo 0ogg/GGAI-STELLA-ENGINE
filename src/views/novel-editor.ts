@@ -67,10 +67,27 @@ function changeBetween(old: Text, next: Text): ChangeSet {
   endOld = Math.max(from, endOld); endNew = Math.max(from, endNew);
   return ChangeSet.of({ from, to: endOld, insert: next.slice(from, endNew) }, old.length);
 }
+/**
+ * 편집 엔진은 블록 위젯의 테두리 상자 높이만 세로 좌표에 넣는다. 호스트가 준 엘리먼트를 그대로 꽂으면
+ * 바깥 여백(margin)이나 줄 안 배치(inline-block)의 줄 높이가 좌표에서 빠져, 그 아래 모든 줄의 클릭이
+ * 다른 줄로 밀린다. 그래서 항상 여백 없는 틀에 담는다 — 틀은 자식의 여백까지 자기 높이에 포함한다.
+ * 같은 엘리먼트는 같은 틀을 다시 쓴다(위젯 DOM 이 떼였다 붙으며 이미지가 다시 로드되지 않게).
+ */
+const widgetFrames = new WeakMap<HTMLElement, HTMLElement>();
+function widgetFrame(el: HTMLElement): HTMLElement {
+  let frame = widgetFrames.get(el);
+  if (!frame) {
+    frame = el.ownerDocument.createElement("div");
+    frame.className = "ggai-novel-widget";
+    widgetFrames.set(el, frame);
+  }
+  if (el.parentNode !== frame) frame.replaceChildren(el);
+  return frame;
+}
 class MediaWidget extends WidgetType {
   constructor(readonly el: HTMLElement) { super(); }
   eq(other: MediaWidget) { return this.el === other.el; }
-  toDOM() { return this.el; }
+  toDOM() { return widgetFrame(this.el); }
   ignoreEvent() { return true; }
 }
 
@@ -119,6 +136,8 @@ export class NovelEditor {
         ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflow: "visible" },
         ".cm-content": { padding: "0", minHeight: "100%", caretColor: "var(--text-normal)" },
         ".cm-line": { padding: "0", textIndent: "var(--ggai-view-indent, 0em)", paddingBottom: "var(--ggai-view-para-gap, 0px)" },
+        // 위젯 틀: 자식 여백이 밖으로 새지 않는 흐름 루트. 틀 자체에는 세로 여백을 주지 않는다.
+        ".ggai-novel-widget": { display: "flow-root", margin: "0" },
       }),
       EditorView.updateListener.of(update => {
         if (update.docChanged) this.widgetRenderState.clear();

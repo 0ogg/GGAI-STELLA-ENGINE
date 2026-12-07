@@ -421,6 +421,20 @@ for (const relative of ["src/views/session-view.ts", "src/views/chat-session-vie
   assert.ok(prepare >= 0 && edit > prepare && publish > edit, "prepare translation, approve source, then publish");
   assert.doesNotMatch(body, /\bawait\b/, "two-document memory approval cannot yield");
 }
+// 소설 본문의 블록 위젯은 여백 없는 틀(widgetFrame)에 담아서만 꽂는다. 호스트 엘리먼트를 그대로
+// 꽂으면 그 바깥 여백이 편집 엔진의 세로 좌표에서 빠져 아래 모든 줄의 클릭이 다른 줄로 밀린다
+// (회귀금지: 세션창/스크롤). 틀의 모양은 편집기가 소유한다 — styles.css 에서 여백을 주지 않는다.
+{
+  const source = readFileSync(path.join(root, "src/views/novel-editor.ts"), "utf8");
+  const mounts = [...source.matchAll(/\btoDOM\s*\([^)]*\)\s*\{([^}]*)\}/g)];
+  assert.ok(mounts.length > 0, "novel-editor.ts: widget mount point not found");
+  for (const mount of mounts) {
+    assert.match(mount[1], /return\s+widgetFrame\(/,
+      "src/views/novel-editor.ts: 블록 위젯 DOM 은 widgetFrame() 으로 감싸 돌려줘야 합니다");
+  }
+  assert.doesNotMatch(readFileSync(path.join(root, "styles.css"), "utf8"), /\.ggai-novel-widget\b/,
+    "styles.css: .ggai-novel-widget 틀은 편집기(novel-editor.ts)만 꾸밉니다");
+}
 console.log("architecture rules harness passed");
 
 function walk(dir) {

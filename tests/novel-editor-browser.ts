@@ -157,5 +157,73 @@ export async function testNovelEditor() {
   assert(assetClipboard.getData("text/plain") === editor.view.state.doc.toString(), "copy retains portable asset source tag");
   editor.setWidgets("images", []);
   assert(editor.content.textContent?.includes("{{img::photo.png}}"), "disabling replacement restores editable tag");
+  await testClickTargets(editor, host);
   editor.destroy(); host.remove();
+}
+
+/**
+ * 클릭한 줄에 커서가 놓여야 한다. 본문 사이 위젯(삽화·노트·화자 이름표·AI 시작 표시)은
+ * 실제 제품 CSS 그대로 붙인다 — 위젯의 바깥 여백이나 줄 안 배치가 편집 엔진의 세로 좌표에서
+ * 빠지면 그 아래 모든 줄의 클릭이 다른 줄로 밀린다.
+ */
+async function testClickTargets(editor: NovelEditor, host: HTMLElement) {
+  const paragraphs = Array.from({ length: 12 }, (_, i) => `문단 ${i} — 클릭한 자리에 커서가 놓여야 합니다.`);
+  editor.accept(); editor.setDocument(paragraphs.join("\n")); editor.accept();
+  host.scrollTop = 0;
+  const starts: number[] = []; let at = 0;
+  for (const p of paragraphs) { starts.push(at); at += p.length + 1; }
+  const make = (tag: string, cls: string, height = 0) => {
+    const el = document.createElement(tag); el.className = cls; el.contentEditable = "false";
+    if (height) { const fill = document.createElement("div"); fill.style.height = height + "px"; el.append(fill); }
+    return el;
+  };
+  const marker = make("span", "ggai-ai-start-marker");
+  const speaker = make("span", "ggai-speaker-label"); speaker.dataset.name = "화자";
+  const widgets = [
+    { at: starts[1], el: make("div", "ggai-inline-illustration", 40) },
+    { at: starts[2], el: speaker },
+    { at: starts[3], el: make("div", "ggai-note-block", 24) },
+    { at: starts[4], el: marker },
+    { at: starts[5], el: make("div", "ggai-session-images ggai-session-asset", 30) },
+  ];
+  editor.setWidgets("click", widgets);
+  await frame(); await frame();
+  assert(getComputedStyle(widgets[0].el).marginBottom !== "0px", "click test must run against the real widget styles");
+  const view = editor.view, doc = view.state.doc, box = host.getBoundingClientRect();
+  let checked = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const lineEl of Array.from(host.querySelectorAll<HTMLElement>(".cm-line"))) {
+      const rect = lineEl.getBoundingClientRect();
+      const y = rect.top + Math.min(rect.height / 2, 10);
+      if (y < box.top + 2 || y > box.bottom - 2) continue;
+      const line = doc.lineAt(view.posAtDOM(lineEl, 0));
+      const x = rect.left + 60;
+      const hit = editor.point(x, y);
+      assert(hit != null && hit >= line.from && hit <= line.to,
+        `coordinate lookup lands on the clicked paragraph (line ${line.number}, got ${hit})`);
+      const target = document.elementFromPoint(x, y) ?? lineEl;
+      target.dispatchEvent(new MouseEvent("mousedown", { clientX: x, clientY: y, button: 0, detail: 1, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { clientX: x, clientY: y, button: 0, detail: 1, bubbles: true }));
+      const head = editor.selection.head;
+      assert(head >= line.from && head <= line.to, `a real click puts the caret in the clicked paragraph (line ${line.number}, got ${head})`);
+      checked++;
+    }
+    // 스크롤한 뒤에도(위젯이 화면 위로 지나간 뒤) 같은 줄이 잡혀야 한다.
+    host.scrollTop = host.scrollHeight; await frame(); await frame();
+  }
+  assert(checked >= 8, "click test covered paragraphs below every widget kind: " + checked);
+  // 삽화가 늦게 로드되거나 노트를 펼쳐 위젯 높이가 바뀐 직후의 첫 클릭도 맞아야 한다.
+  host.scrollTop = 0; await frame(); await frame();
+  const twoFrames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  editor.select(0); await twoFrames();
+  (widgets[0].el.firstElementChild as HTMLElement).style.height = "150px";
+  await twoFrames();
+  const grownLine = Array.from(host.querySelectorAll<HTMLElement>(".cm-line"))
+    .find(el => doc.lineAt(view.posAtDOM(el, 0)).number === 2)!;
+  const grownRect = grownLine.getBoundingClientRect();
+  const grownHit = editor.point(grownRect.left + 60, grownRect.top + 10);
+  assert(grownHit != null && grownHit >= starts[1] && grownHit < starts[2],
+    "a widget that changes height after mounting keeps clicks on the clicked paragraph, got " + grownHit);
+  assert(!editor.dirty && view.state.doc.toString() === paragraphs.join("\n"), "clicking never edits the document");
+  editor.setWidgets("click", []);
 }

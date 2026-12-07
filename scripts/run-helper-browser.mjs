@@ -16,7 +16,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 try {
   await build({ entryPoints: ["tests/helper-browser.ts"], bundle: true, platform: "browser", format: "iife", target: "es2020", minify: true, outfile: path.join(dir, "test.js") });
   const script = await readFile(path.join(dir, "test.js"), "utf8");
-  const imageStyles = [...(await readFile("styles.css", "utf8")).matchAll(/\.(?:ggai-chat-message-images|ggai-session-images|ggai-tr-paragraph \.ggai-rendered-asset-tag)[^{]*\{[^}]*\}/g)]
+  const imageStyles = [...(await readFile("styles.css", "utf8")).matchAll(/\.(?:ggai-chat-message-images|ggai-session-images|ggai-tr-paragraph \.ggai-rendered-asset-tag|ggai-inline-illustration|ggai-speaker-label|ggai-note-block|ggai-ai-start-marker)[^{]*\{[^}]*\}/g)]
     .map(match => match[0]).join("\n");
   // Exercise the real view methods, substituting only Obsidian/service boundaries.
   const source = await readFile("src/views/chat-session-view.ts", "utf8");
