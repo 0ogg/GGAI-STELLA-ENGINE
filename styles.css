@@ -10718,8 +10718,13 @@ body.is-mobile .ggai-phone-homebar {
 
 /* ─── 집필 프로(PRO) — 대기 문단(pending) 모델 ─── */
 /* 한국어 보기 본문 끝의 이어쓰기(초고) 영역 — 아직 영어판에 없는 글. */
+/* 줄 전체를 차지하되 블록 상자가 아니어야 한다 — 본문이 빈 줄로 끝나면 바로 앞이
+   편집 불가 줄바꿈(문단 구분자)이고, 그 뒤가 블록이면 Chromium 이 빈 칸의 한글 조합
+   범위를 줄바꿈까지 넓혀 잡아 둘째 자모부터 입력·삭제가 통째로 거부된다(실측). */
 .ggai-tr-propending {
-  display: block;
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
   min-height: 1.6em;
   white-space: pre-wrap;
   color: var(--text-accent);

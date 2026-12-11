@@ -16,7 +16,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 try {
   await build({ entryPoints: ["tests/helper-browser.ts"], bundle: true, platform: "browser", format: "iife", target: "es2020", minify: true, outfile: path.join(dir, "test.js") });
   const script = await readFile(path.join(dir, "test.js"), "utf8");
-  const imageStyles = [...(await readFile("styles.css", "utf8")).matchAll(/\.(?:ggai-chat-message-images|ggai-session-images|ggai-tr-paragraph \.ggai-rendered-asset-tag|ggai-inline-illustration|ggai-speaker-label|ggai-note-block|ggai-ai-start-marker)[^{]*\{[^}]*\}/g)]
+  const imageStyles = [...(await readFile("styles.css", "utf8")).matchAll(/\.(?:ggai-chat-message-images|ggai-session-images|ggai-tr-paragraph \.ggai-rendered-asset-tag|ggai-inline-illustration|ggai-speaker-label|ggai-note-block|ggai-ai-start-marker|ggai-tr-edit|ggai-tr-sep|ggai-tr-propending)[^{]*\{[^}]*\}/g)]
     .map(match => match[0]).join("\n");
   // Exercise the real view methods, substituting only Obsidian/service boundaries.
   const source = await readFile("src/views/chat-session-view.ts", "utf8");
@@ -39,7 +39,7 @@ try {
     return new class { ${imageMethod} };
   };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
   const translationNames = new Set(["renderTranslationBlocks", "rebuildTranslationPanel", "syncTranslationBlocks", "translationPlanMatches", "baselineParagraphPlan",
-    "captureTranslationCaret", "restoreTranslationCaret", "caretOffsetWithin", "setCaretWithin", "flushTranslationEdits", "scheduleTranslationCommit", "translationAssetTags", "appendTranslationText"]);
+    "renderProPendingRegion", "setProPendingContent", "syncProPendingFiller", "proPendingParts", "captureTranslationCaret", "restoreTranslationCaret", "caretOffsetWithin", "setCaretWithin", "flushTranslationEdits", "scheduleTranslationCommit", "translationAssetTags", "appendTranslationText"]);
   const translationMethods = novelClass.members.filter(m => m.name && translationNames.has(m.name.getText(novelAst))).map(m => m.getText(novelAst)).join("\n");
   probe += ts.transpileModule(`window.createTranslationProbe = (deps) => {
     const {projectTranslationDocument, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, translationStamp,
@@ -93,10 +93,28 @@ try {
     await delay(100);
   }
   if (!passed) throw new Error("Helper browser timed out");
+  // 실제 한글 조합 — 본문이 빈 줄로 끝날 때(이어쓰기 칸 앞이 편집 불가 줄바꿈) 빈 칸의 첫 글자.
+  // 둘째 자모가 이어 붙지 못하면 그 뒤 입력·삭제가 전부 거부된다(입력 마비 재발 지점).
+  const evaluate = async expression => {
+    const response = await call("Runtime.evaluate", { expression, returnByValue: true });
+    if (response.result?.exceptionDetails) throw new Error(JSON.stringify(response.result.exceptionDetails));
+    return JSON.parse(response.result.result.value);
+  };
+  const input = async (method, params) => { const response = await call(method, params); if (response.error) throw new Error(JSON.stringify(response.error)); await delay(50); };
+  await input("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const draftBefore = await evaluate("JSON.stringify(window.openDraftImeProbe())");
+  if (!draftBefore.afterSeparator || !draftBefore.empty) throw new Error("Draft IME probe setup: " + JSON.stringify(draftBefore));
+  for (const text of ["ㅂ", "베"]) await input("Input.imeSetComposition", { text, selectionStart: 1, selectionEnd: 1 });
+  await input("Input.insertText", { text: "베" });
+  await input("Input.imeSetComposition", { text: "아", selectionStart: 1, selectionEnd: 1 });
+  await input("Input.insertText", { text: "아" });
+  const draftAfter = await evaluate("JSON.stringify(window.readDraftImeProbe())");
+  if (draftAfter.draft !== "베아" || draftAfter.parts !== 1 || draftAfter.paragraphs.join("|") !== draftBefore.paragraphs.join("|"))
+    throw new Error("Empty draft after a trailing blank line must keep composing Hangul: " + JSON.stringify(draftAfter));
   const measured = await call("Runtime.evaluate", { expression: "JSON.stringify(window.sessionPerformance)", returnByValue: true });
   console.log("SESSION_PERFORMANCE " + measured.result?.result?.value);
   await call("Browser.close");
-  console.log("Browser: linked translation editor 3k paragraphs, DOM/caret/IME/conflict preservation and actual chat edit parity; chat 1k rows, novel 30k paragraphs, Helper isolation passed");
+  console.log("Browser: linked translation editor 3k paragraphs, DOM/caret/IME/conflict preservation, empty-draft Hangul composition and actual chat edit parity; chat 1k rows, novel 30k paragraphs, Helper isolation passed");
 } finally {
   connection?.close();
   processHandle?.kill();

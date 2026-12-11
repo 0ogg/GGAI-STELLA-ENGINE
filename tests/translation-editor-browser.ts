@@ -157,4 +157,30 @@ export async function testTranslationEditor() {
   try { await chat.commitTranslationBubbleEdit(); } catch { chatRejected = true; }
   assert(chatRejected && editBlock.el.textContent === "남겨둘 챗 입력" && chat.trEdit, "chat conflict retains editor and local text");
   bubble.remove();
+  // 실제 조합 입력은 러너가 넣는다(scripts/run-helper-browser.mjs) — 페이지 안에서 만든 이벤트로는
+  // 브라우저의 조합 범위 계산이 돌지 않는다. 본문이 빈 줄로 끝나 이어쓰기 칸 바로 앞이
+  // 편집 불가 줄바꿈인 배치가 회귀 지점이다.
+  (window as any).openDraftImeProbe = () => {
+    const stage = document.createElement("div"); document.body.prepend(stage);
+    stage.style.cssText = "width:640px;white-space:pre-wrap";
+    const draftSource = "문단 하나\n문단 둘\n\n";
+    const draftView: any = (window as any).createTranslationProbe(deps);
+    Object.assign(draftView, view, { translationEl: stage, translations: createEmptySessionTranslations(),
+      translationBlocks: [], translationEditEl: null, proPendingEl: null, proPendingDraft: "", translationCommitTimer: null,
+      getParagraphTokens: () => tokenizeParagraphs(draftSource), bidirectionalWriting: () => true,
+      onProPendingInput() {}, scheduleTranslationCommit() {} });
+    Object.defineProperty(draftView, "baselineText", { get: () => draftSource });
+    draftView.renderTranslationBlocks();
+    const draftEl = draftView.proPendingEl as HTMLElement;
+    (draftView.translationEditEl as HTMLElement).focus();
+    document.getSelection()!.collapse(draftEl, 0);
+    (window as any).readDraftImeProbe = () => ({
+      afterSeparator: (draftEl.previousSibling as HTMLElement | null)?.className === "ggai-tr-sep",
+      empty: draftEl.childNodes.length === 0,
+      draft: draftEl.textContent,
+      paragraphs: draftView.translationBlocks.map((b: any) => b.el.textContent),
+      parts: (draftView.translationEditEl as HTMLElement).querySelectorAll(".ggai-tr-propending").length,
+    });
+    return (window as any).readDraftImeProbe();
+  };
 }
