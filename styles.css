@@ -1561,11 +1561,8 @@ input.ggai-vs-slider[type="range"] {
   pointer-events: none;
 }
 
-/* PC 뷰어 줄 — 모바일 뷰 헤더 액션과 같은 위치(본문 위 우측 상단)에 같은
-   모양(둥근 아이콘 가로 줄)으로 띄운다. 0높이 레이어라 본문을 밀지 않고,
-   탭 타이틀 바를 꺼도 항상 보인다. */
-/* PC 명령 버튼 줄 — 모바일 툴바에 담긴 명령을 상단 좌측에 같은 모양으로.
-   뷰어 옵션 줄과 같은 0높이 플로팅 레이어(본문 안 밀림), 정렬만 좌측. */
+/* PC 명령 버튼 줄 — 모바일 툴바에 담긴 명령을 상단 좌측에 띄운다.
+   상단 버튼 줄(.ggai-topbar-layer)과 같은 0높이 층(본문 안 밀림), 정렬만 좌측. */
 .ggai-session-command-bar {
   position: relative;
   z-index: 5;
@@ -1708,56 +1705,70 @@ input.ggai-vs-slider[type="range"] {
   justify-content: flex-end;
 }
 
-.ggai-session-viewer-options {
+/* 상단 버튼 줄(PC) — 폰에서 옵시디언이 뷰 헤더 액션을 그리는 모양(본문 위에 떠 있는
+   바 하나)을 같은 자리에 그린다. 색·흐림·그림자는 옵시디언이 그 바에 쓰는 테마
+   변수(--raised-*)를 그대로 받고, 여기서는 자리·크기만 정한다. 0높이 층이라 본문을
+   밀지 않고, 탭 제목줄을 꺼도 보인다. 버튼 정의는 session-top-bar.ts 한 곳.
+   크기·모양은 테마가 CSS 변수로 바꿀 수 있다(값이 없으면 뒤의 기본값):
+     --ggai-topbar-button-size    버튼 한 칸의 가로·세로 (PC 36px / 폰은 옵시디언 값)
+     --ggai-topbar-gap            버튼 사이 간격
+     --ggai-topbar-radius         바의 모서리
+     --ggai-topbar-button-radius  버튼의 모서리
+     --ggai-topbar-icon-size      버튼 아이콘
+   폰의 바(옵시디언 뷰 헤더)도 같은 변수를 따른다 — 아래 "폰·태블릿 상단 버튼 줄" 규칙. */
+.ggai-topbar-layer {
   position: relative;
   z-index: 5;
   height: 0;
   overflow: visible;
   display: flex;
-  flex-direction: row;
   justify-content: flex-end;
-  /* flex-start: 버튼이 0높이 레이어 아래쪽으로만 매달리게 한다 — center 는 버튼의
-     위쪽 절반이 레이어 위(탭 타이틀 바/프레임)로 삐져나가 잘려 보이는 원인이었다. */
+  /* flex-start: 바가 0높이 층 아래쪽으로만 매달리게 한다 — center 는 바의 위쪽 절반이
+     층 위(탭 제목줄/프레임)로 삐져나가 잘려 보인다. */
   align-items: flex-start;
-  gap: var(--size-4-2, 0.5rem);
-  padding-right: 10px;
+  padding: 0 10px;
   pointer-events: none;
 }
-.ggai-session-viewer-options .clickable-icon {
+.ggai-topbar {
   pointer-events: auto;
-  flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
-  margin-top: 8px;
-  padding: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: var(--background-primary);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 0.18);
-  /* 본문 위에 겹쳐 뜨므로 평소엔 살짝 흐리게 — hover/활성/선택 상태에선 또렷하게. */
-  opacity: 0.7;
-  transition: opacity 0.12s ease;
+  gap: var(--ggai-topbar-gap, var(--size-2-1));
+  /* 창이 좁으면 버튼을 줄이지 않고 바 안에서 옆으로 밀린다(스크롤 막대 없음). */
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  margin-top: 8px;
+  border-radius: var(--ggai-topbar-radius, var(--ggai-topbar-button-size, 36px));
+  background: var(--raised-background);
+  backdrop-filter: var(--raised-blur);
+  box-shadow: var(--raised-shadow);
 }
-.ggai-session-viewer-options:hover .clickable-icon,
-.ggai-session-viewer-options .clickable-icon:hover,
-.ggai-session-viewer-options .clickable-icon:focus-visible,
-.ggai-session-viewer-options .clickable-icon.is-active,
-.ggai-session-viewer-options .clickable-icon.is-selection {
-  opacity: 1;
+.ggai-topbar::-webkit-scrollbar {
+  display: none;
 }
-.ggai-session-viewer-options .clickable-icon:disabled {
+.ggai-topbar .clickable-icon {
+  flex: 0 0 auto;
+  width: var(--ggai-topbar-button-size, 36px);
+  height: var(--ggai-topbar-button-size, 36px);
+  padding: 0;
+  border-radius: var(--ggai-topbar-button-radius, var(--ggai-topbar-button-size, 36px));
+}
+/* 값이 없으면 옵시디언이 이 자리에 주는 아이콘 크기(--icon-size) 그대로다. */
+.ggai-topbar .clickable-icon svg {
+  width: var(--ggai-topbar-icon-size, var(--icon-size));
+  height: var(--ggai-topbar-icon-size, var(--icon-size));
+}
+.ggai-topbar .clickable-icon:disabled {
   opacity: 0.35;
   pointer-events: none;
 }
-/* 활성(번역 보기 중) — 모바일처럼 강조색 틴트 원으로 표시 */
-.ggai-session-viewer-options .ggai-translation-toggle.is-active {
-  background: color-mix(
-    in srgb,
-    var(--interactive-accent) 18%,
-    var(--background-primary)
-  );
+/* 켜짐(번역 보기 중) — 폰처럼 강조색이 옅게 깔린 동그라미로 표시 */
+.ggai-topbar .ggai-translation-toggle.is-active {
+  background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
 }
 
 /* 번역 보기 (출력 방식: 원문 치환) — 세션 본문과 똑같이 보이고 똑같이 편집된다 */
@@ -4027,49 +4038,106 @@ body.is-mobile.ggai-stella-panel-active .workspace-tab-header-container {
   pointer-events: none !important;
 }
 
-/* 모바일 상단 뷰어 툴바 — 뷰어 아이콘(전환/번역/되돌리기/갤러리/로비)은 세션창
-   헤더(.view-header) 안에 들어간다. 옵시디언 기본은 이 헤더가 넘쳐도 잘라버려(overflow
-   막힘) 슬라이드가 안 된다 — 그래서 넘어간 아이콘에 손이 닿지 않았다. 여기에 가로
-   스크롤을 열고(일부 테마가 .view-header 전역에 하는 그 처리를 우리 세션창에만),
-   얇은 스크롤바만 드러낸다. 세로 스크롤은 막아 헤더 높이는 그대로 둔다. */
+/* 폰·태블릿 상단 버튼 줄 — 버튼(로비/갤러리/번역 되돌리기/일괄 번역/전환)은 옵시디언 뷰
+   헤더의 떠 있는 바(.view-actions) 안에 들어간다. 가로가 모자라면 버튼을 줄이거나 빼지
+   않고 바 안에서 옆으로 밀린다: 바는 남은 폭까지만 차지하고(min-width: 0) 그 안이 가로로
+   스크롤된다. 스크롤 막대는 숨긴다(하단 막대의 펼친 줄과 같은 방식). 옵시디언 기본
+   정렬(flex-end)을 그대로 두면 넘친 앞쪽 버튼으로는 스크롤할 수 없어 flex-start 로 바꾼다. */
 body.is-mobile
   .workspace-leaf-content[data-type="ggai-stella-session"]
-  .view-header,
+  .view-header
+  .view-actions,
 body.is-mobile
   .workspace-leaf-content[data-type="ggai-stella-chat-session"]
-  .view-header {
+  .view-header
+  .view-actions {
+  min-width: 0;
+  flex-shrink: 1;
+  justify-content: flex-start;
   overflow-x: auto;
   overflow-y: hidden;
-  -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--background-modifier-border) 50%, transparent)
-    transparent;
+  scrollbar-width: none;
 }
 body.is-mobile
   .workspace-leaf-content[data-type="ggai-stella-session"]
-  .view-header::-webkit-scrollbar,
+  .view-header
+  .view-actions::-webkit-scrollbar,
 body.is-mobile
   .workspace-leaf-content[data-type="ggai-stella-chat-session"]
-  .view-header::-webkit-scrollbar {
-  height: 1px;
+  .view-header
+  .view-actions::-webkit-scrollbar {
+  display: none;
 }
 body.is-mobile
   .workspace-leaf-content[data-type="ggai-stella-session"]
-  .view-header::-webkit-scrollbar-track,
+  .view-header
+  .view-actions
+  > *,
 body.is-mobile
   .workspace-leaf-content[data-type="ggai-stella-chat-session"]
-  .view-header::-webkit-scrollbar-track {
-  background: transparent;
+  .view-header
+  .view-actions
+  > * {
+  flex: 0 0 auto;
 }
-body.is-mobile
+/* 폰의 바도 PC 의 바와 같은 변수(--ggai-topbar-*)로 크기·모양을 바꿀 수 있다. 값이 없으면
+   옵시디언의 원래 값 그대로다(뒤의 기본값이 옵시디언이 이 자리에 쓰는 변수). 한 변수가 폰과
+   PC 에 함께 걸리므로, 기기별로 다르게 하려면 테마에서 body.is-phone 아래에 값을 준다. */
+body.is-phone
   .workspace-leaf-content[data-type="ggai-stella-session"]
-  .view-header::-webkit-scrollbar-thumb,
-body.is-mobile
+  .view-header
+  .view-actions,
+body.is-phone
   .workspace-leaf-content[data-type="ggai-stella-chat-session"]
-  .view-header::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--background-modifier-border) 50%, transparent);
-  border-radius: 1px;
+  .view-header
+  .view-actions {
+  height: var(--ggai-topbar-button-size, var(--view-header-height));
+  /* 바를 헤더보다 작게(크게) 하면 왼쪽의 옵시디언 사이드바 버튼과 세로 가운데가 맞도록
+     그 차이의 절반만큼 내린다(올린다). 값을 주지 않으면 0 이다. */
+  margin-top: calc(
+    (var(--view-header-height) - var(--ggai-topbar-button-size, var(--view-header-height))) / 2
+  );
+  gap: var(--ggai-topbar-gap, var(--size-2-1));
+  border-radius: var(--ggai-topbar-radius, var(--view-header-action-radius));
+}
+body.is-phone
+  .workspace-leaf-content[data-type="ggai-stella-session"]
+  .view-header
+  .view-actions
+  .view-action,
+body.is-phone
+  .workspace-leaf-content[data-type="ggai-stella-chat-session"]
+  .view-header
+  .view-actions
+  .view-action {
+  width: var(--ggai-topbar-button-size, var(--view-header-height));
+  border-radius: var(--ggai-topbar-button-radius, var(--view-header-action-radius));
+}
+body.is-phone
+  .workspace-leaf-content[data-type="ggai-stella-session"]
+  .view-header
+  .view-actions
+  .view-action
+  svg,
+body.is-phone
+  .workspace-leaf-content[data-type="ggai-stella-chat-session"]
+  .view-header
+  .view-actions
+  .view-action
+  svg {
+  width: var(--ggai-topbar-icon-size, var(--icon-size));
+  height: var(--ggai-topbar-icon-size, var(--icon-size));
+}
+/* 폰에서는 세션창의 제목을 숨긴다 — 버튼에 밀려 읽을 수 없고 본문 글자와 겹친다.
+   세션 이름은 사이드바와 탭 목록에 있다. */
+body.is-phone
+  .workspace-leaf-content[data-type="ggai-stella-session"]
+  .view-header-title-container,
+body.is-phone
+  .workspace-leaf-content[data-type="ggai-stella-chat-session"]
+  .view-header-title-container {
+  display: none;
 }
 
 /* 모바일 패널 모드: 위 규칙이 상단 내비/툴바를 지워 본문이 화면 맨 위(시스템 상태바·
@@ -10836,12 +10904,25 @@ body.is-mobile .ggai-phone-homebar {
 /* ── 세션창 하단 막대 (소설·챗 공통) — 하단 막대 스펙.md ─────────────
    윗줄: 되돌리기·다시·맨 끝 | 가운데(소설 = 이어쓰기, 챗 = 입력창) | 오른쪽 버튼·세션 메뉴.
    아랫줄: 버튼 줄. 평소엔 앞의 다섯 개(왼쪽 셋 + 펼치기 + 오른쪽 둘), 펼치면 옆으로 미는 한 줄.
-   폰과 PC 는 같은 구조를 쓰고 차이는 이 CSS 에서만 낸다. */
+   폰과 PC 는 같은 구조를 쓰고 차이는 이 CSS 에서만 낸다.
+   크기·모양은 테마가 CSS 변수로 바꿀 수 있다(값이 없으면 뒤의 기본값):
+     --ggai-bar-button-width    버튼 한 칸의 가로 (32px)
+     --ggai-bar-button-height   버튼 한 칸의 세로 = 아랫줄 높이 (30px)
+     --ggai-bar-button-radius   버튼의 모서리 (8px)
+     --ggai-bar-icon-size       버튼 아이콘 (18px)
+     --ggai-bar-button-gap      버튼 사이 간격 (2px)
+     --ggai-bar-row-gap         윗줄과 아랫줄 사이 (4px)
+     --ggai-bar-top-height      윗줄 높이 = 펼쳤을 때의 이어쓰기·입력창 한 줄 높이 (38px)
+     --ggai-bar-cta-width       이어쓰기의 가로 (화면 폭의 24%, 64~148px)
+     --ggai-bar-cta-radius      이어쓰기의 모서리 (22px)
+     --ggai-bar-cta-icon-size   이어쓰기 아이콘 (22px)
+     --ggai-bar-send-radius     챗 전송 버튼의 모서리 (10px)
+   이어쓰기의 평소 높이는 윗줄 + 줄 간격 + 아랫줄로 계산한다(따로 정하지 않는다). */
 .ggai-bar {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--ggai-bar-row-gap, 4px);
   box-sizing: border-box;
   width: 100%;
   max-width: 100%;
@@ -10858,7 +10939,10 @@ body.is-mobile .ggai-phone-homebar {
 .ggai-bar-top {
   display: grid;
   /* 가운데 칸 폭을 여기서 정한다 — 양옆이 같은 폭이라 가운데가 가로 정가운데에 온다. */
-  grid-template-columns: minmax(0, 1fr) clamp(64px, 24%, 148px) minmax(0, 1fr);
+  grid-template-columns:
+    minmax(0, 1fr)
+    var(--ggai-bar-cta-width, clamp(64px, 24%, 148px))
+    minmax(0, 1fr);
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -10866,27 +10950,27 @@ body.is-mobile .ggai-phone-homebar {
 .ggai-bar-side {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--ggai-bar-button-gap, 2px);
   min-width: 0;
 }
 .ggai-bar-right {
   justify-content: flex-end;
 }
 .ggai-bar .ggai-icon-btn {
-  flex: 0 1 32px;
-  width: 32px;
-  height: 30px;
+  flex: 0 1 var(--ggai-bar-button-width, 32px);
+  width: var(--ggai-bar-button-width, 32px);
+  height: var(--ggai-bar-button-height, 30px);
   min-width: 0;
   min-height: 0;
-  padding: 5px 0;
+  padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--ggai-bar-button-radius, 8px);
   background: transparent;
   color: var(--text-muted);
 }
 .ggai-bar .ggai-icon-btn svg {
-  width: 18px;
-  height: 18px;
+  width: var(--ggai-bar-icon-size, 18px);
+  height: var(--ggai-bar-icon-size, 18px);
   flex: 0 0 auto;
 }
 .ggai-bar .ggai-icon-btn:hover {
@@ -10913,7 +10997,8 @@ body.is-mobile .ggai-phone-homebar {
 /* 이어쓰기 — 가로 정가운데, 막대에서 가장 큰 버튼(개편 전 크기: 두 줄 높이 · 22px 모서리).
    평소에는 윗줄과 아랫줄을 모두 차지하고(아랫줄 가운데는 빈칸), 줄을 펼치면 아랫줄이
    버튼으로 차므로 윗줄 높이로 줄어든다.
-   72px = 윗줄 38 + 줄 간격 4 + 아랫줄 30. 아래로 넘친 34px 은 음수 여백으로 윗줄 높이에서 뺀다.
+   평소 높이 = 윗줄 + 줄 간격 + 아랫줄(기본 38 + 4 + 30 = 72px). 아래로 넘친 만큼(기본 34px)은
+   음수 여백으로 윗줄 높이에서 뺀다.
    색은 여기서 칠하지 않는다 — 버튼에 옵시디언의 주 버튼 클래스(mod-cta)를 붙여 테마의 강조색을 그대로 받는다.
    여기서는 자리와 크기만 정한다(테마의 버튼 규칙보다 앞서도록 .ggai-bar 를 앞에 붙인다). */
 .ggai-bar .ggai-cta-btn {
@@ -10922,22 +11007,27 @@ body.is-mobile .ggai-phone-homebar {
   align-self: start;
   box-sizing: border-box;
   width: 100%;
-  height: 72px;
-  margin-bottom: -34px;
+  height: calc(
+    var(--ggai-bar-top-height, 38px) + var(--ggai-bar-row-gap, 4px) +
+      var(--ggai-bar-button-height, 30px)
+  );
+  margin-bottom: calc(
+    -1 * (var(--ggai-bar-row-gap, 4px) + var(--ggai-bar-button-height, 30px))
+  );
   min-width: 0;
   min-height: 0;
   padding: 0;
   /* 공용 .ggai-btn 의 회색 테두리가 강조색 버튼 둘레에 남지 않게 한다. */
   border: 0;
-  border-radius: 22px;
+  border-radius: var(--ggai-bar-cta-radius, 22px);
   transition: height 0.3s ease, margin-bottom 0.3s ease;
 }
 .ggai-bar .ggai-cta-btn svg {
-  width: 22px;
-  height: 22px;
+  width: var(--ggai-bar-cta-icon-size, 22px);
+  height: var(--ggai-bar-cta-icon-size, 22px);
 }
 .ggai-bar.is-bar-open .ggai-cta-btn {
-  height: 38px;
+  height: var(--ggai-bar-top-height, 38px);
   margin-bottom: 0;
 }
 
@@ -10945,8 +11035,8 @@ body.is-mobile .ggai-phone-homebar {
 .ggai-bar-row {
   display: flex;
   align-items: center;
-  gap: 2px;
-  min-height: 30px;
+  gap: var(--ggai-bar-button-gap, 2px);
+  min-height: var(--ggai-bar-button-height, 30px);
   min-width: 0;
   border-radius: 10px;
   overflow: hidden;
@@ -10959,7 +11049,7 @@ body.is-mobile .ggai-phone-homebar {
   display: none;
 }
 .ggai-bar-row .ggai-bar-btn {
-  flex: 0 0 32px;
+  flex: 0 0 var(--ggai-bar-button-width, 32px);
 }
 .ggai-bar-btn.is-bar-extra {
   display: none;
@@ -10994,12 +11084,12 @@ body.is-mobile .ggai-phone-homebar {
   align-items: end;
 }
 .ggai-bar-chat .ggai-bar-side {
-  height: 38px;
+  height: var(--ggai-bar-top-height, 38px);
 }
-/* 입력창에 자리를 더 주려고 양옆 버튼을 조금 좁힌다. */
+/* 입력창에 자리를 더 주려고 양옆 버튼을 조금(4px) 좁힌다. */
 .ggai-bar-chat .ggai-bar-side .ggai-icon-btn {
-  flex-basis: 28px;
-  width: 28px;
+  flex-basis: calc(var(--ggai-bar-button-width, 32px) - 4px);
+  width: calc(var(--ggai-bar-button-width, 32px) - 4px);
 }
 .ggai-bar-composer {
   position: relative;
@@ -11011,17 +11101,21 @@ body.is-mobile .ggai-phone-homebar {
   flex: 1 1 auto;
   box-sizing: border-box;
   width: 100%;
-  min-height: 38px;
-  padding: 8px 40px 8px 34px;
+  min-height: var(--ggai-bar-top-height, 38px);
+  /* 좌우 여백 = 입력창 안의 첨부(왼쪽)·전송(오른쪽) 버튼 자리. 둘 다 윗줄 높이를 따라 커진다. */
+  padding: 8px calc(var(--ggai-bar-top-height, 38px) + 2px) 8px
+    calc(var(--ggai-bar-top-height, 38px) - 4px);
 }
+/* 전송·첨부는 입력창 한 줄 안에 4px 여백을 두고 들어간다(기본 38 - 8 = 30px). */
 .ggai-bar-composer .ggai-chat-send {
   position: absolute;
   right: 4px;
   bottom: 4px;
-  width: 30px;
-  height: 30px;
-  /* 옵시디언 기본 버튼의 좌우 여백(12px)이 30px 버튼 안의 아이콘을 6px 로 찌그러뜨린다. */
+  width: calc(var(--ggai-bar-top-height, 38px) - 8px);
+  height: calc(var(--ggai-bar-top-height, 38px) - 8px);
+  /* 옵시디언 기본 버튼의 좌우 여백(12px)이 작은 버튼 안의 아이콘을 찌그러뜨린다. */
   padding: 0;
+  border-radius: var(--ggai-bar-send-radius, 10px);
 }
 .ggai-bar-composer .ggai-chat-send svg {
   width: 16px;
@@ -11038,14 +11132,14 @@ body.is-mobile .ggai-phone-homebar {
   position: absolute;
   left: 3px;
   bottom: 4px;
-  width: 28px;
-  height: 30px;
+  width: calc(var(--ggai-bar-top-height, 38px) - 10px);
+  height: calc(var(--ggai-bar-top-height, 38px) - 8px);
   padding: 0;
   color: var(--text-muted);
 }
 .ggai-chat-attach-btn svg {
-  width: 18px;
-  height: 18px;
+  width: var(--ggai-bar-icon-size, 18px);
+  height: var(--ggai-bar-icon-size, 18px);
 }
 .ggai-bar-composer.is-image-dragover {
   outline: 2px dashed var(--interactive-accent);

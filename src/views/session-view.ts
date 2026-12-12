@@ -103,6 +103,8 @@ import {
   type SessionScrollAnchor,
 } from "../util/session-anchor";
 import { attachLongPress } from "../util/long-press";
+import { SessionTopBar, setTopBarButtonDisabled, type TopBarButtonSpec } from "./session-top-bar";
+import { refreshNativeTitle } from "./native-title";
 import {
   attachTapToEdit,
   beginEdit,
@@ -360,6 +362,7 @@ export class SessionView extends ItemView {
   private viewStyle: SessionViewStyle = clampSessionViewStyle(undefined);
   private viewStylePopover: ViewStylePopover | null = null;
   private viewToggleBtn: HTMLElement | null = null;
+  private topBar = new SessionTopBar(this, () => this.topBarSpecs());
 
   // ── 번역 보기 (translations.json — 문단+내용 기준) ──
   /** 세션 번역 — store 캐시와 같은 참조. 저장은 store.saveSessionTranslations 경유. */
@@ -742,37 +745,7 @@ export class SessionView extends ItemView {
   }
 
   private refreshNativeTitle(): void {
-    const title = this.getDisplayText();
-    const leaf = this.leaf as WorkspaceLeaf & { updateHeader?: () => void };
-    leaf.updateHeader?.();
-
-    window.requestAnimationFrame(() => {
-      const leafEl = this.containerEl.closest(".workspace-leaf");
-      if (leafEl instanceof HTMLElement) {
-        this.setTitleTextIn(leafEl, title);
-      }
-      if (this.app.workspace.activeLeaf === this.leaf) {
-        this.setTitleTextIn(document.body, title, true);
-      }
-    });
-  }
-
-  private setTitleTextIn(root: HTMLElement, title: string, activeOnly = false): void {
-    const selectors = activeOnly
-      ? [
-          ".workspace-leaf.mod-active .view-header-title",
-          ".workspace-tab-header.is-active .workspace-tab-header-inner-title",
-          ".workspace-tab-header.mod-active .workspace-tab-header-inner-title",
-        ]
-      : [".view-header-title", ".workspace-tab-header-inner-title"];
-    for (const selector of selectors) {
-      for (const el of Array.from(root.querySelectorAll(selector))) {
-        if (el instanceof HTMLElement) {
-          el.setText(title);
-          el.setAttr("title", title);
-        }
-      }
-    }
+    refreshNativeTitle(this);
   }
 
   private closed = false;
@@ -782,10 +755,10 @@ export class SessionView extends ItemView {
     document.addEventListener("selectionchange", this.selectionChangeHandler);
     document.addEventListener("visibilitychange", this.visibilityHandler);
     this.render();
-    // 모바일: 뷰어 도구를 뷰 헤더 액션에 1회 등록 — 본문 위 우측 상단에 둥근
-    // 아이콘 줄로 뜬다. PC 는 render() 가 같은 위치·모양의 플로팅 줄을 직접
-    // 그린다 (renderViewerBar — 탭 타이틀 바를 꺼도 보임).
-    if (Platform.isMobile) this.setupViewerToolActions();
+    // 상단 버튼 줄 — 폰은 여기서 뷰 헤더에 한 번 등록하고, PC 는 render() 가
+    // 본문 위에 같은 모양의 떠 있는 바를 그린다 (session-top-bar.ts).
+    this.topBar.mountInHeader();
+    this.bindTopBarButtons();
 
     // 다른 뷰가 이 세션을 저장하면(store.saveSession) session-changed 가 뜬다. 자기 저장 에코는 storeOrigin 으로 걸러낸다.
     this.registerEvent(
@@ -1429,10 +1402,10 @@ export class SessionView extends ItemView {
       return;
     }
 
-    // 뷰어 도구(원문·번역 전환/일괄 번역/번역 되돌리기/갤러리/로비) —
-    // 모바일 = 뷰 헤더 액션(본문 위 우측 상단, setupViewerToolActions) /
-    // PC = 같은 위치·모양의 플로팅 줄(renderViewerBar, 0높이 레이어).
-    if (!Platform.isMobile) this.renderViewerBar(root);
+    // 상단 버튼 줄(로비/갤러리/번역 되돌리기/일괄 번역/원문·번역 전환) —
+    // PC 는 본문 위에 떠 있는 바로 그린다. 폰은 onOpen 에서 뷰 헤더에 등록했다.
+    this.topBar.renderOver(root);
+    this.bindTopBarButtons();
     // PC(제목줄 꺼짐): Commander 페이지 헤더 버튼을 상단 좌측에 대신 그린다
     // — 모바일 제목줄에서 보이는 버튼과 동기.
     renderHeaderCommandBar(this.app, root);
@@ -3441,116 +3414,63 @@ export class SessionView extends ItemView {
   }
 
   /**
-   * 모바일: 뷰어 도구를 뷰 헤더 액션에 등록 — 옵시디언 모바일은 이 액션들을
-   * 화면 하단 내비바(모바일 툴바)에 그린다. PC 뷰어 바(renderViewerBar)와 같은
-   * 마커 클래스를 붙여 is-active/is-selection/is-hidden 상태 CSS 와
-   * updateViewToggleBtn 갱신 로직을 그대로 공유한다.
-   * 아이콘 자리가 좁아(기기에 따라 4개 안팎에서 넘치면 잘리거나 숨은 아이콘이
-   * 생김) 되돌리기/다시적용을 한 아이콘에 겸용한다
-   * (탭 = 되돌리기, 꾹 = 다시 적용 — 번역/삽화 트리거 버튼과 같은 패턴).
-   * 뷰 헤더 액션은 등록 순서의 역순으로 표시되므로, 표시 순서(좌→우: 로비/갤러리/
-   * 되돌리기/일괄/전환, PC renderViewerBar 와 동일)를 내려면 등록은 역순으로 한다.
+   * 상단 버튼 줄의 정의 — 왼쪽 → 오른쪽 표시 순서. 폰(뷰 헤더)과 PC(떠 있는 바)가
+   * 이 한 벌을 쓴다. 번역 되돌리기는 한 버튼에 탭 = 되돌리기 / 꾹 = 다시 적용.
    */
-  private setupViewerToolActions(): void {
-    const viewToggle = this.addAction("languages", "원문/번역 전환", () =>
-      void this.handleViewToggle()
-    );
-    viewToggle.addClass("ggai-translation-toggle");
-    this.viewToggleBtn = viewToggle;
+  private topBarSpecs(): TopBarButtonSpec[] {
+    return [
+      {
+        id: "lobby",
+        icon: "log-out",
+        label: "세션 나가기 (로비로)",
+        onClick: () => void this.goToLobby(),
+      },
+      {
+        id: "gallery",
+        icon: "images",
+        label: "삽화 갤러리",
+        cls: "ggai-gallery-btn",
+        onClick: () => this.openGallery(),
+      },
+      {
+        id: "tr-undo",
+        icon: "undo-2",
+        label: "번역 되돌리기 (꾹: 다시 적용)",
+        cls: "ggai-tr-undo-btn",
+        longPress: {
+          onTap: () => void this.handleUndoTranslate(),
+          onLongPress: () => void this.handleRedoTranslate(),
+        },
+      },
+      {
+        id: "tr-batch",
+        icon: "list-plus",
+        label: "번역 안 된 문단 모두 번역",
+        cls: "ggai-tr-batch-btn",
+        // 드래그 선택이 있으면 "선택 영역만 번역"으로 동작하므로 선택을 지우지 않는다.
+        keepSelection: true,
+        onClick: () => void this.handleBatchTranslateClick(),
+      },
+      {
+        id: "view-toggle",
+        icon: "languages",
+        label: "원문/번역 전환",
+        cls: "ggai-translation-toggle",
+        onClick: () => void this.handleViewToggle(),
+      },
+    ];
+  }
 
-    const batch = this.addAction(
-      "list-plus",
-      "번역 안 된 문단 모두 번역",
-      () => void this.handleBatchTranslateClick()
-    );
-    batch.addClass("ggai-tr-batch-btn");
-    // mousedown 기본 동작(포커스 이동)이 본문 드래그 선택을 지우지 않게 막는다
-    // — 드래그 선택 시 "선택 영역만 번역"으로 동작해야 하므로.
-    batch.addEventListener("mousedown", (e) => e.preventDefault());
+  /** 상단 버튼을 붙인 뒤 상태 갱신 로직이 쓰는 참조를 다시 잡는다. */
+  private bindTopBarButtons(): void {
+    this.viewToggleBtn = this.topBar.get("view-toggle");
+    const batch = this.topBar.get("tr-batch");
+    // 새로 그린 버튼은 기본 아이콘이다 — 선택 모드 표시를 다시 맞추게 한다.
+    if (batch !== this.batchTranslateBtn) this.batchBtnSelectionMode = false;
     this.batchTranslateBtn = batch;
-
-    // addAction 의 클릭 콜백은 비워두고(no-op), attachLongPress 가 탭/꾹을 전담한다
-    // (콜백을 실행 로직으로 채우면 매 클릭마다 이것도 같이 실행돼 버림).
-    const undoRedo = this.addAction(
-      "undo-2",
-      "번역 되돌리기 (꾹: 다시 적용)",
-      () => {}
-    );
-    undoRedo.addClass("ggai-tr-undo-btn");
-    attachLongPress(undoRedo, {
-      onTap: () => void this.handleUndoTranslate(),
-      onLongPress: () => void this.handleRedoTranslate(),
-    });
-    this.undoTranslateBtn = undoRedo;
-
-    const gallery = this.addAction("images", "삽화 갤러리", () =>
-      this.openGallery()
-    );
-    gallery.addClass("ggai-gallery-btn");
-    this.galleryToolBtn = gallery;
-
-    this.addAction("log-out", "세션 나가기 (로비로)", () => void this.goToLobby());
-
+    this.undoTranslateBtn = this.topBar.get("tr-undo");
+    this.galleryToolBtn = this.topBar.get("gallery");
     this.updateViewToggleBtn();
-  }
-
-  /**
-   * PC 뷰어 줄 — 모바일에서 뷰 헤더 액션이 뜨는 자리(본문 위 우측 상단)에 같은
-   * 구성의 둥근 아이콘 가로 줄을 그린다 (0높이 레이어라 본문을 밀지 않고 위에
-   * 뜸). 탭 타이틀 바(뷰 헤더)를 꺼둔 환경에서도 항상 보인다. 버튼 구성·동작은
-   * setupViewerToolActions(모바일)와 1:1 대응 — 한쪽을 바꾸면 같이 바꾼다.
-   * DOM 순서는 표시 순서(좌→우: 로비/갤러리/되돌리기/일괄/전환)를 따른다.
-   */
-  private renderViewerBar(root: HTMLElement): void {
-    const bar = root.createEl("div", { cls: "ggai-session-viewer-options" });
-    const mkBtn = (icon: string, label: string): HTMLButtonElement => {
-      const btn = bar.createEl("button", { cls: "clickable-icon" });
-      setIcon(btn, icon);
-      btn.setAttr("aria-label", label);
-      return btn;
-    };
-
-    const home = mkBtn("log-out", "세션 나가기 (로비로)");
-    home.addEventListener("click", () => void this.goToLobby());
-
-    const gallery = mkBtn("images", "삽화 갤러리");
-    gallery.addClass("ggai-gallery-btn");
-    gallery.addEventListener("click", () => this.openGallery());
-    this.galleryToolBtn = gallery;
-
-    // 클릭 핸들러 없이 attachLongPress 가 탭/꾹을 전담한다 (탭=되돌리기/꾹=다시 적용).
-    const undoRedo = mkBtn("undo-2", "번역 되돌리기 (꾹: 다시 적용)");
-    undoRedo.addClass("ggai-tr-undo-btn");
-    attachLongPress(undoRedo, {
-      onTap: () => void this.handleUndoTranslate(),
-      onLongPress: () => void this.handleRedoTranslate(),
-    });
-    this.undoTranslateBtn = undoRedo;
-
-    const batch = mkBtn("list-plus", "번역 안 된 문단 모두 번역");
-    batch.addClass("ggai-tr-batch-btn");
-    // mousedown 기본 동작(포커스 이동)이 본문 드래그 선택을 지우지 않게 막는다
-    // — 드래그 선택 시 "선택 영역만 번역"으로 동작해야 하므로.
-    batch.addEventListener("mousedown", (e) => e.preventDefault());
-    batch.addEventListener("click", () =>
-      void this.handleBatchTranslateClick()
-    );
-    this.batchTranslateBtn = batch;
-
-    const viewToggle = mkBtn("languages", "원문/번역 전환");
-    viewToggle.addClass("ggai-translation-toggle");
-    viewToggle.addEventListener("click", () => void this.handleViewToggle());
-    this.viewToggleBtn = viewToggle;
-  }
-
-  /**
-   * 버튼 비활성 처리 — 뷰 헤더 액션은 <button> 이 아니므로
-   * 클래스로 pointer-events/opacity 를 죽인다.
-   */
-  private setActionDisabled(el: HTMLElement | null, disabled: boolean): void {
-    if (!el) return;
-    if (el instanceof HTMLButtonElement) el.disabled = disabled;
-    else el.toggleClass("ggai-action-disabled", disabled);
   }
 
   /** 뷰 헤더 액션 뷰어 도구 상태 — 원문↔번역 토글 + 미번역 일괄 번역 등. */
@@ -3570,7 +3490,7 @@ export class SessionView extends ItemView {
       const hasTranslations =
         !!this.translations &&
         Object.keys(this.translations.paragraphs).length > 0;
-      this.setActionDisabled(
+      setTopBarButtonDisabled(
         this.viewToggleBtn,
         !enabled ||
           // split 모드는 원문·번역을 동시에 보여주므로 토글이 무의미.
@@ -3599,7 +3519,7 @@ export class SessionView extends ItemView {
         const untranslated = this.translations
           ? selHashes.filter((h) => !hasTranslation(this.translations!, h)).length
           : selHashes.length;
-        this.setActionDisabled(this.batchTranslateBtn, this.translating);
+        setTopBarButtonDisabled(this.batchTranslateBtn, this.translating);
         this.batchTranslateBtn.setAttr(
           "aria-label",
           untranslated > 0
@@ -3608,7 +3528,7 @@ export class SessionView extends ItemView {
         );
       } else {
         const untranslated = this.countUntranslated();
-        this.setActionDisabled(
+        setTopBarButtonDisabled(
           this.batchTranslateBtn,
           this.generation != null ||
             this.translating ||
@@ -3630,7 +3550,7 @@ export class SessionView extends ItemView {
       const canAct =
         (this.translations?.undoStack?.length ?? 0) > 0 ||
         (this.translations?.redoStack?.length ?? 0) > 0;
-      this.setActionDisabled(
+      setTopBarButtonDisabled(
         this.undoTranslateBtn,
         !enabled || this.generation != null || this.translating || !canAct
       );

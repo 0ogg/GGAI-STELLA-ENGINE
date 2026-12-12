@@ -87,6 +87,8 @@ import { getRegexedString } from "../util/regex-engine";
 import { readScenarioRegexScripts } from "../util/regex-scripts";
 import { listParagraphRanges } from "../util/paragraph-regen";
 import { attachLongPress } from "../util/long-press";
+import { SessionTopBar, type TopBarButtonSpec } from "./session-top-bar";
+import { refreshNativeTitle } from "./native-title";
 import { PressMenuController } from "../util/press-menu";
 import { renderHeaderCommandBar } from "./session-command-bar";
 import {
@@ -255,6 +257,8 @@ export class ChatSessionView extends ItemView {
   /** 입력바 — 되돌리기 확인 바를 그 바로 위에 끼워 넣을 기준. */
   private inputBarEl: HTMLElement | null = null;
   private viewToggleBtn: HTMLElement | null = null;
+  private galleryToolBtn: HTMLElement | null = null;
+  private topBar = new SessionTopBar(this, () => this.topBarSpecs());
   /** undo 로 되돌린 리프 스택 — 새 커밋(전송/편집/생성)이 생기면 비운다. */
   private get redoStack(): readonly string[] {
     return this.session ? this.store.getSessionRedoStack(this.session) : [];
@@ -368,6 +372,7 @@ export class ChatSessionView extends ItemView {
       this.plugin.rememberActiveSessionFile(next);
       await this.loadSession();
       this.render();
+      refreshNativeTitle(this);
       // "세션을 열 때" 자동 실행 QR — 화면이 다 그려진 뒤에 돈다(기다리지 않는다).
       void this.qrBar?.runAuto("executeOnChatChange");
     }
@@ -383,6 +388,7 @@ export class ChatSessionView extends ItemView {
   retargetSessionFile(oldFile: string, newFile: string): void {
     if (this.sessionFile !== oldFile) return;
     this.sessionFile = newFile;
+    refreshNativeTitle(this);
     this.app.workspace.requestSaveLayout();
   }
 
@@ -594,7 +600,10 @@ export class ChatSessionView extends ItemView {
           if (detail?.origin === this.storeOrigin) return; // 자기 저장 에코
           void this.store.getSessionIllustrations(file).then((i) => {
             this.illustrations = i;
-            runWhenImeIdle(() => this.renderMessages());
+            runWhenImeIdle(() => {
+              this.renderMessages();
+              this.updateViewToggleBtn(); // 첫 그림이 생기면 갤러리 버튼이 나타난다
+            });
           });
         }
       )
@@ -618,8 +627,10 @@ export class ChatSessionView extends ItemView {
       })
     );
     this.render();
-    // 모바일 — 뷰어 도구(갤러리/번역 전환)를 뷰 헤더 액션에 1회 등록.
-    if (Platform.isMobile) this.setupViewerToolActions();
+    // 상단 버튼 줄 — 폰은 여기서 뷰 헤더에 한 번 등록하고, PC 는 render() 가
+    // 본문 위에 같은 모양의 떠 있는 바를 그린다 (session-top-bar.ts).
+    this.topBar.mountInHeader();
+    this.bindTopBarButtons();
   }
 
   async onClose(): Promise<void> {
@@ -1155,8 +1166,9 @@ export class ChatSessionView extends ItemView {
       return;
     }
 
-    // 상단 뷰어 옵션 줄 — 소설과 같은 자리·모양 (모바일은 뷰 헤더 액션이 대신).
-    if (!Platform.isMobile) this.renderViewerBar(root);
+    // 상단 버튼 줄 — PC 는 본문 위에 떠 있는 바로 그린다. 폰은 onOpen 에서 뷰 헤더에 등록했다.
+    this.topBar.renderOver(root);
+    this.bindTopBarButtons();
     // PC(제목줄 꺼짐): Commander 페이지 헤더 버튼을 상단 좌측에 대신 그린다
     // — 모바일 제목줄에서 보이는 버튼과 동기.
     renderHeaderCommandBar(this.app, root);
@@ -1338,39 +1350,36 @@ export class ChatSessionView extends ItemView {
     this.scrollToBottom();
   }
 
-  /**
-   * PC 뷰어 줄 — 본문 위 우측 상단 0높이 레이어 (소설 renderViewerBar 대응).
-   * 모바일은 setupViewerToolActions 가 같은 구성(갤러리/원문↔번역)을 뷰 헤더 액션으로.
-   */
-  private renderViewerBar(root: HTMLElement): void {
-    const bar = root.createEl("div", { cls: "ggai-session-viewer-options" });
-    const mkBtn = (icon: string, label: string): HTMLButtonElement => {
-      const btn = bar.createEl("button", { cls: "clickable-icon" });
-      setIcon(btn, icon);
-      btn.setAttr("aria-label", label);
-      return btn;
-    };
-    const home = mkBtn("log-out", "세션 나가기 (로비로)");
-    home.addEventListener("click", () => void this.goToLobby());
-    const gallery = mkBtn("images", "삽화 갤러리");
-    gallery.addEventListener("click", () => this.openGallery());
-    const viewToggle = mkBtn("languages", "원문/번역 전환");
-    viewToggle.addEventListener("click", () =>
-      void this.setTranslationView(!this.translationViewActive)
-    );
-    this.viewToggleBtn = viewToggle;
-    this.updateViewToggleBtn();
+  /** 상단 버튼 줄의 정의 — 왼쪽 → 오른쪽 표시 순서. 폰(뷰 헤더)과 PC(떠 있는 바)가 이 한 벌을 쓴다. */
+  private topBarSpecs(): TopBarButtonSpec[] {
+    return [
+      {
+        id: "lobby",
+        icon: "log-out",
+        label: "세션 나가기 (로비로)",
+        onClick: () => void this.goToLobby(),
+      },
+      {
+        id: "gallery",
+        icon: "images",
+        label: "삽화 갤러리",
+        cls: "ggai-gallery-btn",
+        onClick: () => this.openGallery(),
+      },
+      {
+        id: "view-toggle",
+        icon: "languages",
+        label: "원문/번역 전환",
+        cls: "ggai-translation-toggle",
+        onClick: () => void this.setTranslationView(!this.translationViewActive),
+      },
+    ];
   }
 
-  /** 모바일 — 뷰 헤더 액션 (등록 역순 표시: 좌→우 = 갤러리/전환). */
-  private setupViewerToolActions(): void {
-    const viewToggle = this.addAction("languages", "원문/번역 전환", () =>
-      void this.setTranslationView(!this.translationViewActive)
-    );
-    this.viewToggleBtn = viewToggle;
-    this.addAction("images", "삽화 갤러리", () => this.openGallery());
-    // 등록 역순 표시라 로비(나가기)를 가장 왼쪽에 두려면 마지막에 등록한다.
-    this.addAction("log-out", "세션 나가기 (로비로)", () => void this.goToLobby());
+  /** 상단 버튼을 붙인 뒤 상태 갱신 로직이 쓰는 참조를 다시 잡는다. */
+  private bindTopBarButtons(): void {
+    this.viewToggleBtn = this.topBar.get("view-toggle");
+    this.galleryToolBtn = this.topBar.get("gallery");
     this.updateViewToggleBtn();
   }
 
@@ -1385,8 +1394,28 @@ export class ChatSessionView extends ItemView {
     });
   }
 
+  /**
+   * 상단 버튼의 보임·켜짐 표시 — 소설 세션창과 같은 규칙.
+   * 전환 버튼은 번역을 쓰는 세션에서만, 갤러리는 삽화를 쓰거나 이미 만든 그림이 있을 때만 보인다.
+   * 확장이 꺼져 있으면 무조건 숨긴다.
+   */
   private updateViewToggleBtn(): void {
-    this.viewToggleBtn?.toggleClass("is-active", this.translationViewActive);
+    const translationOn =
+      this.plugin.isExtensionEnabled("stella:translation") &&
+      this.session?.meta.translation?.enabled === true;
+    if (this.viewToggleBtn) {
+      this.viewToggleBtn.toggleClass("is-hidden", !translationOn);
+      this.viewToggleBtn.toggleClass("is-active", this.translationViewActive);
+    }
+    if (this.galleryToolBtn) {
+      const illustrationOn = this.session?.meta.illustration?.enabled === true;
+      const hasImages = Object.keys(this.illustrations?.nodes ?? {}).length > 0;
+      this.galleryToolBtn.toggleClass(
+        "is-hidden",
+        !this.plugin.isExtensionEnabled("stella:illustration") ||
+          (!illustrationOn && !hasImages)
+      );
+    }
   }
 
   /** 세션 전체 삽화 갤러리 (소설과 같은 모달 재사용). */
@@ -2105,6 +2134,9 @@ export class ChatSessionView extends ItemView {
 
     // 아랫줄(번역·삽화·문단 재생성·저장·선채팅…)의 비활성·켜짐 표시·툴팁.
     this.bottomBar?.sync();
+
+    // 상단 버튼 줄 — 세션 설정·확장 켜짐에 따라 보임이 바뀐다 (소설과 같은 자리에서 갱신).
+    this.updateViewToggleBtn();
   }
 
   /** undo — 활성 리프를 부모로 (마지막 메시지/편집 접기). redo 스택에 쌓는다. */

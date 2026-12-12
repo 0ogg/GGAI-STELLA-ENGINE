@@ -14,6 +14,7 @@
 import { Notice, setIcon } from "obsidian";
 import type StellaEnginePlugin from "../main";
 import { attachLongPress } from "../util/long-press";
+import { attachMouseDragScroll } from "../util/mouse-drag-scroll";
 import {
   BAR_AUTHOR_NOTE,
   BAR_PINNED_COUNT,
@@ -119,9 +120,6 @@ interface OpenTray {
   close(): void;
 }
 
-/** 마우스로 줄을 끌 때 이만큼 넘게 움직이면 누르기가 아니라 밀기다. */
-const DRAG_CLICK_SLOP_PX = 5;
-
 export class SessionBottomBar {
   private row: HTMLElement;
   private spacer: HTMLElement;
@@ -153,7 +151,8 @@ export class SessionBottomBar {
       onLongPress: () => this.openEditor(),
     });
     this.row.addEventListener("scroll", () => this.closeTray(), { passive: true });
-    this.installMouseDragScroll();
+    // PC: 펼친 줄을 마우스로 끌어서 민다(접힌 줄은 끌지 않는다).
+    attachMouseDragScroll(this.row, () => this.open);
     this.render();
   }
 
@@ -363,41 +362,5 @@ export class SessionBottomBar {
     this.tray.close();
     this.tray = null;
     for (const item of this.items) item.el.removeClass("is-tray-open");
-  }
-
-  // ── PC: 펼친 줄을 마우스로 끌어서 민다 ─────────────────────
-
-  private installMouseDragScroll(): void {
-    let drag: { x: number; left: number; moved: boolean } | null = null;
-    let swallowClick = false;
-    this.row.addEventListener("pointerdown", (ev) => {
-      swallowClick = false;
-      if (ev.pointerType !== "mouse" || ev.button !== 0 || !this.open) return;
-      drag = { x: ev.clientX, left: this.row.scrollLeft, moved: false };
-    });
-    this.row.addEventListener("pointermove", (ev) => {
-      if (!drag) return;
-      const dx = ev.clientX - drag.x;
-      if (Math.abs(dx) > DRAG_CLICK_SLOP_PX) drag.moved = true;
-      if (drag.moved) this.row.scrollLeft = drag.left - dx;
-    });
-    const end = () => {
-      if (drag?.moved) swallowClick = true;
-      drag = null;
-    };
-    this.row.addEventListener("pointerup", end);
-    this.row.addEventListener("pointerleave", end);
-    this.row.addEventListener("pointercancel", end);
-    // 끌고 난 뒤 손을 뗀 자리의 버튼이 눌리지 않게 한다.
-    this.row.addEventListener(
-      "click",
-      (ev) => {
-        if (!swallowClick) return;
-        swallowClick = false;
-        ev.preventDefault();
-        ev.stopPropagation();
-      },
-      true
-    );
   }
 }
