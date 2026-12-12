@@ -9,7 +9,7 @@ import {
   exportSessionReading,
   openGroupMemberManager,
   openSessionByPath,
-  openSessionGroupCreator,
+  openSessionGroupInvite,
   promptRenameSession,
 } from "./entity-actions";
 import { LorebookLinksModal } from "./lorebook-links-modal";
@@ -177,15 +177,15 @@ export function buildSessionMenu(
         .setIcon("users")
         .onClick(() => void openGroupMemberManager(plugin, s.sessionFile))
     );
-  } else {
-    // 일반 세션 — 캐릭터를 골라 이 세션을 그룹 채팅으로 만든다 (사이드바 초대와 같은 경로).
-    menu.addItem((mi) =>
-      mi
-        .setTitle("그룹 채팅 만들기")
-        .setIcon("user-plus")
-        .onClick(() => void openSessionGroupCreator(plugin, s.sessionFile))
-    );
   }
+  // 세션 안에서 캐릭터 합류 — 일반 세션이면 그룹 채팅이 되고, 그룹 세션이면 멤버가 늘어난다
+  // (사이드바 "현재 세션에 초대"와 같은 경로).
+  menu.addItem((mi) =>
+    mi
+      .setTitle(s.session.meta.groupId ? "캐릭터 초대" : "그룹 채팅 만들기")
+      .setIcon("user-plus")
+      .onClick(() => void openSessionGroupInvite(plugin, s.sessionFile))
+  );
   menu.addSeparator();
   menu.addItem((mi) =>
     mi

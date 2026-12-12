@@ -816,11 +816,11 @@ export async function inviteScenarioToSession(
 }
 
 /**
- * 세션 메뉴 [그룹 채팅 만들기] — 열려 있는(또는 목록의) 일반 세션을 그룹 채팅으로 만든다.
- * 함께 등장할 캐릭터를 고르면 사이드바 초대와 같은 경로(`joinScenariosToSession`)로
- * 그룹을 만들고 세션에 연결한다. 세션의 주인공은 그대로다.
+ * 세션 메뉴 [그룹 채팅 만들기](일반 세션) / [캐릭터 초대](그룹 세션) — 세션 안에서 캐릭터를 합류시킨다.
+ * 고른 캐릭터는 사이드바 초대와 같은 경로(`joinScenariosToSession`)로 들어간다:
+ * 그룹이 없으면 그룹을 만들어 세션에 연결하고, 있으면 그 그룹에 멤버를 더한다. 세션의 주인공은 그대로다.
  */
-export async function openSessionGroupCreator(
+export async function openSessionGroupInvite(
   plugin: StellaEnginePlugin,
   sessionFile: string
 ): Promise<void> {
@@ -829,43 +829,70 @@ export async function openSessionGroupCreator(
     new Notice("세션을 불러올 수 없습니다.");
     return;
   }
-  if (
-    session.meta.groupId &&
-    (await plugin.store.getGroupById(session.meta.groupId).catch(() => null))
-  ) {
-    new Notice("이미 그룹 채팅입니다.");
-    return;
-  }
+  const groupItem = session.meta.groupId
+    ? await plugin.store.getGroupById(session.meta.groupId).catch(() => null)
+    : null;
   const scenarios: ScenarioListItem[] = await plugin.store
     .getScenarios()
     .catch((): Awaited<ReturnType<typeof plugin.store.getScenarios>> => []);
+  const byId = new Map<string, ScenarioListItem>();
+  for (const i of scenarios) {
+    const id = i.scenario.data?.extensions?.stella?.id;
+    if (id) byId.set(id, i);
+  }
   const hostId = session.meta.scenarioId;
-  const toRow = (i: ScenarioListItem): GroupInviteRow => ({
-    scenarioId: i.scenario.data.extensions!.stella!.id,
-    name: i.scenario.data.name?.trim() || i.folderName,
-    thumbnailPath: i.thumbnailPath,
+  // 이미 참여 중 = 주인공 먼저, 그다음 그룹 멤버 순서.
+  const presentIds = [
+    hostId,
+    ...(groupItem?.group.members.map((m) => m.scenarioId) ?? []).filter(
+      (id) => id !== hostId
+    ),
+  ];
+  const present: GroupInviteRow[] = presentIds.map((id) => {
+    const sc = byId.get(id);
+    return {
+      scenarioId: id,
+      name:
+        sc?.scenario.data.name?.trim() ||
+        (id === hostId ? "주인공" : "(사라진 캐릭터)"),
+      thumbnailPath: sc?.thumbnailPath ?? null,
+      badge: id === hostId ? "주인공" : "참여 중",
+    };
   });
-  const withId = scenarios.filter(
-    (i) => !!i.scenario.data?.extensions?.stella?.id
-  );
-  const hostItem = withId.find(
-    (i) => i.scenario.data.extensions!.stella!.id === hostId
-  );
-  const rows = withId
-    .filter((i) => i.scenario.data.extensions!.stella!.id !== hostId)
-    .map(toRow);
+  const presentSet = new Set(presentIds);
+  const rows: GroupInviteRow[] = [];
+  for (const [id, i] of byId) {
+    if (presentSet.has(id)) continue;
+    rows.push({
+      scenarioId: id,
+      name: i.scenario.data.name?.trim() || i.folderName,
+      thumbnailPath: i.thumbnailPath,
+    });
+  }
   if (rows.length === 0) {
-    new Notice("함께할 다른 시나리오가 없습니다. 시나리오를 먼저 추가하세요.");
+    new Notice(
+      groupItem
+        ? "더 초대할 시나리오가 없습니다."
+        : "함께할 다른 시나리오가 없습니다. 시나리오를 먼저 추가하세요."
+    );
     return;
   }
-  const host: GroupInviteRow = hostItem
-    ? toRow(hostItem)
-    : { scenarioId: hostId, name: "주인공", thumbnailPath: null };
 
+  const creating = !groupItem;
   new GroupInviteModal(
     plugin.app,
-    session.meta.name,
-    host,
+    creating
+      ? {
+          title: "그룹 채팅 만들기",
+          description: `"${session.meta.name}" 세션에 함께 등장할 캐릭터를 고르세요. 지금까지의 내용은 그대로 두고, 다음 생성부터 합류합니다.`,
+          submit: "만들기",
+        }
+      : {
+          title: "캐릭터 초대",
+          description: `"${session.meta.name}" 세션에 더 부를 캐릭터를 고르세요. 다음 생성부터 합류합니다.`,
+          submit: "초대",
+        },
+    present,
     rows,
     async (ids) => {
       try {
@@ -873,13 +900,16 @@ export async function openSessionGroupCreator(
         if (added.length === 0) return;
         const names = rows
           .filter((r) => added.includes(r.scenarioId))
-          .map((r) => r.name);
+          .map((r) => r.name)
+          .join(", ");
         new Notice(
-          `「${session.meta.name}」 세션이 그룹 채팅이 되었습니다 — ${names.join(", ")} 합류.`
+          creating
+            ? `「${session.meta.name}」 세션이 그룹 채팅이 되었습니다 — ${names} 합류.`
+            : `「${names}」이(가) 「${session.meta.name}」 세션에 합류했습니다.`
         );
       } catch (err) {
         new Notice(
-          `그룹 채팅 만들기 실패: ${err instanceof Error ? err.message : String(err)}`
+          `${creating ? "그룹 채팅 만들기" : "초대"} 실패: ${err instanceof Error ? err.message : String(err)}`
         );
       }
     }
