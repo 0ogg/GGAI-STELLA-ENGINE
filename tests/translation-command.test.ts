@@ -92,7 +92,8 @@ for (const failure of ["none", "source", "translation", "detached", "deleted", "
   const session: any = { meta: { rootId: "r", activeLeafId: "r" }, nodes: { r: { id: "r", parent: null, kind: "root", patches: [{ op: "append", spans: [{ author: "ai", text: "old" }] }] } } };
   Object.assign(probe, { translationFiles: new WeakMap([[tr, file]]), translationsBySessionFile: new Map([[file, tr]]),
     sessionByFile: new Map([[file, session]]), vault: { getAbstractFileByPath: () => failure === "deleted" ? null : new TFile() },
-    applySessionEdit, getSessionText: () => "old" });
+    // 실제 store 는 세 번째 인자로 번역 잇기 처리를 받는다 — 여기서는 두 문서 승인 경계만 본다.
+    applySessionEdit: (s: any, c: any) => applySessionEdit(s, c), carryTranslations: () => {}, getSessionText: () => "old" });
   if (failure === "detached") probe.translationsBySessionFile.clear();
   const before = JSON.stringify([session, tr]);
   const outcome = probe.applyTranslationCommand(file, tr, {

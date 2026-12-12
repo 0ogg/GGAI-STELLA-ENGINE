@@ -40,6 +40,7 @@ const testNames = [
   "session-generation-execution",
   "session-generation-notice",
   "session-view-logic",
+  "session-bar-layout",
   "novel-editor-model",
   "translate-key-scope",
   "translation-document",

@@ -23,6 +23,11 @@ import {
 } from "../src/util/translate-paragraphs";
 import { collectChatReflectionOps } from "../src/util/pro-convert";
 import { createEmptySessionTranslations } from "../src/types/media";
+import { SessionDocumentCache } from "../src/session/document-cache";
+import { applySessionEdit } from "../src/session/edit-command";
+import { rekeyedParagraphs } from "../src/session/paragraph-index";
+import { prepareTranslationCommand, publishTranslationCommand } from "../src/session/translation-command";
+import { createBlankSession } from "../src/util/new-session";
 import type { SessionTranslations } from "../src/types/media";
 
 const SEP = "\n\n";
@@ -179,6 +184,72 @@ function keysOf(text: string, prev = ""): string[] {
   );
   // 첫 번째 "No." 자리(offset)와 달라야 한다 — 같으면 같은 키로 합쳐진 것.
   assert.ok(ops[0].from > flat.indexOf("너 안 와?"), "두 번째 대사가 아니라 첫 대사가 잡혔다");
+}
+
+// ── 6. 원문을 고치면 바로 아래 문단의 번역이 따라온다 (키 잇기) ─────────────
+// 키가 `내용 + 앞 문단`이라, 한 문단을 고치면 아래 문단의 키가 바뀐다. 문단 재생성 [적용]이나
+// 손 수정 뒤 아래 문단이 "미번역"으로 돌아가던 문제(2026-12 사용자 제보)의 고정 검사.
+{
+  const cache = new SessionDocumentCache();
+  const session = createBlankSession("carry", "scenario", ["첫 문단", "No.", "가운데", "No.", "끝"].join(SEP));
+  let revision = 0;
+  const doc = createEmptySessionTranslations();
+  const before = cache.read(session, revision).paragraphs;
+  before.forEach((p, i) => recordTranslationVariant(doc, { hash: p.hash, source: p.source, text: "번역" + i, now: i + 1 }));
+  doc.pendingReflections = { [before[1].hash]: { ko: "대기", en: "No.", createdAt: 1, updatedAt: 1 } };
+
+  // 첫 문단만 고친다 → 두 번째 문단("No.")의 키가 바뀐다. 네 번째 "No."는 그대로.
+  const text = cache.read(session, revision).text;
+  const edited = applySessionEdit(session, {
+    id: "edit-1", expectedLeafId: session.meta.activeLeafId, expectedText: text, kind: "user-edit", createdAt: 1,
+    patches: [{ op: "replace", from: 0, to: "첫 문단".length, spans: [{ author: "user", text: "고친 첫 문단" }] }],
+  }, () => cache.read(session, revision));
+  assert.equal(edited.ok, true);
+  cache.transition(session, revision, ++revision, "retain");
+  const after = cache.read(session, revision).paragraphs;
+  assert.notEqual(after[1].hash, before[1].hash, "전제: 앞 문단이 바뀌면 아래 문단의 키가 바뀐다");
+  assert.equal(getActiveTranslation(doc, after[1].hash), null, "전제: 잇기 전에는 미번역으로 보인다");
+
+  const pairs = rekeyedParagraphs(before, after);
+  assert.deepEqual(pairs, [{ from: before[1].hash, to: after[1].hash }], "키만 바뀐 문단은 바로 아래 한 개뿐이다");
+  const prepared = prepareTranslationCommand(doc, { operations: [{ type: "carry", pairs }] });
+  assert.ok(prepared.ok);
+  assert.equal(getActiveTranslation(doc, after[1].hash), null, "준비 단계는 문서를 바꾸지 않는다");
+  publishTranslationCommand(doc, prepared);
+  assert.equal(prepared.value.carried, 2, "번역 1건 + 반영 대기 1건");
+  assert.equal(getActiveTranslation(doc, after[1].hash)?.text, "번역1", "아래 문단의 번역이 새 키에서 보인다");
+  assert.equal(getActiveTranslation(doc, before[1].hash)?.text, "번역1", "옛 키는 남는다 — 수정 전 갈래로 돌아가도 번역이 보인다");
+  assert.notEqual(doc.paragraphs[after[1].hash], doc.paragraphs[before[1].hash], "두 항목은 서로 독립 사본이다");
+  assert.equal(getActiveTranslation(doc, after[0].hash), null, "내용이 바뀐 문단은 낡은 번역을 끌어오지 않는다");
+  assert.equal(getActiveTranslation(doc, after[3].hash)?.text, "번역3", "멀리 있는 같은 대사는 자기 번역 그대로");
+  assert.deepEqual(Object.keys(doc.pendingReflections ?? {}), [after[1].hash], "반영 대기는 복사가 아니라 이동");
+
+  // 새 키에 이미 번역이 있으면 덮지 않는다.
+  recordTranslationVariant(doc, { hash: "x:1", source: "A", text: "옛것", now: 9 });
+  recordTranslationVariant(doc, { hash: "x:2", source: "A", text: "그 자리에서 새로 한 번역", now: 10 });
+  const again = prepareTranslationCommand(doc, { operations: [{ type: "carry", pairs: [{ from: "x:1", to: "x:2" }, { from: "none", to: "y" }] }] });
+  assert.ok(again.ok);
+  assert.equal(again.value.carried, 0);
+  publishTranslationCommand(doc, again);
+  assert.equal(getActiveTranslation(doc, "x:2")?.text, "그 자리에서 새로 한 번역");
+  assert.equal(prepareTranslationCommand(doc, { operations: [{ type: "carry", pairs: [{ from: "__proto__", to: "z" }] }] }).ok, false);
+
+  // 문단을 통째로 지워도(앞 문단이 달라짐) 아래 문단 번역은 따라온다.
+  const text2 = cache.read(session, revision).text;
+  const mid = text2.indexOf("가운데");
+  const beforeDelete = cache.read(session, revision).paragraphs;
+  const removed = applySessionEdit(session, {
+    id: "edit-2", expectedLeafId: session.meta.activeLeafId, expectedText: text2, kind: "user-edit", createdAt: 2,
+    patches: [{ op: "delete", from: mid, to: mid + "가운데".length + SEP.length }],
+  }, () => cache.read(session, revision));
+  assert.equal(removed.ok, true);
+  cache.transition(session, revision, ++revision, "retain");
+  const afterDelete = cache.read(session, revision).paragraphs;
+  const carry2 = prepareTranslationCommand(doc, { operations: [{ type: "carry", pairs: rekeyedParagraphs(beforeDelete, afterDelete) }] });
+  assert.ok(carry2.ok);
+  publishTranslationCommand(doc, carry2);
+  assert.equal(afterDelete.length, 4);
+  assert.equal(getActiveTranslation(doc, afterDelete[2].hash)?.text, "번역3", "지운 문단 아래의 번역이 이어진다");
 }
 
 console.log("translate key scope harness passed");

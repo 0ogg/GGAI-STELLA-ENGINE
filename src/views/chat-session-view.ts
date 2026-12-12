@@ -88,10 +88,21 @@ import { readScenarioRegexScripts } from "../util/regex-scripts";
 import { listParagraphRanges } from "../util/paragraph-regen";
 import { attachLongPress } from "../util/long-press";
 import { PressMenuController } from "../util/press-menu";
+import { renderHeaderCommandBar } from "./session-command-bar";
 import {
-  openExtensionActionsMenu,
-  renderHeaderCommandBar,
-} from "./session-command-bar";
+  SESSION_BAR_CHANGED,
+  SessionBottomBar,
+  authorNoteBarButton,
+  extensionBarButtons,
+  type BarButtonSpec,
+} from "./session-bottom-bar";
+import {
+  BAR_ILLUSTRATE,
+  BAR_PARA_REGEN,
+  BAR_PROACTIVE,
+  BAR_SAVE,
+  BAR_TRANSLATE,
+} from "../util/session-bar-layout";
 import { SessionQuickReplyBar } from "./session-quick-reply-bar";
 import type { AutoExecuteFlagKey } from "../types/quick-reply";
 import { trimChatCompletionOutput } from "../util/text-completion-prompt";
@@ -163,6 +174,8 @@ interface PendingChatImage {
 }
 
 const EDIT_COMMIT_DEBOUNCE_MS = 800;
+/** 생성 중인 답변의 첫 줄을 화면 맨 위에 세울 때 위에 남기는 여백(px). */
+const CHAT_FOLLOW_CAP_MARGIN_PX = 8;
 const MAX_CHAT_IMAGES = 4;
 const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024;
 
@@ -226,8 +239,11 @@ export class ChatSessionView extends ItemView {
   private viewStyle: SessionViewStyle = clampSessionViewStyle(undefined);
   private viewStylePopover: ViewStylePopover | null = null;
   /** 콕핏 날개 — 입력창 좌/우에 리모컨 버튼을 접어 넣는다. */
-  private leftWingEl: HTMLElement | null = null;
-  private rightWingEl: HTMLElement | null = null;
+  /** 하단 막대 윗줄의 왼쪽·오른쪽 버튼 자리. */
+  private barLeftEl: HTMLElement | null = null;
+  private barRightEl: HTMLElement | null = null;
+  /** 하단 막대 아랫줄(공용 버튼 줄). */
+  private bottomBar: SessionBottomBar | null = null;
   /** 문단 재생성 선택 모드 — 말풍선(또는 입력창)을 탭해 대상을 고른다. */
   private paraSelectMode = false;
   /**
@@ -249,11 +265,6 @@ export class ChatSessionView extends ItemView {
   private undoBtn: HTMLButtonElement | null = null;
   private redoBtn: HTMLButtonElement | null = null;
   private jumpEndBtn: HTMLButtonElement | null = null;
-  private translateBtn: HTMLButtonElement | null = null;
-  private illustrationBtn: HTMLButtonElement | null = null;
-  private wandBtn: HTMLButtonElement | null = null;
-  private nodeFavBtn: HTMLButtonElement | null = null;
-  private proactiveBtn: HTMLButtonElement | null = null;
   /** 아바타 재료 — refreshMacroContext 에서 함께 갱신. */
   private scenarioThumbPath: string | null = null;
   private personaThumbPath: string | null = null;
@@ -304,6 +315,16 @@ export class ChatSessionView extends ItemView {
   private editing: { index: number; target: "source" | "translation" } | null =
     null;
   private followTail = true;
+  /**
+   * 이번에 생성한 답변 노드(생성 시작 ~ 마무리 해제까지). 그 말풍선의 첫 줄이 화면 맨 위에 닿으면 따라가기를 거기서 멈춘다
+   * (소설 세션창과 같은 규칙) — 긴 답변이 끝난 뒤 처음부터 읽으려고 위로 되올리지 않게.
+   * null = 상한 없음(멈춘 뒤 사용자가 직접 바닥으로 내려와 따라가기를 다시 켠 경우).
+   */
+  private followCapNodeId: string | null = null;
+  /** 상한에 닿아 멈춘 상태 — 이후 사용자가 바닥으로 내려오면 상한 없이 다시 따라간다. */
+  private followParked = false;
+  /** 따라가기가 마지막으로 대입한 scrollTop — 그 대입이 일으킨 scroll 이벤트를 사용자 스크롤과 구분. */
+  private followAutoTop: number | null = null;
   /** 번역 보기 수정 상태 — 수정칸이 열린 말풍선 하나만 (닫을 때 커밋 후 해제). */
   private trEdit: {
     source?: { expectedLeafId: string; expectedText: string };
@@ -496,9 +517,15 @@ export class ChatSessionView extends ItemView {
         void this.refreshMacroContext().then(() => this.renderMessages());
       })
     );
+    // 하단 막대 아랫줄 구성(순서·폴더)이 바뀌면 줄을 다시 그린다 — 다른 세션창에서 고쳐도 따라온다.
+    this.registerEvent(
+      this.store.on(SESSION_BAR_CHANGED, () => this.bottomBar?.render())
+    );
     // 확장 켜기/끄기 → 번역/삽화 버튼 노출을 즉시 반영.
     this.registerEvent(
       this.store.on("extensions-changed", (id: string) => {
+        // 꺼진 확장의 버튼은 줄에서 빠지고, 켜면 원래 자리로 돌아온다.
+        this.bottomBar?.render();
         this.updateToolbar();
         if (id === "stella:helper-runtime") {
           this.helperRuntime.dispose(); this.helperRuntime = new HelperRuntime();
@@ -597,6 +624,8 @@ export class ChatSessionView extends ItemView {
 
   async onClose(): Promise<void> {
     this.closed = true;
+    this.bottomBar?.destroy();
+    this.bottomBar = null;
     this.helperRuntime.dispose();
     this.characterAssetObserver?.disconnect();
     this.characterAssetObserver = null;
@@ -1140,7 +1169,12 @@ export class ChatSessionView extends ItemView {
     this.messagesEl.addEventListener("scroll", () => {
       const el = this.messagesEl;
       if (!el) return;
+      // 따라가기가 방금 대입한 값의 메아리 — 사용자 스크롤이 아니므로 상태를 바꾸지 않는다.
+      if (this.followAutoTop != null && Math.abs(el.scrollTop - this.followAutoTop) < 2) return;
+      this.followAutoTop = null;
       this.followTail = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      // 첫 줄에서 멈춘 뒤 사용자가 직접 바닥까지 내려왔다 = 끝을 보겠다는 뜻. 상한을 푼다.
+      if (this.followTail && this.followParked) this.followCapNodeId = null;
     });
     // 문단 재생성 선택 모드 — 말풍선 탭으로 대상 문단을 고른다 (캡처 단계).
     this.messagesEl.addEventListener(
@@ -1196,15 +1230,25 @@ export class ChatSessionView extends ItemView {
     });
     void this.qrBar.refresh();
 
-    // 콕핏 입력바 — 입력창을 가운데 두고 리모컨을 좌/우 날개로 접어 넣는다.
-    // 좌측 날개(되감기·미디어 2줄) + 가운데(입력+전송) + 우측 날개(세션 조작·첨부).
+    // 하단 막대 — 소설과 같은 틀(하단 막대 스펙.md).
+    // 윗줄: 되돌리기·다시·끝으로 | 입력창(안 왼쪽 사진 첨부, 오른쪽 전송) | 발화자(그룹 챗)·세션 메뉴.
+    // 아랫줄: 공용 버튼 줄(session-bottom-bar.ts).
     // 재생성·형제이동은 마지막 말풍선 아래(renderTailControls)가 담당한다.
-    const bar = root.createDiv({ cls: "ggai-chat-inputbar ggai-chat-cockpit" });
+    this.bottomBar?.destroy();
+    this.bottomBar = null;
+    const bar = root.createDiv({ cls: "ggai-chat-inputbar ggai-bar ggai-bar-chat" });
     this.inputBarEl = bar;
-    this.leftWingEl = bar.createDiv({
-      cls: "ggai-cockpit-wing ggai-cockpit-left",
+    const top = bar.createDiv({ cls: "ggai-bar-top" });
+    this.barLeftEl = top.createDiv({ cls: "ggai-bar-side ggai-bar-left" });
+    const center = top.createDiv({ cls: "ggai-bar-composer" });
+    // 사진 첨부 — 입력창 안 왼쪽.
+    const attachBtn = center.createEl("button", {
+      cls: "clickable-icon ggai-chat-attach-btn",
     });
-    const center = bar.createDiv({ cls: "ggai-cockpit-center" });
+    setIcon(attachBtn, "paperclip");
+    attachBtn.setAttr("aria-label", "사진 첨부");
+    attachBtn.setAttr("data-tooltip-position", "top");
+    attachBtn.addEventListener("click", () => this.fileInputEl?.click());
     this.inputEl = center.createEl("textarea", {
       cls: "ggai-chat-input",
       attr: { rows: "1", placeholder: "메시지를 입력하세요…" },
@@ -1279,13 +1323,15 @@ export class ChatSessionView extends ItemView {
       void this.addPendingImageFiles(files);
     });
 
-    this.sendBtn = center.createEl("button", { cls: "ggai-chat-send" });
+    // 색은 옵시디언의 주 버튼 클래스(mod-cta)로 테마 강조색을 받는다.
+    this.sendBtn = center.createEl("button", { cls: "mod-cta ggai-chat-send" });
     this.sendBtn.addEventListener("click", () => void this.handleSend());
 
-    this.rightWingEl = bar.createDiv({
-      cls: "ggai-cockpit-wing ggai-cockpit-right",
-    });
+    this.barRightEl = top.createDiv({ cls: "ggai-bar-side ggai-bar-right" });
     this.renderToolbar();
+    this.bottomBar = new SessionBottomBar(this.plugin, bar, {
+      buttons: () => this.barButtons(),
+    });
 
     this.renderMessages();
     this.updateSendButton();
@@ -1681,7 +1727,8 @@ export class ChatSessionView extends ItemView {
     // 되돌리기 지점을 고른 상태로 재렌더가 돌면(외부 변경 등) 흐림 표시를 다시 입힌다.
     if (this.rewindTargetId) this.applyRewindDim();
     this.updateToolbar();
-    if (savedScrollTop == null) this.scrollToBottom();
+    // 끝으로 보낼 때도 상한(생성 중인 답변의 첫 줄)을 넘기지 않는 따라가기 경로를 쓴다.
+    if (savedScrollTop == null) this.scrollTailIfFollowing();
     else this.restoreScrollTop(host, readingTop != null && readingRow?.parentElement === host
       ? Math.max(0, host.scrollTop + readingRow.getBoundingClientRect().top - readingTop) : savedScrollTop);
   }
@@ -1874,11 +1921,12 @@ export class ChatSessionView extends ItemView {
     }
   }
 
-  // ── 리모컨 (콕핏 날개) ───────────────────────────────────────────
+  // ── 하단 막대 윗줄·아랫줄 버튼 ────────────────────────────────────
 
+  /** 윗줄 양옆 — 왼쪽 되돌리기·다시·끝으로, 오른쪽 발화자(그룹 챗만)·세션 메뉴. */
   private renderToolbar(): void {
-    const left = this.leftWingEl;
-    const right = this.rightWingEl;
+    const left = this.barLeftEl;
+    const right = this.barRightEl;
     if (!left || !right || !this.session) return;
     left.empty();
     right.empty();
@@ -1897,71 +1945,19 @@ export class ChatSessionView extends ItemView {
       return btn;
     };
 
-    // 좌측 날개: undo/redo/끝으로 (위) + 번역/삽화/문단재생성 (아래).
-    const leftTop = left.createEl("div", {
-      cls: "ggai-toolbar-row ggai-toolbar-row-top",
-    });
-    this.undoBtn = mkIconBtn(leftTop, "rewind", "Undo (마지막 메시지 접기)", () =>
+    this.undoBtn = mkIconBtn(left, "rewind", "Undo (마지막 메시지 접기)", () =>
       void this.handleUndo()
     );
-    this.redoBtn = mkIconBtn(leftTop, "fast-forward", "Redo", () =>
+    this.redoBtn = mkIconBtn(left, "fast-forward", "Redo", () =>
       void this.handleRedo()
     );
-    this.jumpEndBtn = mkIconBtn(leftTop, "skip-forward", "끝으로", () =>
+    this.jumpEndBtn = mkIconBtn(left, "skip-forward", "끝으로", () =>
       void this.handleJumpEnd()
     );
 
-    const leftBottom = left.createEl("div", {
-      cls: "ggai-toolbar-row ggai-toolbar-row-bottom",
-    });
-    const tBtn = leftBottom.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn ggai-media-trigger-btn",
-    });
-    setIcon(tBtn, "languages");
-    tBtn.setAttr(
-      "aria-label",
-      "번역 — 입력창에 글이 있으면 입력창 번역 (꾹: 자동 번역 on/off)"
-    );
-    tBtn.setAttr("data-tooltip-position", "top");
-    attachLongPress(tBtn, {
-      onTap: () => void this.handleTranslateTap(),
-      onLongPress: () => void this.handleAutoTranslateToggle(),
-    });
-    this.translateBtn = tBtn;
-
-    const iBtn = leftBottom.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn ggai-media-trigger-btn",
-    });
-    setIcon(iBtn, "image");
-    iBtn.setAttr("aria-label", "삽화 (꾹: 자동 삽화 on/off)");
-    iBtn.setAttr("data-tooltip-position", "top");
-    attachLongPress(iBtn, {
-      onTap: () => void this.handleIllustrateTap(),
-      onLongPress: () => void this.handleAutoIllustrateToggle(),
-    });
-    this.illustrationBtn = iBtn;
-
-    const pBtn = leftBottom.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn ggai-media-trigger-btn",
-    });
-    setIcon(pBtn, "wand-2");
-    pBtn.setAttr(
-      "aria-label",
-      "문단 재생성 — 켠 뒤 말풍선(또는 입력창)을 탭해 대상 선택"
-    );
-    pBtn.setAttr("data-tooltip-position", "top");
-    pBtn.addEventListener("click", () => this.toggleParaSelectMode());
-    this.wandBtn = pBtn;
-
-    // 우측 날개: 그룹챗(있을 때)·선채팅·보기·세션 (위) +
-    // 첨부·저장·스텔라 세부·확장 (아래). 재생성·형제이동은
-    // 마지막 말풍선 아래(renderTailControls)가 담당하므로 여기 두지 않는다.
-    const rightTop = right.createEl("div", {
-      cls: "ggai-toolbar-row ggai-toolbar-row-top",
-    });
     // 그룹 챗 — 발화자 선택 (자동 / 멤버 지목). 일반 세션에선 숨김(플레이 중
     // 초대로 그룹이 되는 순간 바로 보이도록 항상 만들어 두고 is-hidden 으로 토글).
-    this.speakerBtn = rightTop.createEl("button", {
+    this.speakerBtn = right.createEl("button", {
       cls: "ggai-btn ggai-icon-btn ggai-chat-speaker-btn",
     });
     this.speakerBtn.setAttr("data-tooltip-position", "top");
@@ -1974,30 +1970,10 @@ export class ChatSessionView extends ItemView {
       this.openSpeakerMenu({ x: e.clientX, y: e.clientY });
     });
     this.updateSpeakerBtn();
-    // 선채팅 — 탭: 이 세션 온오프 / 꾹: 실시간 채팅(시간 인지) 온오프.
-    const bBtn = rightTop.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn ggai-media-trigger-btn",
-    });
-    setIcon(bBtn, "bell");
-    bBtn.setAttr(
-      "aria-label",
-      "선채팅 on/off — 캐릭터가 먼저 말 걸기 (꾹: 실시간 채팅 on/off)"
-    );
-    bBtn.setAttr("data-tooltip-position", "top");
-    attachLongPress(bBtn, {
-      onTap: () => void this.toggleProactive(),
-      onLongPress: () => void this.toggleProactiveRealtime(),
-    });
-    this.proactiveBtn = bBtn;
-    const styleBtn: HTMLButtonElement = mkIconBtn(
-      rightTop,
-      "sliders-horizontal",
-      "보기 스타일",
-      () => this.toggleViewStylePopover(styleBtn)
-    );
     // 세션 메뉴 — 사이드바 우클릭과 같은 항목(그룹 채팅 관리·제목·복제·선채팅…)을
     // 세션창 안에서 바로. 목록 구성은 session-menu.ts 한 곳에서만 관리한다.
-    const menuBtn = rightTop.createEl("button", {
+    // 보기 스타일도 이 메뉴 안에 있다(팝오버는 이 버튼 위에 뜬다).
+    const menuBtn = right.createEl("button", {
       cls: "ggai-btn ggai-icon-btn",
     });
     setIcon(menuBtn, "more-vertical");
@@ -2008,36 +1984,111 @@ export class ChatSessionView extends ItemView {
       buildSessionMenu(
         this.plugin,
         sessionListItemOf(this.sessionFile, this.session),
-        { omitOpen: true }
+        {
+          omitOpen: true,
+          onViewStyle: () => this.toggleViewStylePopover(menuBtn),
+        }
       ).showAtMouseEvent(e);
-    });
-
-    const rightBottom = right.createEl("div", {
-      cls: "ggai-toolbar-row ggai-toolbar-row-bottom",
-    });
-    mkIconBtn(rightBottom, "paperclip", "사진 첨부", () => this.fileInputEl?.click());
-    this.nodeFavBtn = mkIconBtn(rightBottom, "save", "세이브 (노드 즐겨찾기)", () =>
-      void this.toggleNodeFavorite()
-    );
-    mkIconBtn(rightBottom, "panel-right", "우측 패널 열기", () =>
-      void this.plugin.revealDetail()
-    );
-    // 확장 조작 트레이 — 탭하면 이 버튼에서 확장 액션 모음이 열린다.
-    const extBtn = rightBottom.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn",
-    });
-    setIcon(extBtn, "puzzle");
-    extBtn.setAttr("aria-label", "확장 기능");
-    extBtn.setAttr("data-tooltip-position", "top");
-    extBtn.addEventListener("click", (e) => {
-      if (this.sessionFile)
-        openExtensionActionsMenu(this.plugin, this.sessionFile, e);
     });
 
     this.updateToolbar();
   }
 
-  /** 리모컨 상태 갱신 — 비활성/토글 표시 (소설 updateToolbar 대응). */
+  /**
+   * 아랫줄에 놓을 수 있는 버튼 — 이 화면에서 지금 쓸 수 있는 것만.
+   * 번역·삽화는 해당 확장이 꺼지면 목록에서 빠져 줄에서 사라지고, 켜면 원래 자리로 돌아온다.
+   */
+  private barButtons(): BarButtonSpec[] {
+    const out: BarButtonSpec[] = [];
+    if (this.plugin.isExtensionEnabled("stella:translation")) {
+      out.push({
+        id: BAR_TRANSLATE,
+        icon: "languages",
+        label: "번역",
+        cls: "ggai-media-trigger-btn",
+        onTap: () => void this.handleTranslateTap(),
+        onLongPress: () => void this.handleAutoTranslateToggle(),
+        sync: (btn) => {
+          const t = this.session?.meta.translation;
+          btn.disabled =
+            this.generation != null || this.translating || t?.enabled !== true;
+          btn.toggleClass("is-auto-on", t?.auto === true);
+          btn.toggleClass("is-busy", this.translating);
+          btn.setAttr(
+            "aria-label",
+            "번역 — 입력창에 글이 있으면 입력창 번역 (꾹: 자동 번역 on/off)"
+          );
+        },
+      });
+    }
+    if (this.plugin.isExtensionEnabled("stella:illustration")) {
+      out.push({
+        id: BAR_ILLUSTRATE,
+        icon: "image",
+        label: "삽화",
+        cls: "ggai-media-trigger-btn",
+        onTap: () => void this.handleIllustrateTap(),
+        onLongPress: () => void this.handleAutoIllustrateToggle(),
+        sync: (btn) => {
+          const i = this.session?.meta.illustration;
+          btn.disabled =
+            this.generation != null || this.illustrating || i?.enabled !== true;
+          btn.toggleClass("is-auto-on", i?.auto === true);
+          btn.toggleClass("is-busy", this.illustrating);
+          btn.setAttr("aria-label", "삽화 (꾹: 자동 삽화 on/off)");
+        },
+      });
+    }
+    out.push({
+      id: BAR_PARA_REGEN,
+      icon: "wand-2",
+      label: "문단 재생성",
+      cls: "ggai-media-trigger-btn",
+      onTap: () => this.toggleParaSelectMode(),
+      sync: (btn) => {
+        btn.disabled = this.generation != null;
+        btn.toggleClass("is-select-on", this.paraSelectMode);
+        btn.setAttr(
+          "aria-label",
+          "문단 재생성 — 켠 뒤 말풍선(또는 입력창)을 탭해 대상 선택"
+        );
+      },
+    });
+    out.push({
+      id: BAR_SAVE,
+      icon: "save",
+      label: "이 지점 저장",
+      onTap: () => void this.toggleNodeFavorite(),
+      sync: (btn) => {
+        const cur = this.session?.nodes[this.session.meta.activeLeafId];
+        btn.toggleClass("is-active", cur?.favorite === true);
+        btn.setAttr("aria-label", "세이브 (노드 즐겨찾기)");
+      },
+    });
+    out.push(authorNoteBarButton(this.plugin, () => this.sessionFile));
+    // 선채팅 — 탭: 이 세션 온오프 / 꾹: 실시간 채팅(시간 인지) 온오프. 챗 전용.
+    out.push({
+      id: BAR_PROACTIVE,
+      icon: "bell",
+      label: "선채팅",
+      cls: "ggai-media-trigger-btn",
+      onTap: () => void this.toggleProactive(),
+      onLongPress: () => void this.toggleProactiveRealtime(),
+      sync: (btn) => {
+        const pa = this.session?.meta.proactive;
+        btn.toggleClass("is-active", pa?.enabled === true);
+        btn.toggleClass("is-auto-on", pa?.realtime === true);
+        btn.setAttr(
+          "aria-label",
+          "선채팅 on/off — 캐릭터가 먼저 말 걸기 (꾹: 실시간 채팅 on/off)"
+        );
+      },
+    });
+    out.push(...extensionBarButtons(this.plugin, () => this.sessionFile));
+    return out;
+  }
+
+  /** 막대 상태 갱신 — 비활성/토글 표시 (소설 updateToolbar 대응). */
   private updateToolbar(): void {
     if (!this.session) return;
     const cur = this.session.nodes[this.session.meta.activeLeafId];
@@ -2052,36 +2103,8 @@ export class ChatSessionView extends ItemView {
       getDeepestLatestDescendant(this.session, cur.id)?.id !== cur.id;
     if (this.jumpEndBtn) this.jumpEndBtn.disabled = generating || !hasDeeper;
 
-    // 확장이 꺼져 있으면 번역/삽화 버튼을 통째로 숨긴다(완전 비활성화).
-    const transExtOn = this.plugin.isExtensionEnabled("stella:translation");
-    const illusExtOn = this.plugin.isExtensionEnabled("stella:illustration");
-    const t = this.session.meta.translation;
-    if (this.translateBtn) {
-      this.translateBtn.toggleClass("is-hidden", !transExtOn);
-      this.translateBtn.disabled =
-        generating || this.translating || t?.enabled !== true;
-      this.translateBtn.toggleClass("is-auto-on", t?.auto === true);
-      this.translateBtn.toggleClass("is-busy", this.translating);
-    }
-    const i = this.session.meta.illustration;
-    if (this.illustrationBtn) {
-      this.illustrationBtn.toggleClass("is-hidden", !illusExtOn);
-      this.illustrationBtn.disabled =
-        generating || this.illustrating || i?.enabled !== true;
-      this.illustrationBtn.toggleClass("is-auto-on", i?.auto === true);
-      this.illustrationBtn.toggleClass("is-busy", this.illustrating);
-    }
-    if (this.wandBtn) {
-      this.wandBtn.disabled = generating;
-      this.wandBtn.toggleClass("is-select-on", this.paraSelectMode);
-    }
-    const pa = this.session.meta.proactive;
-    if (this.proactiveBtn) {
-      this.proactiveBtn.toggleClass("is-active", pa?.enabled === true);
-      this.proactiveBtn.toggleClass("is-auto-on", pa?.realtime === true);
-    }
-
-    this.nodeFavBtn?.toggleClass("is-active", cur.favorite === true);
+    // 아랫줄(번역·삽화·문단 재생성·저장·선채팅…)의 비활성·켜짐 표시·툴팁.
+    this.bottomBar?.sync();
   }
 
   /** undo — 활성 리프를 부모로 (마지막 메시지/편집 접기). redo 스택에 쌓는다. */
@@ -3929,6 +3952,9 @@ export class ChatSessionView extends ItemView {
         onStarted: state => {
           this.generation = state;
           this.followTail = true;
+          this.followCapNodeId = nodeId;
+          this.followParked = false;
+          this.followAutoTop = null;
           this.renderMessages();
           this.updateSendButton();
         },
@@ -3939,6 +3965,8 @@ export class ChatSessionView extends ItemView {
         },
         onSettled: ({ blank, aborted }) => {
           if (blank && !aborted) new Notice("AI 응답이 비어 있어 저장하지 않았습니다.");
+          // 따라가기 상한은 여기서 풀지 않는다 — 저장 뒤 마지막 다시 그리기(afterSave)까지 살아 있어야
+          // 한 번에 도착한 긴 답변도 첫 줄에서 멈춘다. 해제는 onReleased.
           this.generation = null;
         },
         completion: ({ text: generatedText, aborted }) => {
@@ -3969,6 +3997,7 @@ export class ChatSessionView extends ItemView {
           };
         },
         onReleased: () => {
+          if (this.followCapNodeId === nodeId) this.clearFollowCap();
           if (this.generation?.nodeId === nodeId) {
             this.cancelStreamPaint();
             this.generation = null;
@@ -4067,8 +4096,41 @@ export class ChatSessionView extends ItemView {
     if (el) el.scrollTop = el.scrollHeight;
   }
 
+  /**
+   * 생성 중 꼬리 따라가기. 단, 생성 중인 답변의 첫 줄이 화면 맨 위에 닿으면 거기서 멈춘다
+   * (`followCapNodeId`). 그 뒤 글은 화면 아래로 쌓이고, 사용자가 읽으며 내려간다.
+   */
   private scrollTailIfFollowing(): void {
-    if (this.followTail) this.scrollToBottom();
+    if (!this.followTail) return;
+    const el = this.messagesEl;
+    if (!el) return;
+    const tail = Math.max(0, el.scrollHeight - el.clientHeight);
+    const cap = this.followCapScrollTop(el);
+    if (cap != null && tail >= cap) {
+      this.followAutoTop = cap;
+      el.scrollTop = cap;
+      this.followTail = false;
+      this.followParked = true;
+      return;
+    }
+    this.followAutoTop = tail;
+    el.scrollTop = el.scrollHeight;
+  }
+
+  /** 생성 중인 답변 줄의 맨 위가 화면 맨 위에 오는 scrollTop. 잴 수 없으면 null(상한 없이 따라감). */
+  private followCapScrollTop(el: HTMLElement): number | null {
+    if (!this.followCapNodeId || el.clientHeight <= 0) return null;
+    // 생성이 끝나 일반 말풍선으로 다시 그려진 뒤에도 같은 답변 줄을 찾는다(노드 기준).
+    const row = el.querySelector<HTMLElement>(`.ggai-chat-msg[data-node-id="${this.followCapNodeId}"]`);
+    if (!row) return null;
+    const top = el.scrollTop + (row.getBoundingClientRect().top - el.getBoundingClientRect().top);
+    return Math.max(0, Math.round(top - CHAT_FOLLOW_CAP_MARGIN_PX));
+  }
+
+  private clearFollowCap(): void {
+    this.followCapNodeId = null;
+    this.followParked = false;
+    this.followAutoTop = null;
   }
 }
 

@@ -27,7 +27,7 @@ const SNS_INJECT_LIMIT = 5;
 export function registerPhoneExtension(plugin: StellaEnginePlugin): () => void {
   const disposeExt = plugin.extensions.register({
     id: "stella:phone",
-    // 세션창 하단 확장 트레이(퍼즐)에서 폰을 켠다.
+    // 세션창 하단 막대 아랫줄에 넣을 수 있는 버튼 — 폰을 켠다.
     sessionActions: [
       {
         id: "stella:phone:open",

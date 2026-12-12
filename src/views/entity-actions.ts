@@ -65,6 +65,7 @@ import {
   type StChatImportChoice,
 } from "./modals";
 import { GroupMemberModal, type GroupMemberRow } from "./group-member-modal";
+import { GroupInviteModal, type GroupInviteRow } from "./group-invite-modal";
 import {
   GroupCreateModal,
   type GroupCreateRow,
@@ -738,11 +739,53 @@ export async function getInviteToActiveSession(
 }
 
 /**
- * 시나리오를 세션에 중간 합류시킨다 (초대 = 그룹 자동 생성/확장).
- *  - 세션에 그룹이 없으면: 호스트+초대 멤버로 새 그룹 생성 후 세션에 링크(groupId).
+ * 세션에 시나리오들을 합류시키는 공용 경로 (초대 = 그룹 자동 생성/확장).
+ *  - 세션에 그룹이 없으면: 호스트+대상 멤버로 새 그룹 생성 후 세션에 링크(groupId).
  *  - 이미 그룹 세션이면: 그 그룹에 멤버 추가 (같은 그룹을 쓰는 다른 세션에도 반영).
- * 초대 시점 이후 생성부터 멤버 프로필이 컨텍스트에 합류한다 (util/group-lorebook.ts).
+ * 합류 시점 이후 생성부터 멤버 프로필이 컨텍스트에 합류한다 (util/group-lorebook.ts).
+ * 반환 = 실제로 새로 합류한 scenarioId (주인공·이미 멤버는 제외). 실패는 throw — 안내는 호출부가 맡는다.
  */
+async function joinScenariosToSession(
+  plugin: StellaEnginePlugin,
+  sessionFile: string,
+  scenarioIds: string[]
+): Promise<string[]> {
+  const session = await plugin.store.getSession(sessionFile);
+  if (!session) throw new Error("세션을 불러올 수 없습니다.");
+  const hostId = session.meta.scenarioId;
+  const existing = session.meta.groupId
+    ? await plugin.store.getGroupById(session.meta.groupId)
+    : null;
+  const present = new Set<string>([
+    hostId,
+    ...(existing?.group.members.map((m) => m.scenarioId) ?? []),
+  ]);
+  const added: string[] = [];
+  for (const id of scenarioIds) {
+    if (!id || present.has(id)) continue;
+    present.add(id);
+    added.push(id);
+  }
+  if (added.length === 0) return added;
+
+  if (existing) {
+    for (const id of added) existing.group.members.push({ scenarioId: id });
+    await plugin.store.saveGroup(existing.groupFile, existing.group);
+  } else {
+    // 그룹이 없던(또는 삭제된) 세션 — 호스트+합류 멤버로 그룹 자동 생성.
+    const created = await plugin.store.createGroup(session.meta.name, [
+      hostId,
+      ...added,
+    ]);
+    plugin.store.patchSessionMetadata(session, { groupId: created.group.id });
+    await plugin.store.saveSession(sessionFile, session, {
+      kinds: ["settings"],
+    });
+  }
+  return added;
+}
+
+/** 사이드바 "현재 세션에 초대" — 시나리오 하나를 세션에 중간 합류시킨다. */
 export async function inviteScenarioToSession(
   plugin: StellaEnginePlugin,
   item: ScenarioListItem,
@@ -757,27 +800,12 @@ export async function inviteScenarioToSession(
       new Notice("이 세션의 주인공은 이미 참여 중입니다.");
       return;
     }
-
-    const existing = session.meta.groupId
-      ? await plugin.store.getGroupById(session.meta.groupId)
-      : null;
-    if (existing) {
-      if (existing.group.members.some((m) => m.scenarioId === invitedId)) {
-        new Notice("이미 이 세션에 참여 중입니다.");
-        return;
-      }
-      existing.group.members.push({ scenarioId: invitedId });
-      await plugin.store.saveGroup(existing.groupFile, existing.group);
-    } else {
-      // 그룹이 없던(또는 삭제된) 세션 — 호스트+초대 멤버로 그룹 자동 생성.
-      const created = await plugin.store.createGroup(session.meta.name, [
-        session.meta.scenarioId,
-        invitedId,
-      ]);
-      plugin.store.patchSessionMetadata(session, { groupId: created.group.id });
-      await plugin.store.saveSession(sessionFile, session, {
-        kinds: ["settings"],
-      });
+    const added = await joinScenariosToSession(plugin, sessionFile, [
+      invitedId,
+    ]);
+    if (added.length === 0) {
+      new Notice("이미 이 세션에 참여 중입니다.");
+      return;
     }
     new Notice(
       `「${item.scenario.data.name}」이(가) 「${session.meta.name}」 세션에 합류했습니다.`
@@ -785,6 +813,77 @@ export async function inviteScenarioToSession(
   } catch (err) {
     new Notice(`초대 실패: ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+
+/**
+ * 세션 메뉴 [그룹 채팅 만들기] — 열려 있는(또는 목록의) 일반 세션을 그룹 채팅으로 만든다.
+ * 함께 등장할 캐릭터를 고르면 사이드바 초대와 같은 경로(`joinScenariosToSession`)로
+ * 그룹을 만들고 세션에 연결한다. 세션의 주인공은 그대로다.
+ */
+export async function openSessionGroupCreator(
+  plugin: StellaEnginePlugin,
+  sessionFile: string
+): Promise<void> {
+  const session = await plugin.store.getSession(sessionFile).catch(() => null);
+  if (!session) {
+    new Notice("세션을 불러올 수 없습니다.");
+    return;
+  }
+  if (
+    session.meta.groupId &&
+    (await plugin.store.getGroupById(session.meta.groupId).catch(() => null))
+  ) {
+    new Notice("이미 그룹 채팅입니다.");
+    return;
+  }
+  const scenarios: ScenarioListItem[] = await plugin.store
+    .getScenarios()
+    .catch((): Awaited<ReturnType<typeof plugin.store.getScenarios>> => []);
+  const hostId = session.meta.scenarioId;
+  const toRow = (i: ScenarioListItem): GroupInviteRow => ({
+    scenarioId: i.scenario.data.extensions!.stella!.id,
+    name: i.scenario.data.name?.trim() || i.folderName,
+    thumbnailPath: i.thumbnailPath,
+  });
+  const withId = scenarios.filter(
+    (i) => !!i.scenario.data?.extensions?.stella?.id
+  );
+  const hostItem = withId.find(
+    (i) => i.scenario.data.extensions!.stella!.id === hostId
+  );
+  const rows = withId
+    .filter((i) => i.scenario.data.extensions!.stella!.id !== hostId)
+    .map(toRow);
+  if (rows.length === 0) {
+    new Notice("함께할 다른 시나리오가 없습니다. 시나리오를 먼저 추가하세요.");
+    return;
+  }
+  const host: GroupInviteRow = hostItem
+    ? toRow(hostItem)
+    : { scenarioId: hostId, name: "주인공", thumbnailPath: null };
+
+  new GroupInviteModal(
+    plugin.app,
+    session.meta.name,
+    host,
+    rows,
+    async (ids) => {
+      try {
+        const added = await joinScenariosToSession(plugin, sessionFile, ids);
+        if (added.length === 0) return;
+        const names = rows
+          .filter((r) => added.includes(r.scenarioId))
+          .map((r) => r.name);
+        new Notice(
+          `「${session.meta.name}」 세션이 그룹 채팅이 되었습니다 — ${names.join(", ")} 합류.`
+        );
+      } catch (err) {
+        new Notice(
+          `그룹 채팅 만들기 실패: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  ).open();
 }
 
 /**

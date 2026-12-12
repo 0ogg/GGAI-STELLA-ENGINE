@@ -9,6 +9,7 @@ import {
   exportSessionReading,
   openGroupMemberManager,
   openSessionByPath,
+  openSessionGroupCreator,
   promptRenameSession,
 } from "./entity-actions";
 import { LorebookLinksModal } from "./lorebook-links-modal";
@@ -23,6 +24,8 @@ export interface SessionMenuOptions {
   onRename?: () => void;
   /** 복제 후처리가 필요한 호스트용 오버라이드. */
   onCopy?: () => void;
+  /** 세션창(뷰)만 넘긴다 — 그 창의 보기 스타일(글자 크기·문단 간격 등) 팝오버를 연다. 없으면 항목 미표시. */
+  onViewStyle?: () => void;
 }
 
 /**
@@ -68,6 +71,15 @@ export function buildSessionMenu(
         .setIcon("git-branch")
         .onClick(() => opts.onBranch!())
     );
+  }
+  if (opts?.onViewStyle) {
+    menu.addItem((mi) =>
+      mi
+        .setTitle("보기 스타일")
+        .setIcon("sliders-horizontal")
+        .onClick(() => opts.onViewStyle!())
+    );
+    menu.addSeparator();
   }
   menu.addItem((mi) =>
     mi
@@ -164,6 +176,14 @@ export function buildSessionMenu(
         .setTitle("그룹 채팅 관리")
         .setIcon("users")
         .onClick(() => void openGroupMemberManager(plugin, s.sessionFile))
+    );
+  } else {
+    // 일반 세션 — 캐릭터를 골라 이 세션을 그룹 채팅으로 만든다 (사이드바 초대와 같은 경로).
+    menu.addItem((mi) =>
+      mi
+        .setTitle("그룹 채팅 만들기")
+        .setIcon("user-plus")
+        .onClick(() => void openSessionGroupCreator(plugin, s.sessionFile))
     );
   }
   menu.addSeparator();

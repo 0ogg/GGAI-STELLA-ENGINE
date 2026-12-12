@@ -108,10 +108,20 @@ import {
   beginEdit,
   setEditAllowed,
 } from "../util/tap-to-edit";
+import { renderHeaderCommandBar } from "./session-command-bar";
 import {
-  openExtensionActionsMenu,
-  renderHeaderCommandBar,
-} from "./session-command-bar";
+  SESSION_BAR_CHANGED,
+  SessionBottomBar,
+  authorNoteBarButton,
+  extensionBarButtons,
+  type BarButtonSpec,
+} from "./session-bottom-bar";
+import {
+  BAR_ILLUSTRATE,
+  BAR_PARA_REGEN,
+  BAR_SAVE,
+  BAR_TRANSLATE,
+} from "../util/session-bar-layout";
 import { SessionQuickReplyBar } from "./session-quick-reply-bar";
 import type { AutoExecuteFlagKey } from "../types/quick-reply";
 import { composeSummaryContextForPath } from "../util/summarize-session";
@@ -177,6 +187,8 @@ export interface SessionViewState {
 }
 
 const IDLE_COMMIT_MS = 1500;
+/** 새 글의 첫 줄을 화면 맨 위에 세울 때 위에 남기는 여백(px). */
+const FOLLOW_CAP_MARGIN_PX = 12;
 
 /** 번역 뷰의 문단 편집 블록 하나 (translationBlocks 항목). */
 interface TranslationBlock {
@@ -309,6 +321,16 @@ export class SessionView extends ItemView {
   private keepCaretRaf: number | null = null;
   /** 생성 중 꼬리 따라가기 — 사용자가 위로 스크롤하면 해제, 바닥으로 돌아오면 재개. */
   private followTail = false;
+  /**
+   * 이번 생성이 시작된 지점(raw offset). 새 글의 첫 줄이 화면 맨 위에 닿으면 따라가기를
+   * 거기서 멈춘다 — 긴 생성이 끝난 뒤 처음부터 읽으려고 위로 되올리지 않게.
+   * null = 상한 없음(멈춘 뒤 사용자가 직접 바닥으로 내려와 따라가기를 다시 켠 경우).
+   */
+  private followCapRaw: number | null = null;
+  /** 상한에 닿아 멈춘 상태 — 이후 사용자가 바닥으로 내려오면 상한 없이 다시 따라간다. */
+  private followParked = false;
+  /** 따라가기가 마지막으로 대입한 scrollTop — 그 대입이 일으킨 scroll 이벤트를 사용자 스크롤과 구분. */
+  private followAutoTop: number | null = null;
   /** 본문 영역 크기 변화 감지 — 보류된 복원 재시도 + 보던 노드 재중앙. */
   private resizeObserver: ResizeObserver | null = null;
   /** split 스크롤 체인 on/off (전역 영속, 분할바 사슬 버튼). */
@@ -330,15 +352,13 @@ export class SessionView extends ItemView {
   private prevSibBtn: HTMLButtonElement | null = null;
   private nextSibBtn: HTMLButtonElement | null = null;
   private siblingIndicator: HTMLElement | null = null;
-  private nodeFavBtn: HTMLButtonElement | null = null;
-  private viewStyleBtn: HTMLButtonElement | null = null;
-  private sidePanelBtn: HTMLButtonElement | null = null;
+  /** 세션 메뉴(⋮) 버튼 — 보기 스타일 팝오버가 이 버튼 위에 뜬다. */
+  private menuBtn: HTMLButtonElement | null = null;
+  /** 하단 막대 아랫줄(공용 버튼 줄). */
+  private bottomBar: SessionBottomBar | null = null;
   /** 본문 보기 스타일(문단 간격/들여쓰기/최대폭/폰트 배율) — 전역 PluginData, onOpen/렌더 시 로드. */
   private viewStyle: SessionViewStyle = clampSessionViewStyle(undefined);
   private viewStylePopover: ViewStylePopover | null = null;
-  private translateBtn: HTMLButtonElement | null = null;
-  private illustrationBtn: HTMLButtonElement | null = null;
-  private paraRegenBtn: HTMLButtonElement | null = null;
   private viewToggleBtn: HTMLElement | null = null;
 
   // ── 번역 보기 (translations.json — 문단+내용 기준) ──
@@ -838,8 +858,14 @@ export class SessionView extends ItemView {
       })
     );
     // 확장 켜기/끄기 → 번역/삽화 버튼 노출과 인라인 삽화 표시를 즉시 반영.
+    // 하단 막대 아랫줄 구성(순서·폴더)이 바뀌면 줄을 다시 그린다 — 다른 세션창에서 고쳐도 따라온다.
+    this.registerEvent(
+      this.store.on(SESSION_BAR_CHANGED, () => this.bottomBar?.render())
+    );
     this.registerEvent(
       this.store.on("extensions-changed", () => {
+        // 꺼진 확장의 버튼은 줄에서 빠지고, 켜면 원래 자리로 돌아온다.
+        this.bottomBar?.render();
         this.updateViewToggleBtn();
         void this.refreshIllustrations();
         void this.handleMacroContextChanged();
@@ -882,6 +908,8 @@ export class SessionView extends ItemView {
 
   async onClose(): Promise<void> {
     this.closed = true;
+    this.bottomBar?.destroy();
+    this.bottomBar = null;
     document.removeEventListener(
       "selectionchange",
       this.selectionChangeHandler
@@ -1368,6 +1396,9 @@ export class SessionView extends ItemView {
     this.bodyWrapEl = null;
     this.bodyEl = null;
     this.toolbarEl = null;
+    this.bottomBar?.destroy();
+    this.bottomBar = null;
+    this.menuBtn = null;
     this.translationEl = null;
     this.splitHandleEl = null;
     this.inlineIllusEls = [];
@@ -1489,17 +1520,23 @@ export class SessionView extends ItemView {
     this.attemptRestore();
   }
 
+  /**
+   * 하단 막대 — 윗줄(되돌리기·다시·맨 끝 | 이어쓰기 | 재생성·갈래 이동·세션 메뉴)과
+   * 아랫줄(공용 버튼 줄, `session-bottom-bar.ts`). 자리·버튼 목록은 `하단 막대 스펙.md`.
+   */
   private renderToolbarContent(): void {
     const toolbar = this.toolbarEl;
     if (!toolbar) return;
+    this.bottomBar?.destroy();
+    this.bottomBar = null;
     toolbar.empty();
+    toolbar.addClass("ggai-bar");
 
-    // 왼쪽: 되돌리기/다시실행/최신이동 + 미디어 트리거 버튼(번역/삽화/문단재생성, 아래 줄).
-    const left = toolbar.createEl("div", { cls: "ggai-toolbar-group-left" });
-    const leftTop = left.createEl("div", {
-      cls: "ggai-toolbar-row ggai-toolbar-row-top",
-    });
-    this.undoBtn = this.makeIconBtn(leftTop, "rewind", "Undo (Ctrl+Z)", () =>
+    const top = toolbar.createEl("div", { cls: "ggai-bar-top" });
+
+    // 윗줄 왼쪽: 되돌리기 / 다시 / 맨 끝.
+    const left = top.createEl("div", { cls: "ggai-bar-side ggai-bar-left" });
+    this.undoBtn = this.makeIconBtn(left, "rewind", "Undo (Ctrl+Z)", () =>
       this.handleUndo()
     );
     this.undoBtn.addEventListener("mouseenter", () =>
@@ -1509,61 +1546,22 @@ export class SessionView extends ItemView {
       this.clearUndoRemovalPreview()
     );
     this.redoBtn = this.makeIconBtn(
-      leftTop,
+      left,
       "fast-forward",
       "Redo (Ctrl+Y)",
       () => this.handleRedo()
     );
     this.jumpEndBtn = this.makeIconBtn(
-      leftTop,
+      left,
       "skip-forward",
       "Jump to end",
       () => this.handleJumpEnd()
     );
-    const leftBottom = left.createEl("div", {
-      cls: "ggai-toolbar-row ggai-toolbar-row-bottom",
-    });
-    // 미디어 트리거 패널: 번역 / 삽화 / 문단 재생성.
-    // 탭 = 최신 노드 생성, 꾹 = 자동 on/off (미디어 확장 스펙.md 세션 툴바 트리거 버튼 패널).
-    const tBtn = leftBottom.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn ggai-media-trigger-btn",
-    });
-    setIcon(tBtn, "languages");
-    tBtn.setAttr("aria-label", "번역 (꾹: 자동 번역 on/off)");
-    tBtn.setAttr("data-tooltip-position", "top");
-    attachLongPress(tBtn, {
-      onTap: () => void this.handleTranslateTap(),
-      onLongPress: () => void this.handleAutoTranslateToggle(),
-    });
-    this.translateBtn = tBtn;
 
-    const iBtn = leftBottom.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn ggai-media-trigger-btn",
-    });
-    setIcon(iBtn, "image");
-    iBtn.setAttr("aria-label", "삽화 (꾹: 자동 삽화 on/off)");
-    iBtn.setAttr("data-tooltip-position", "top");
-    attachLongPress(iBtn, {
-      onTap: () => void this.handleIllustrateTap(),
-      onLongPress: () => void this.handleAutoIllustrateToggle(),
-    });
-    this.illustrationBtn = iBtn;
-
-    const pBtn = leftBottom.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn ggai-media-trigger-btn",
-    });
-    setIcon(pBtn, "wand-2");
-    pBtn.setAttr("aria-label", "문단 재생성 — 문단 선택 모드");
-    pBtn.setAttr("data-tooltip-position", "top");
-    pBtn.addEventListener("click", () => void this.toggleParaSelectMode());
-    this.paraRegenBtn = pBtn;
-
-    // 가운데: 이어쓰기(메인 CTA).
-    const center = toolbar.createEl("div", {
-      cls: "ggai-toolbar-group-center",
-    });
-    const cont = center.createEl("button", {
-      cls: "ggai-btn ggai-cta-btn",
+    // 가운데: 이어쓰기(메인 CTA). 평소에는 두 줄 높이, 줄을 펼치면 윗줄 높이(CSS).
+    // 색은 옵시디언의 주 버튼 클래스(mod-cta)로 테마 강조색을 받는다 — 자체 색을 칠하지 않는다.
+    const cont = top.createEl("button", {
+      cls: "mod-cta ggai-btn ggai-cta-btn",
     });
     setIcon(cont, "play");
     cont.setAttr("aria-label", "Continue generation");
@@ -1571,13 +1569,10 @@ export class SessionView extends ItemView {
     cont.addEventListener("click", () => void this.handleContinueOrStop());
     this.continueBtn = cont;
 
-    // 오른쪽: 재생성 / 형제 nav / 즐겨찾기 / 보기설정 / 사이드패널.
-    const right = toolbar.createEl("div", { cls: "ggai-toolbar-group-right" });
-    const rightTop = right.createEl("div", {
-      cls: "ggai-toolbar-row ggai-toolbar-row-top",
-    });
+    // 윗줄 오른쪽: 재생성 / 갈래 이동 / 세션 메뉴.
+    const right = top.createEl("div", { cls: "ggai-bar-side ggai-bar-right" });
     this.regenBtn = this.makeIconBtn(
-      rightTop,
+      right,
       "refresh-cw",
       "Regenerate branch",
       () => this.handleRegen()
@@ -1591,24 +1586,25 @@ export class SessionView extends ItemView {
       this.clearUndoRemovalPreview()
     );
     this.prevSibBtn = this.makeIconBtn(
-      rightTop,
+      right,
       "chevron-left",
       "Previous branch",
       () => this.handleSiblingNav(-1)
     );
-    this.siblingIndicator = rightTop.createEl("span", {
+    this.siblingIndicator = right.createEl("span", {
       cls: "ggai-sibling-indicator",
       text: "1/1",
     });
     this.nextSibBtn = this.makeIconBtn(
-      rightTop,
+      right,
       "chevron-right",
       "Next branch",
       () => this.handleSiblingNav(1)
     );
     // 세션 메뉴 — 사이드바 우클릭과 같은 항목(그룹 채팅 관리·제목·복제·내보내기…)을
     // 세션창 안에서 바로. 목록 구성은 session-menu.ts 한 곳에서만 관리한다.
-    const menuBtn = rightTop.createEl("button", {
+    // 보기 스타일도 이 메뉴 안에 있다(팝오버는 이 버튼 위에 뜬다).
+    const menuBtn = right.createEl("button", {
       cls: "ggai-btn ggai-icon-btn",
     });
     setIcon(menuBtn, "more-vertical");
@@ -1619,41 +1615,109 @@ export class SessionView extends ItemView {
       buildSessionMenu(
         this.plugin,
         sessionListItemOf(this.sessionFile, this.session),
-        { omitOpen: true }
+        { omitOpen: true, onViewStyle: () => this.handleViewStyle() }
       ).showAtMouseEvent(e);
     });
-    const rightBottom = right.createEl("div", {
-      cls: "ggai-toolbar-row ggai-toolbar-row-bottom",
+    this.menuBtn = menuBtn;
+
+    // 아랫줄: 번역·삽화·문단 재생성·저장·작가노트 + 사용자가 넣은 버튼·폴더.
+    this.bottomBar = new SessionBottomBar(this.plugin, toolbar, {
+      buttons: () => this.barButtons(),
     });
-    this.nodeFavBtn = this.makeIconBtn(
-      rightBottom,
-      "save",
-      "Quick save this point",
-      () => this.handleNodeFavorite()
-    );
-    this.viewStyleBtn = this.makeIconBtn(
-      rightBottom,
-      "sliders-horizontal",
-      "보기 스타일",
-      () => this.handleViewStyle()
-    );
-    this.sidePanelBtn = this.makeIconBtn(
-      rightBottom,
-      "panel-right",
-      "Details panel",
-      () => this.handleSidePanel()
-    );
-    // 확장 조작 트레이 — 탭하면 이 버튼에서 확장 액션 모음이 열린다.
-    const extBtn = rightBottom.createEl("button", {
-      cls: "ggai-btn ggai-icon-btn",
+  }
+
+  /**
+   * 아랫줄에 놓을 수 있는 버튼 — 이 화면에서 지금 쓸 수 있는 것만.
+   * 번역·삽화는 해당 확장이 꺼지면 목록에서 빠져 줄에서 사라지고, 켜면 원래 자리로 돌아온다.
+   */
+  private barButtons(): BarButtonSpec[] {
+    const out: BarButtonSpec[] = [];
+    // 탭 = 최신 노드 생성, 꾹 = 자동 on/off (미디어 확장 스펙.md 세션 툴바 트리거 버튼 패널).
+    if (this.plugin.isExtensionEnabled("stella:translation")) {
+      out.push({
+        id: BAR_TRANSLATE,
+        icon: "languages",
+        label: "번역",
+        cls: "ggai-media-trigger-btn",
+        onTap: () => void this.handleTranslateTap(),
+        onLongPress: () => void this.handleAutoTranslateToggle(),
+        // 번역 사용(enabled) off 면 비활성 (오작동 방지). 자동 on 은 활성 스타일.
+        sync: (btn) => {
+          const t = this.session?.meta.translation;
+          btn.disabled =
+            this.generation != null || this.translating || t?.enabled !== true;
+          btn.toggleClass("is-auto-on", t?.auto === true);
+          btn.toggleClass("is-busy", this.translating);
+          btn.setAttr(
+            "aria-label",
+            t?.auto === true
+              ? "번역 (자동 번역 켜짐 — 꾹: 끄기)"
+              : "번역 (꾹: 자동 번역 켜기)"
+          );
+        },
+      });
+    }
+    if (this.plugin.isExtensionEnabled("stella:illustration")) {
+      out.push({
+        id: BAR_ILLUSTRATE,
+        icon: "image",
+        label: "삽화",
+        cls: "ggai-media-trigger-btn",
+        onTap: () => void this.handleIllustrateTap(),
+        onLongPress: () => void this.handleAutoIllustrateToggle(),
+        // 삽화 사용(enabled) off 면 비활성. 자동 on 은 활성 스타일.
+        sync: (btn) => {
+          const i = this.session?.meta.illustration;
+          btn.disabled =
+            this.generation != null || this.illustrating || i?.enabled !== true;
+          btn.toggleClass("is-auto-on", i?.auto === true);
+          btn.toggleClass("is-busy", this.illustrating);
+          btn.setAttr(
+            "aria-label",
+            i?.auto === true
+              ? "삽화 (자동 삽화 켜짐 — 꾹: 끄기)"
+              : "삽화 (꾹: 자동 삽화 켜기)"
+          );
+        },
+      });
+    }
+    out.push({
+      id: BAR_PARA_REGEN,
+      icon: "wand-2",
+      label: "문단 재생성",
+      cls: "ggai-media-trigger-btn",
+      onTap: () => void this.toggleParaSelectMode(),
+      // 생성 중에는 비활성. 선택 모드 on 은 활성 스타일.
+      sync: (btn) => {
+        btn.disabled = this.generation != null;
+        btn.toggleClass("is-select-on", this.paraSelectMode);
+        btn.setAttr(
+          "aria-label",
+          this.paraSelectMode
+            ? "문단 선택 모드 끄기"
+            : "문단 재생성 — 문단 선택 모드"
+        );
+      },
     });
-    setIcon(extBtn, "puzzle");
-    extBtn.setAttr("aria-label", "확장 기능");
-    extBtn.setAttr("data-tooltip-position", "top");
-    extBtn.addEventListener("click", (e) => {
-      if (this.sessionFile)
-        openExtensionActionsMenu(this.plugin, this.sessionFile, e);
+    out.push({
+      id: BAR_SAVE,
+      icon: "save",
+      label: "이 지점 저장",
+      onTap: () => void this.handleNodeFavorite(),
+      sync: (btn) => {
+        const cur = this.session?.nodes[this.session.meta.activeLeafId];
+        const fav = cur?.favorite === true;
+        btn.toggleClass("is-favorited", fav);
+        btn.disabled = this.generation != null;
+        btn.setAttr(
+          "aria-label",
+          fav ? "Remove quick save" : "Quick save this point"
+        );
+      },
     });
+    out.push(authorNoteBarButton(this.plugin, () => this.sessionFile));
+    out.push(...extensionBarButtons(this.plugin, () => this.sessionFile));
+    return out;
   }
 
   /** 공용 하단 툴바 버튼 하나 — setIcon 호출 + aria-label + click 핸들러. */
@@ -2243,7 +2307,13 @@ export class SessionView extends ItemView {
     if (this.generation) {
       // 생성 중: 위로 올리면 꼬리 따라가기 해제, 바닥으로 돌아오면 재개.
       const scroller = this.activeScroller();
-      if (scroller) this.followTail = this.isNearBottom(scroller);
+      if (!scroller) return;
+      // 따라가기가 방금 대입한 값의 메아리 — 사용자 스크롤이 아니므로 상태를 바꾸지 않는다.
+      if (this.followAutoTop != null && Math.abs(scroller.scrollTop - this.followAutoTop) < 2) return;
+      this.followAutoTop = null;
+      this.followTail = this.isNearBottom(scroller);
+      // 첫 줄에서 멈춘 뒤 사용자가 직접 바닥까지 내려왔다 = 끝을 보겠다는 뜻. 상한을 푼다.
+      if (this.followTail && this.followParked) this.followCapRaw = null;
       return;
     }
     this.captureAnchorSoon();
@@ -2271,16 +2341,64 @@ export class SessionView extends ItemView {
     );
   }
 
-  /** 생성 중 꼬리 따라가기 — 스트리밍 렌더/크기 변화 직후 붙는 지점을 계속 보여준다. */
+  /**
+   * 생성 중 꼬리 따라가기 — 스트리밍 렌더/크기 변화 직후 붙는 지점을 계속 보여준다.
+   * 단, 새 글의 첫 줄이 화면 맨 위에 닿으면 거기서 멈춘다(`followCapRaw`). 그 뒤 글은
+   * 화면 아래로 쌓이고, 사용자가 읽으며 내려간다.
+   */
   private scrollTailIfFollowing(): void {
     if (!this.followTail) return;
-    if (this.outputMode === "split-h") {
-      if (this.bodyEl) this.bodyEl.scrollTop = this.bodyEl.scrollHeight;
-      if (this.translationEl)
-        this.translationEl.scrollTop = this.translationEl.scrollHeight;
-    } else if (this.bodyWrapEl) {
-      this.bodyWrapEl.scrollTop = this.bodyWrapEl.scrollHeight;
+    const scroller = this.activeScroller();
+    if (!scroller) return;
+    const tail = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const cap = this.followCapScrollTop(scroller);
+    if (cap != null && tail >= cap) {
+      this.followAutoTop = cap;
+      scroller.scrollTop = cap;
+      this.followTail = false;
+      this.followParked = true;
+      return;
     }
+    this.followAutoTop = tail;
+    scroller.scrollTop = scroller.scrollHeight;
+    if (this.outputMode === "split-h" && this.translationEl)
+      this.translationEl.scrollTop = this.translationEl.scrollHeight;
+  }
+
+  /**
+   * 새 글의 첫 줄이 화면 맨 위에 오는 scrollTop. 위치를 잴 수 없으면(아직 글이 없음·
+   * 숨은 탭·번역 블록 없음) null — 그 프레임은 상한 없이 끝을 따라간다.
+   */
+  private followCapScrollTop(scroller: HTMLElement): number | null {
+    const raw = this.followCapRaw;
+    if (raw == null || scroller.clientHeight <= 0) return null;
+    const showingTranslation =
+      this.outputMode !== "split-h" && this.translationViewActive;
+    let rect: DOMRect | null = null;
+    if (showingTranslation) {
+      // 새 글이 앞 문단에 이어 붙어 시작하면(문단 중간) 그 문단을, 새 문단으로 시작하면 그 문단을 잡는다.
+      const block =
+        this.translationBlocks.find(
+          (b) => b.offset <= raw && raw < b.offset + b.source.length
+        ) ?? this.translationBlocks.find((b) => b.offset >= raw);
+      rect = block ? block.el.getBoundingClientRect() : null;
+    } else if (this.novelEditor) {
+      // 스트리밍 중 새 글은 기준 본문 뒤의 꼬리로 붙는다 — 편집기 문서 좌표로 잰다.
+      // 새 글이 줄바꿈으로 시작하면 그 줄바꿈을 건너뛰어 실제 첫 줄을 잡는다.
+      let at = this.rawOffsetToDisplayOffset(raw);
+      const lead = this.novelEditor.view.state.doc.sliceString(at, at + 16).match(/^\n+/);
+      if (lead) at += lead[0].length;
+      if (at >= this.novelEditor.length) return null;
+      rect = this.charRectAtDisplayOffset(at);
+      if (!rect) {
+        // 그 글자가 아직 화면 밖이라 그려지지 않았으면 좌표가 없다 — 편집기의 높이 지도로 그 문단의 윗변을 잰다.
+        const view = this.novelEditor.view;
+        rect = new DOMRect(0, view.documentTop + view.lineBlockAt(at).top, 1, 1);
+      }
+    }
+    if (!rect || (rect.width === 0 && rect.height === 0)) return null;
+    const top = scroller.scrollTop + (rect.top - scroller.getBoundingClientRect().top);
+    return Math.max(0, Math.round(top - FOLLOW_CAP_MARGIN_PX));
   }
 
   /** 미저장 읽던 위치를 즉시 영속화 (세션 전환/닫기 직전). */
@@ -2973,6 +3091,9 @@ export class SessionView extends ItemView {
           this.setBodyEditable(false);
           this.updateToolbar();
           this.followTail = true;
+          this.followCapRaw = parentText.length;
+          this.followParked = false;
+          this.followAutoTop = null;
           this.scrollTailIfFollowing();
         },
         onResponse: (event, state) => {
@@ -3020,6 +3141,9 @@ export class SessionView extends ItemView {
           this.setCaretOffset(this.displayText.length);
           this.scrollTailIfFollowing();
           this.followTail = false;
+          this.followCapRaw = null;
+          this.followParked = false;
+          this.followAutoTop = null;
           window.requestAnimationFrame(() => this.saveAnchor());
         },
         completion: ({ text: generatedText, aborted }) => {
@@ -3164,14 +3288,6 @@ export class SessionView extends ItemView {
   }
 
   /** 사이드패널(우측 디테일뷰) 열기/포커스. */
-  private handleSidePanel(): void {
-    if (Platform.isMobile) {
-      void this.plugin.revealDetail();
-      return;
-    }
-    void this.plugin.toggleDetail();
-  }
-
   private handleViewStyle(): void {
     // 열려 있으면 토글로 닫는다.
     if (this.viewStylePopover?.isOpen()) {
@@ -3179,7 +3295,8 @@ export class SessionView extends ItemView {
       this.viewStylePopover = null;
       return;
     }
-    if (!this.viewStyleBtn) return;
+    // 보기 스타일은 세션 메뉴(⋮) 안에 있다 — 팝오버는 그 버튼 위에 뜬다.
+    if (!this.menuBtn) return;
     this.viewStylePopover = new ViewStylePopover(
       this.plugin,
       this.viewStyle,
@@ -3188,7 +3305,7 @@ export class SessionView extends ItemView {
         this.applyViewStyle();
       }
     );
-    this.viewStylePopover.open(this.viewStyleBtn);
+    this.viewStylePopover.open(this.menuBtn);
   }
 
   /** 본문 보기 스타일을 CSS 변수로 반영 — bodyWrapEl 이 스코프(이 세션창에만 적용). */
@@ -3317,61 +3434,8 @@ export class SessionView extends ItemView {
     if (this.nextSibBtn)
       this.nextSibBtn.disabled = generating || idx >= siblings.length - 1;
 
-    // side-panel 버튼은 생성 중에도 항상 활성(다른 버튼과 달리 disable 하지 않음).
-    if (this.sidePanelBtn) this.sidePanelBtn.disabled = false;
-
-    // 즐겨찾기(퀵세이브) 버튼
-    if (this.nodeFavBtn) {
-      const fav = cur.favorite === true;
-      this.nodeFavBtn.toggleClass("is-favorited", fav);
-      this.nodeFavBtn.disabled = generating;
-      this.nodeFavBtn.setAttr(
-        "aria-label",
-        fav ? "Remove quick save" : "Quick save this point"
-      );
-    }
-
-    // 번역 버튼: 번역 사용(enabled) off 면 비활성 (오작동 방지). 자동 on 은 활성 스타일.
-    if (this.translateBtn) {
-      const t = this.session.meta.translation;
-      this.translateBtn.disabled =
-        generating || this.translating || t?.enabled !== true;
-      this.translateBtn.toggleClass("is-auto-on", t?.auto === true);
-      this.translateBtn.toggleClass("is-busy", this.translating);
-      this.translateBtn.setAttr(
-        "aria-label",
-        t?.auto === true
-          ? "번역 (자동 번역 켜짐 — 꾹: 끄기)"
-          : "번역 (꾹: 자동 번역 켜기)"
-      );
-    }
-
-    // 삽화 버튼: 삽화 사용(enabled) off 면 비활성. 자동 on 은 활성 스타일.
-    if (this.illustrationBtn) {
-      const i = this.session.meta.illustration;
-      this.illustrationBtn.disabled =
-        generating || this.illustrating || i?.enabled !== true;
-      this.illustrationBtn.toggleClass("is-auto-on", i?.auto === true);
-      this.illustrationBtn.toggleClass("is-busy", this.illustrating);
-      this.illustrationBtn.setAttr(
-        "aria-label",
-        i?.auto === true
-          ? "삽화 (자동 삽화 켜짐 — 꾹: 끄기)"
-          : "삽화 (꾹: 자동 삽화 켜기)"
-      );
-    }
-
-    // 문단 재생성 버튼: 생성 중에는 비활성. 선택 모드 on 은 활성 스타일.
-    if (this.paraRegenBtn) {
-      this.paraRegenBtn.disabled = generating;
-      this.paraRegenBtn.toggleClass("is-select-on", this.paraSelectMode);
-      this.paraRegenBtn.setAttr(
-        "aria-label",
-        this.paraSelectMode
-          ? "문단 선택 모드 끄기"
-          : "문단 재생성 — 문단 선택 모드"
-      );
-    }
+    // 아랫줄(번역·삽화·문단 재생성·저장…)의 비활성·켜짐 표시·툴팁.
+    this.bottomBar?.sync();
 
     this.updateViewToggleBtn();
   }
@@ -3495,8 +3559,6 @@ export class SessionView extends ItemView {
     // 확장이 꺼져 있으면 미디어 트리거 버튼(번역/삽화)을 통째로 숨긴다(완전 비활성화).
     const transExtOn = this.plugin.isExtensionEnabled("stella:translation");
     const illusExtOn = this.plugin.isExtensionEnabled("stella:illustration");
-    this.translateBtn?.toggleClass("is-hidden", !transExtOn);
-    this.illustrationBtn?.toggleClass("is-hidden", !illusExtOn);
     // 번역 4버튼(전환/일괄/되돌리기/다시적용)은 번역 사용(enabled) 여부로만 노출을
     // 결정한다 — 원문/번역 보기 전환 같은 일시적 상태로는 뜨고 사라지지 않는다
     // (버튼 구성이 계속 바뀌는 걸 방지). 확장이 꺼져 있으면 무조건 숨긴다.

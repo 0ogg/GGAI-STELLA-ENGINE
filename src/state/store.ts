@@ -51,6 +51,7 @@ import type { ActiveSettings } from "../types/preset";
 import { patchSessionControls, setSessionNodeFavorite, type SessionControlPatch } from "../session/control-command";
 import { setTranslationDraft, type SetTranslationDraft, type TranslationDraftResult } from "../session/translation-draft-command";
 import { prepareTranslationCommand, publishTranslationCommand, type TranslationCommand, type TranslationCommandResult, type TranslationOutcome } from "../session/translation-command";
+import { rekeyedParagraphs, type ParagraphRekey } from "../session/paragraph-index";
 import { pruneSessionTree, type PruneSessionTree, type PruneSessionTreeResult } from "../session/tree-command";
 import { setSessionNodeSpeaker, type SetSessionNodeSpeaker, type SetSessionNodeSpeakerResult } from "../session/message-command";
 import { SessionNavigation, type SessionNavigationCommand, type SessionNavigationResult } from "../session/navigation";
@@ -1416,16 +1417,57 @@ export class StellaStore extends Events {
     return result;
   }
 
-  /** Synchronous acceptance lets editors update their baseline before save events fire. */
-  applySessionEdit(session: StellaSession, command: SessionEditCommand): SessionEditResult {
+  /**
+   * Synchronous acceptance lets editors update their baseline before save events fire.
+   * `carry`: 이 수정으로 번역 키만 달라진 문단을 받아 번역을 잇는 처리. 기본은 즉시 잇기이고,
+   * 같은 경계에서 자기 번역 명령을 함께 반영하는 `applyTranslationCommand` 만 순서를 늦추려고 넘긴다.
+   */
+  applySessionEdit(session: StellaSession, command: SessionEditCommand,
+    carry: (rekeyed: ParagraphRekey[]) => void = rekeyed => this.carryTranslations(session, rekeyed)): SessionEditResult {
     this.sessionRuntime.assertAvailable(session);
     if (this.sessionGenerations.isActive(session)) return { ok: false, reason: "busy" };
+    // 번역이 하나도 없는 세션은 문단 목록을 만들지 않는다(긴 원고의 입력 확정마다 전체 토큰화 방지).
+    const before = this.sessionMayHaveTranslations(session) ? this.getSessionDocument(session).paragraphs : null;
     const result = applySessionEdit(session, command, () => this.getSessionDocument(session));
     if (result.ok) {
       this.clearSessionHistory(session);
       this.touchSession(session);
+      if (before) carry(rekeyedParagraphs(before, this.getSessionDocument(session).paragraphs));
     }
     return result;
+  }
+
+  private sessionMayHaveTranslations(session: StellaSession): boolean {
+    const file = this.sessionRuntime.read(session).file;
+    if (!file) return false;
+    const cached = this.translationsBySessionFile.get(file);
+    if (cached) {
+      for (const _ in cached.paragraphs) return true;
+      return !!cached.pendingReflections;
+    }
+    const path = translationsFileOfSessionFile(file);
+    return !!path && this.vault.getAbstractFileByPath(path) instanceof TFile;
+  }
+
+  /**
+   * 원문 수정으로 키만 달라진 문단의 번역을 새 키에 잇는다 — 모든 원문 수정(문단 재생성 적용, 손 수정,
+   * 외부 SDK)의 공용 처리. 번역 문서가 메모리에 있으면 즉시 반영해 직후 화면 갱신에 보이고, 없으면 읽어서 반영한다.
+   */
+  private carryTranslations(session: StellaSession, rekeyed: ParagraphRekey[]): void {
+    const file = this.sessionRuntime.read(session).file;
+    if (!file || !rekeyed.length) return;
+    const apply = (translations: SessionTranslations): void => {
+      const target = this.translationFiles.get(translations);
+      if (!target || this.translationsBySessionFile.get(target) !== translations) return;
+      const prepared = prepareTranslationCommand(translations, { operations: [{ type: "carry", pairs: rekeyed }] });
+      if (!prepared.ok || !prepared.value.carried) return;
+      publishTranslationCommand(translations, prepared);
+      // 저장 실패는 saveSessionTranslations 가 session-save-failed 로 알린다. 메모리 반영은 유지되어 다음 저장에 함께 쓰인다.
+      void this.saveSessionTranslations(target, translations).catch(() => {});
+    };
+    const cached = this.translationsBySessionFile.get(file);
+    if (cached) apply(cached);
+    else void this.getSessionTranslations(file).then(apply, () => {});
   }
 
   async saveSession(
@@ -1777,8 +1819,13 @@ export class StellaStore extends Events {
     if (!prepared.ok) return prepared;
     if (source) {
       if (this.sessionByFile.get(sessionFile) !== source.session) return { ok: false, reason: "detached-source" };
-      const accepted = this.applySessionEdit(source.session, source.command);
+      // 번역 잇기는 아래 publish 뒤로 늦춘다 — 먼저 이으면 준비해 둔 명령의 반영이 그 결과를 덮는다.
+      let rekeyed: ParagraphRekey[] = [];
+      const accepted = this.applySessionEdit(source.session, source.command, pairs => { rekeyed = pairs; });
       if (!accepted.ok) return { ok: false, reason: "stale-source" };
+      publishTranslationCommand(translations, prepared);
+      this.carryTranslations(source.session, rekeyed);
+      return { ok: true, value: prepared.value };
     }
     publishTranslationCommand(translations, prepared);
     return { ok: true, value: prepared.value };

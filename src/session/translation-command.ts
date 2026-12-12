@@ -1,5 +1,5 @@
 import type { SessionTranslations, TranslationUndoItem, TranslationVariant } from "../types/media";
-import { clearPendingReflections, discardPendingReflections, legacyParagraphKey, recordTranslationVariant, resolvePendingEditVariants, setActiveTranslationVariant, pushTranslationUndoEntry, undoLastTranslation, redoLastTranslation, upsertPendingReflection, type RecordTranslationInput, type UndoTranslationResult, type RedoTranslationResult, type PendingReflectionSummary } from "../util/translate-paragraphs";
+import { carryParagraphTranslations, clearPendingReflections, discardPendingReflections, legacyParagraphKey, recordTranslationVariant, resolvePendingEditVariants, setActiveTranslationVariant, pushTranslationUndoEntry, undoLastTranslation, redoLastTranslation, upsertPendingReflection, type RecordTranslationInput, type UndoTranslationResult, type RedoTranslationResult, type PendingReflectionSummary } from "../util/translate-paragraphs";
 import { setTranslationDraft } from "./translation-draft-command";
 
 /** Captures only addressed records, including legacy fallback and pending work. Never a hash-only authority. */
@@ -18,6 +18,8 @@ export type TranslationOperation =
   | { type: "consume-draft"; prefix: string }
   | { type: "display"; mode: "source" | "translation" }
   | { type: "push-undo"; items: TranslationUndoItem[] }
+  /** 원문 수정으로 키만 달라진 문단의 번역을 새 키로 잇는다. store 의 원문 수정 관문이 낸다. */
+  | { type: "carry"; pairs: { from: string; to: string }[] }
   | { type: "undo" | "redo" };
 export interface TranslationCommand {
   source?: { expectedLeafId: string; expectedText: string };
@@ -29,6 +31,8 @@ export interface TranslationOutcome {
   undo?: UndoTranslationResult | null;
   redo?: RedoTranslationResult | null;
   discarded?: PendingReflectionSummary;
+  /** carry 로 새 키에 이어 붙인 건수. */
+  carried?: number;
   draft: string;
 }
 export type TranslationCommandResult = { ok: true; value: TranslationOutcome }
@@ -106,6 +110,11 @@ export function prepareTranslationCommand(doc: SessionTranslations, command: Tra
         case "display":
           if (op.mode !== "source" && op.mode !== "translation") throw Error("invalid-display");
           next.displayMode = op.mode; break;
+        case "carry":
+          if (!Array.isArray(op.pairs) || !op.pairs.every(p => p && safeKey(p.from) && safeKey(p.to))) throw Error("invalid-carry");
+          value.carried = (value.carried ?? 0) + carryParagraphTranslations(next, op.pairs);
+          if (next.pendingReflections && Object.keys(next.pendingReflections).length === 0) delete next.pendingReflections;
+          break;
         case "push-undo": pushTranslationUndoEntry(next, op.items.map(i => ({ ...i, createdVariantIds: [...i.createdVariantIds] }))); break;
         case "undo":
           next.undoStack?.[next.undoStack.length - 1]?.items.forEach(i => copy(i.hash));

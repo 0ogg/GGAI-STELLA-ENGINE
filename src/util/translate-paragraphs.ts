@@ -545,6 +545,39 @@ export function upsertPendingReflection(
   };
 }
 
+/**
+ * 원문 수정으로 키만 달라진 문단의 번역을 새 키에서도 보이게 한다. 돌려주는 값 = 옮긴 건수.
+ *
+ * - 번역 항목은 **복사**한다(옛 키는 남긴다) — 되돌리기로 수정 전 갈래에 돌아가면 그 번역이 그대로 보인다.
+ * - 새 키에 이미 항목이 있으면 건드리지 않는다(그 자리에서 따로 번역한 것이 우선).
+ * - 옛 키에 정확히 있는 항목만 옮긴다. 규칙 변경 전 저장분(내용 해시만)은 새 키에서도 읽기 폴백으로 보인다.
+ * - 반영 대기 건은 할 일 목록이라 **옮긴다**(복사하면 같은 문단이 두 번 대기로 잡힌다).
+ */
+export function carryParagraphTranslations(
+  translations: SessionTranslations,
+  pairs: readonly { from: string; to: string }[]
+): number {
+  let carried = 0;
+  for (const { from, to } of pairs) {
+    if (from === to) continue;
+    const entry = translations.paragraphs[from];
+    if (entry && !translations.paragraphs[to]) {
+      translations.paragraphs[to] = {
+        ...entry,
+        variants: Object.fromEntries(Object.entries(entry.variants).map(([id, v]) => [id, { ...v }])),
+      };
+      carried++;
+    }
+    const pending = translations.pendingReflections;
+    if (pending && Object.prototype.hasOwnProperty.call(pending, from)) {
+      if (!pending[to]) pending[to] = pending[from];
+      delete pending[from];
+      carried++;
+    }
+  }
+  return carried;
+}
+
 /** 대기 건 조회 — 번역 항목과 같은 규칙으로 옛 키까지 본다. */
 export function getPendingReflection(
   pending: Record<string, PendingReflection> | undefined,

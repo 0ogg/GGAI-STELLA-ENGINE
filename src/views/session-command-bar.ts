@@ -7,8 +7,11 @@
  *     (showViewHeader: false) 버튼이 들어갈 자리째 사라진다 — 그 경우를 스텔라가
  *     대신 그려서 모바일에서 추가한 버튼이 PC 에서도 보이게 한다.
  *     제목줄이 켜져 있으면 Commander 가 원래 자리에 그리므로 중복 방지로 건너뛴다.
- *  2) openExtensionActionsMenu — 하단 툴바 확장 버튼(퍼즐)이 여는 조작 액션 트레이.
- *     확장(`plugin.extensions`)이 `sessionActions` 로 등록한 액션 목록을 띄운다.
+ *  2) openAuthorNoteQuickInput — 작가노트 빠른 입력 창. 하단 막대 아랫줄의
+ *     작가노트 버튼(`session-bottom-bar.ts`)이 연다.
+ *
+ * 확장이 `sessionActions` 로 등록한 조작은 하단 막대 아랫줄의 "넣을 수 있는 버튼"이 된다
+ * (`session-bottom-bar.ts` 의 `extensionBarButtons`). 예전 퍼즐 트레이는 그 줄로 대체됐다.
  *
  * 소설/챗 세션 뷰가 공유한다 — 뷰별로 복붙하지 않는다.
  */
@@ -105,85 +108,7 @@ export function renderHeaderCommandBar(app: App, root: HTMLElement): void {
 }
 
 /**
- * 확장 조작 트레이를 버튼 위에 띄운다 — 아이콘 그리드(윈도우 앱 아이콘 형태).
- * 등록된 액션이 없으면 안내만. 바깥 클릭/Esc 로 닫힌다.
- */
-export function openExtensionActionsMenu(
-  plugin: StellaEnginePlugin,
-  sessionFile: string,
-  e: MouseEvent
-): void {
-  // 이미 열린 트레이가 있으면 정리 (연속 클릭 = 토글).
-  document.querySelectorAll(".ggai-ext-tray").forEach((el) => el.remove());
-
-  const actions = plugin.extensions.listSessionActions();
-  const pop = document.body.createDiv({ cls: "ggai-ext-tray" });
-
-  function close(): void {
-    pop.remove();
-    document.removeEventListener("pointerdown", onPointerDown, true);
-    document.removeEventListener("keydown", onKeyDown, true);
-  }
-  function onPointerDown(ev: PointerEvent): void {
-    if (!pop.contains(ev.target as Node)) close();
-  }
-  function onKeyDown(ev: KeyboardEvent): void {
-    if (ev.key === "Escape") close();
-  }
-
-  const grid = pop.createDiv({ cls: "ggai-ext-tray-grid" });
-
-  // 내장: 작가노트 빠른 입력 — 세션 진행 중 작은 창으로 작가노트를 바로 고친다.
-  const anote = grid.createDiv({
-    cls: "ggai-ext-tray-item",
-    attr: { title: "작가노트" },
-  });
-  const anoteIcon = anote.createDiv({ cls: "ggai-ext-tray-icon" });
-  setIcon(anoteIcon, "notebook-pen");
-  anote.createDiv({ cls: "ggai-ext-tray-label", text: "작가노트" });
-  anote.addEventListener("click", () => {
-    close();
-    openAuthorNoteQuickInput(plugin, sessionFile);
-  });
-
-  for (const action of actions) {
-    const item = grid.createDiv({
-      cls: "ggai-ext-tray-item",
-      attr: { title: action.title },
-    });
-    const icon = item.createDiv({ cls: "ggai-ext-tray-icon" });
-    setIcon(icon, action.icon ?? "puzzle");
-    item.createDiv({ cls: "ggai-ext-tray-label", text: action.title });
-    item.addEventListener("click", async () => {
-      close();
-      try {
-        await action.run({ plugin, sessionFile });
-      } catch (err) {
-        console.warn(`[GGAI Stella] 확장 조작 실패 (${action.id}):`, err);
-        new Notice(`확장 조작 실패: ${action.title}`);
-      }
-    });
-  }
-
-  // 클릭 지점 위쪽에 띄우고(하단 툴바 버튼이므로), 화면 밖으로 안 나가게 클램프.
-  const margin = 8;
-  const rect = pop.getBoundingClientRect();
-  let left = e.clientX - rect.width / 2;
-  left = Math.max(margin, Math.min(left, window.innerWidth - rect.width - margin));
-  let top = e.clientY - rect.height - 10;
-  if (top < margin) top = e.clientY + 16; // 위 공간 부족 → 아래로
-  pop.style.left = `${left}px`;
-  pop.style.top = `${top}px`;
-
-  // 여는 클릭이 곧바로 바깥 클릭으로 잡혀 닫히지 않게 다음 틱에 리스너 부착.
-  window.setTimeout(() => {
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKeyDown, true);
-  }, 0);
-}
-
-/**
- * 작가노트 빠른 입력 팝오버 — 퍼즐 트레이의 "작가노트" 버튼이 연다.
+ * 작가노트 빠른 입력 팝오버 — 하단 막대 아랫줄의 "작가노트" 버튼이 연다.
  * 세션 진행 중 디테일 패널을 열지 않고 작가노트를 바로 고칠 수 있는 작은 창.
  *
  * 저장 규약: 인라인 작가노트 필드와 같은 "닫으면 저장"(auto-commit) 방식 —

@@ -85,7 +85,7 @@ export interface SessionActionInput {
 export interface StellaSessionAction {
   /** 확장 안에서 유일한 id. */
   id: string;
-  /** 트레이에 표시할 이름. */
+  /** 버튼 이름(툴팁·폴더 패널·편집 패널에 표시). */
   title: string;
   /** Lucide 아이콘 이름. 생략 시 puzzle. */
   icon?: string;
@@ -212,8 +212,8 @@ export interface StellaExtension {
    */
   selectLorebooks?: LorebookSelector;
   /**
-   * 세션창 하단 확장 버튼 트레이에 넣을 조작 액션들. 확장별 자체 조작 UI 를
-   * 만들지 않기 위한 공용 진입점(트레이 또는 옵시디언 명령, 두 선택지만).
+   * 세션창 하단 막대 아랫줄에 넣을 수 있는 버튼이 되는 조작 액션들. 확장별 자체 조작 UI 를
+   * 만들지 않기 위한 공용 진입점(하단 막대 버튼 또는 옵시디언 명령, 두 선택지만).
    */
   sessionActions?: StellaSessionAction[];
 }

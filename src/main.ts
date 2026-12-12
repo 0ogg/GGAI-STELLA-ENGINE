@@ -79,6 +79,7 @@ import {
 } from "./util/default-prompt-preset";
 import { MODEL_KIND_DEFAULTS } from "./util/model-kind-policy";
 import type { SessionScrollAnchor } from "./util/session-anchor";
+import type { SessionBarLayout } from "./util/session-bar-layout";
 import { clampSessionViewStyle, type SessionViewStyle } from "./util/view-style";
 import { ensureBaseFolders } from "./util/ensure-folders";
 import {
@@ -175,6 +176,8 @@ export interface StellaPluginData {
   branchShowTranslation?: boolean;
   /** 세션창 빠른 답장(QR) 바 펼침 상태 — 전역 UI 선호, 다시 열어도 유지. */
   quickReplyBarOpen?: boolean;
+  /** 세션창 하단 막대 아랫줄 구성(순서·폴더·펼침) — 소설·챗 공통, 전역. 읽을 때 `normalizeBarLayout` 을 거친다. */
+  sessionBar?: SessionBarLayout;
   /** 세션별 마지막 읽던 위치 — 보던 노드 기준 앵커. key = sessionFile. 재실행 복원용. */
   sessionAnchor?: Record<string, SessionScrollAnchor>;
   /** 세션별 안 읽은 AI 응답 — 보고 있지 않을 때 생성이 끝나면 쌓이고, 세션을 보면 지워진다. key = sessionFile. */

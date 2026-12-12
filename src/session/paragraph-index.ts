@@ -69,6 +69,25 @@ export function patchParagraphPieces(tree: PieceTree, patch: Patch, nodeId: stri
   return concatPieces(concatPieces(left, piecesFromSpans(pieceSpans(middle), nextMarks)), right);
 }
 
+/** 번역 키가 바뀐 문단 한 건 — 옛 키(from)의 번역을 새 키(to)에서도 찾게 한다. */
+export interface ParagraphRekey { from: string; to: string }
+
+/**
+ * 원문 수정 전·후 문단 목록에서 **같은 문단(id)인데 내용은 그대로이고 번역 키만 달라진** 것을 모은다.
+ * 번역 키는 `내용 + 앞 문단`이라, 한 문단을 고치면(재생성 적용·손 수정·삭제·삽입) 바로 아래 문단의
+ * 키가 따라 바뀐다. 글자 비교가 아니라 문단 식별자로 맞추므로, 같은 대사가 반복돼도 엉뚱한 자리의
+ * 번역을 끌어오지 않는다. 내용이 바뀐 문단은 대상이 아니다(그 번역은 낡은 것).
+ */
+export function rekeyedParagraphs(before: readonly SessionParagraph[], after: readonly SessionParagraph[]): ParagraphRekey[] {
+  const previous = new Map(before.map(p => [p.id, p]));
+  const out: ParagraphRekey[] = [];
+  for (const p of after) {
+    const old = previous.get(p.id);
+    if (old && old.hash !== p.hash && old.source === p.source) out.push({ from: old.hash, to: p.hash });
+  }
+  return out;
+}
+
 export function paragraphProjection(tree: PieceTree): readonly SessionParagraph[] {
   const marks = new Map(pieceMarks(tree).map(m => [m.offset, m.id]));
   return Object.freeze(ranges(pieceText(tree)).map((range, index) => {
