@@ -41,6 +41,12 @@ import { BASE_FOLDER } from "../constants";
 import { assessSessionAddons } from "../session/addon-validity";
 import { planEpisodeMedia } from "../session/episode-media";
 import { parseSessionDocument } from "../session/parse-session-document";
+import {
+  followCommonSettings,
+  hydrateSessionSettings,
+  normalizeSettingPins,
+  writeSettingLeaf,
+} from "../util/settings-pins";
 import { safeRelativeAssetPath } from "../session/media-contributions";
 import { ADDON_FILES, copyAddonJson, projectSessionAddons, type AddonDocument } from "../session/addons";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
@@ -503,6 +509,8 @@ export class StellaStore extends Events {
     if (existing && existing !== session) throw new Error("같은 파일의 다른 세션 객체로 덮어쓸 수 없습니다.");
     // 이 경로에 세션이 (다시) 생겼으면 더 이상 옛 경로가 아니다.
     this.movedSessionFiles.delete(file);
+    // 목록 스캔으로 들어온 세션은 parseSession 을 거치지 않는다 — 캐시에 넣는 여기서 맞춘다.
+    if (!existing) this.hydrateSessionSettings(session);
     const previous = this.sessionRuntime.read(session).revision;
     this.sessionRuntime.attach(session, file, persisted);
     const revision = this.sessionRuntime.read(session).revision;
@@ -1169,7 +1177,7 @@ export class StellaStore extends Events {
     const epoch = this.sessionReadEpoch.get(file) ?? 0;
     try {
       const text = await this.vault.read(f);
-      const session = parseSessionDocument(text);
+      const session = this.parseSession(text);
       if ((this.sessionReadEpoch.get(file) ?? 0) !== epoch) return this.sessionByFile.get(file) ?? null;
       const shared = this.sessionByFile.get(file);
       if (shared) return shared;
@@ -1190,7 +1198,7 @@ export class StellaStore extends Events {
     if (!(f instanceof TFile)) return null;
     const epoch = this.sessionReadEpoch.get(file) ?? 0;
     try {
-      const fresh = parseSessionDocument(await this.vault.read(f));
+      const fresh = this.parseSession(await this.vault.read(f));
       // Recheck AFTER the await: a command, save, move, delete or another read may have won.
       const existing = this.sessionByFile.get(file);
       if ((this.sessionReadEpoch.get(file) ?? 0) !== epoch) return existing ?? null;
@@ -1247,7 +1255,7 @@ export class StellaStore extends Events {
     if (busy()) return "busy";
     const state = this.sessionRuntime.read(existing);
     let fresh: StellaSession;
-    try { fresh = parseSessionDocument(await this.vault.read(f)); } catch { return "unreadable"; }
+    try { fresh = this.parseSession(await this.vault.read(f)); } catch { return "unreadable"; }
     if (this.sessionByFile.get(file) !== existing || this.sessionRuntime.read(existing) !== state || busy()) return "busy";
     assignSessionInPlace(existing, fresh);
     this.clearSessionHistory(existing);
@@ -1356,6 +1364,68 @@ export class StellaStore extends Events {
 
   patchSessionActiveSettings(session: StellaSession, patch: Partial<ActiveSettings>): void {
     this.patchSessionMetadata(session, activeSessionSettingsPatch(patch));
+  }
+
+  // ─── 공통값과 세션 고정(핀) — 설정 스펙.md ─────────────────────────────
+
+  /** 공통값(`PluginData.current`)과 옛 세션 분류용 기준값을 주는 곳. 플러그인이 시작할 때 한 번 건다. */
+  setSessionSettingsSource(source: () => { common: ActiveSettings; baseline?: ActiveSettings }): void {
+    this.sessionSettingsSource = source;
+  }
+  private sessionSettingsSource: (() => { common: ActiveSettings; baseline?: ActiveSettings }) | null = null;
+
+  /** 디스크에서 읽은 세션 — 핀이 없는 설정 항목을 지금 공통값으로 맞춘 뒤 돌려준다. */
+  private parseSession(text: string): StellaSession {
+    const session = parseSessionDocument(text);
+    this.hydrateSessionSettings(session);
+    return session;
+  }
+
+  /**
+   * 세션 메타에 실제로 쓰이는 설정값을 채운다(고정 안 한 항목 = 공통값, 옛 세션은 고정 분류부터).
+   * 세션이 공유 캐시에 들어오는 모든 길(직접 읽기·목록 스캔·새로 만들기)이 여기를 지난다 —
+   * 한 길이라도 빠지면 그 세션은 공통값을 따라가지 않고, 옛 세션이면 분류 없이 덮인다.
+   */
+  private hydrateSessionSettings(session: StellaSession): void {
+    const source = this.sessionSettingsSource?.();
+    if (!source || !session.meta) return;
+    hydrateSessionSettings(session.meta as unknown as Record<string, unknown>, source.common, source.baseline);
+  }
+
+  /** 세션의 설정 항목을 경로 단위로 써 넣는다(undefined = 지우기). 저장은 호출자가 한다. */
+  writeSessionSettingLeaves(session: StellaSession, leaves: ReadonlyMap<string, unknown>): void {
+    this.sessionRuntime.assertAvailable(session);
+    if (leaves.size === 0) return;
+    for (const [path, value] of leaves) writeSettingLeaf(session.meta as ActiveSettings, path, value);
+    this.touchSession(session);
+  }
+
+  /** 세션의 고정 항목을 바꾼다. 핀이 빠진 항목은 바로 공통값을 따라간다. 저장은 호출자가 한다. */
+  setSessionSettingPins(session: StellaSession, pins: readonly string[]): void {
+    this.sessionRuntime.assertAvailable(session);
+    const next = normalizeSettingPins(pins);
+    session.meta.pinnedSettings = next;
+    const common = this.sessionSettingsSource?.().common;
+    if (common) followCommonSettings(session.meta as unknown as Record<string, unknown>, common, next);
+    this.touchSession(session);
+  }
+
+  /**
+   * 공통값이 바뀐 뒤 — 메모리에 올라온 모든 세션의 핀 없는 항목을 새 공통값으로 맞추고
+   * 바뀐 세션마다 설정 변경을 알린다. 디스크에는 쓰지 않는다(다음에 불러올 때 같은 계산을 한다).
+   */
+  syncCommonSettings(detail?: SessionChangeDetail): void {
+    const common = this.sessionSettingsSource?.().common;
+    if (!common) return;
+    for (const [file, session] of this.sessionByFile) {
+      if (this.sessionRuntime.read(session).deleted) continue;
+      const changed = followCommonSettings(
+        session.meta as unknown as Record<string, unknown>,
+        common,
+        normalizeSettingPins(session.meta.pinnedSettings)
+      );
+      if (changed) this.trigger("session-changed", file, { ...detail, kinds: ["settings"] });
+    }
   }
 
   /** Synchronous control changes preserve optimistic UI and text undo history. */

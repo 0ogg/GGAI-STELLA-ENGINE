@@ -1,3 +1,4 @@
+import { editCoreProfile, openCoreSettings } from "./model-actions";
 import { Menu, Modal, Notice, Setting, setIcon } from "obsidian";
 import type StellaEnginePlugin from "../../main";
 import type { GenerationProfileLite, ImageProfileLite } from "../../services/ai-service";
@@ -17,7 +18,7 @@ import {
 import { LorebookSelectModal } from "../lorebook-select-modal";
 import { createModalShell } from "../modal-shell";
 import { uuidv4 } from "../../util/uuid";
-import { renderModelPicker } from "./setting-controls";
+import { markSettingRow, renderModelPicker, renderRowDesc } from "./setting-controls";
 
 export type PromptBucket = keyof MediaPromptLibrary;
 export type MediaModelProfile = GenerationProfileLite | ImageProfileLite;
@@ -50,30 +51,6 @@ export function getBucketIoInstructions(bucket: PromptBucket): string | null {
   return null;
 }
 
-function openCoreSettings(plugin: StellaEnginePlugin): void {
-  const setting = (plugin.app as any).setting;
-  if (!setting?.open) {
-    new Notice("설정 화면을 열 수 없습니다.");
-    return;
-  }
-  setting.open();
-  try {
-    setting.openTabById?.("ggai-core");
-  } catch {
-    // Older Obsidian versions may not support openTabById.
-  }
-}
-
-/** 모델 버튼 꾹 누르기 → Core 의 해당 프로필 편집 모달. */
-function editModelProfile(plugin: StellaEnginePlugin, profileId: string): void {
-  const ok = plugin.ai.editProfile(profileId);
-  if (!ok) {
-    new Notice(
-      "GGAI Core 가 이 기능을 지원하지 않습니다. Core 를 최신 버전으로 업데이트해주세요."
-    );
-  }
-}
-
 /**
  * 번역/삽화/요약/외부 확장 패널 공용 — 모델 선택기.
  * 클릭=선택, 꾹 누르기=Core 프로필 편집, ⚙=Core 설정 열기(공용 킷과 동일 규칙).
@@ -86,9 +63,15 @@ export function renderMediaModelPicker(opts: {
   activeId: string | undefined;
   onSelect: (profileId: string) => void | Promise<void>;
   emptyText: string;
+  /** 이름 아래 한 줄 설명. */
+  desc?: string;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
 }): void {
   const block = opts.parent.createDiv({ cls: "ggai-media-block" });
-  block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  const labelEl = block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  markSettingRow(block, labelEl, opts.label, opts.setting);
+  renderRowDesc(labelEl, opts.desc);
   renderModelPicker({
     parent: block,
     profiles: opts.profiles,
@@ -96,7 +79,7 @@ export function renderMediaModelPicker(opts: {
     emptyText: opts.emptyText,
     onSelect: (p) => void opts.onSelect(p.id),
     onOpenSettings: () => openCoreSettings(opts.plugin),
-    onLongPressEdit: (p) => editModelProfile(opts.plugin, p.id),
+    onLongPressEdit: (p) => editCoreProfile(opts.plugin, p.id),
   });
 }
 
@@ -107,9 +90,12 @@ export function renderMediaLorebookPicker(opts: {
   label: string;
   selectedIds: string[];
   onToggle: (ids: string[]) => void | Promise<void>;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
 }): void {
   const block = opts.parent.createDiv({ cls: "ggai-media-block" });
-  block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  const labelEl = block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  markSettingRow(block, labelEl, opts.label, opts.setting);
   const btn = block.createEl("button", {
     cls: "ggai-preset-btn ggai-media-lorebook-btn",
     text: "로어북 선택",
@@ -196,6 +182,8 @@ export interface MediaPromptPickerOptions {
   onChanged?: () => void;
   /** 선택 중이던 프롬프트가 삭제됐을 때 — 호출부가 그 선택 참조를 지우고 다시 그린다. */
   onDeleted?: (promptId: string) => void;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
 }
 
 /**
@@ -205,7 +193,8 @@ export interface MediaPromptPickerOptions {
  */
 export function renderMediaPromptPicker(opts: MediaPromptPickerOptions): void {
   const block = opts.parent.createDiv({ cls: "ggai-media-block" });
-  block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  const labelEl = block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  markSettingRow(block, labelEl, opts.label, opts.setting);
   const grid = block.createDiv({ cls: "ggai-preset-grid ggai-media-prompt-grid" });
   const prompts = getMediaPrompts(opts.plugin, opts.bucket);
 

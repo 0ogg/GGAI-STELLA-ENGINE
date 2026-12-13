@@ -29,6 +29,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "키워드 매칭",
+        setting: "lorebookPlus.keywordMatching",
         checked: lp.keywordMatching !== false,
         onChange: (keywordMatching) =>
           void patchLorebookPlus(ctx, { keywordMatching }),
@@ -37,6 +38,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "AI 매칭 — 생성 전 자동 선별",
+        setting: "lorebookPlus.aiMatching",
         checked: lp.aiMatching === true,
         onChange: (aiMatching) => {
           void patchLorebookPlus(ctx, { aiMatching });
@@ -48,6 +50,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
           plugin,
           parent: body,
           label: "선별 모델",
+          setting: "lorebookPlus.modelProfileId",
           profiles: plugin.ai.listGenerationProfiles(),
           activeId: lp.modelProfileId,
           onSelect: (modelProfileId) =>
@@ -60,6 +63,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
           plugin,
           parent: body,
           label: "선별 프롬프트",
+          setting: "lorebookPlus.promptId",
           bucket: "lorebookSelect",
           activeId: lp.promptId,
           onSelect: (promptId) => void patchLorebookPlus(ctx, { promptId }),
@@ -76,6 +80,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
         renderNumberRow({
           parent: body,
           label: "본문 첨부량(자)",
+          setting: "lorebookPlus.contextChars",
           value: lp.contextChars ?? DEFAULT_LOREBOOK_SELECT_CONTEXT_CHARS,
           fallback: DEFAULT_LOREBOOK_SELECT_CONTEXT_CHARS,
           min: 200,
@@ -88,6 +93,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
         renderOptionGrid({
           parent: body,
           label: "선별 시점",
+          setting: "lorebookPlus.reuseOnRegen",
           options: [
             { id: "always", label: "매 생성마다" },
             { id: "reuse", label: "재생성 땐 재사용" },
@@ -102,6 +108,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
         renderEnableToggle({
           parent: body,
           label: "다른 확장에도 적용 — 번역·삽화 등",
+          setting: "lorebookPlus.applyToExtensions",
           checked: lp.applyToExtensions === true,
           onChange: (applyToExtensions) =>
             void patchLorebookPlus(ctx, { applyToExtensions }),
@@ -113,6 +120,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
             plugin,
             parent: body,
             label: "확장 선별 프롬프트",
+            setting: "lorebookPlus.taskPromptId",
             bucket: "lorebookSelect",
             activeId: lp.taskPromptId ?? LOREBOOK_SELECT_TASK_DEFAULT_PROMPT_ID,
             onSelect: (taskPromptId) =>
@@ -136,6 +144,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "자동 생성 — 새 인물·사건을 세션 로어북에 기록",
+        setting: "lorebookPlus.autoGen",
         checked: lp.autoGen === true,
         onChange: (autoGen) => {
           void (async () => {
@@ -155,6 +164,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
           plugin,
           parent: body,
           label: "생성 모델",
+          setting: "lorebookPlus.autoGenModelProfileId",
           profiles: plugin.ai.listGenerationProfiles(),
           activeId: lp.autoGenModelProfileId,
           onSelect: (autoGenModelProfileId) =>
@@ -167,6 +177,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
           plugin,
           parent: body,
           label: "생성 프롬프트",
+          setting: "lorebookPlus.autoGenPromptId",
           bucket: "lorebookGen",
           activeId: lp.autoGenPromptId,
           onSelect: (autoGenPromptId) =>
@@ -184,6 +195,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
         renderNumberRow({
           parent: body,
           label: "생성 주기(AI 생성 횟수)",
+          setting: "lorebookPlus.autoGenInterval",
           value: lp.autoGenInterval ?? DEFAULT_LOREBOOK_GEN_INTERVAL,
           fallback: DEFAULT_LOREBOOK_GEN_INTERVAL,
           min: 1,
@@ -196,6 +208,7 @@ export function createLorebookPlusSettingsPanel(): SettingsPanel {
         renderNumberRow({
           parent: body,
           label: "스캔 본문 상한(자)",
+          setting: "lorebookPlus.autoGenMaxChars",
           value: lp.autoGenMaxChars ?? DEFAULT_LOREBOOK_GEN_MAX_CHARS,
           fallback: DEFAULT_LOREBOOK_GEN_MAX_CHARS,
           min: 500,

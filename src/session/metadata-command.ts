@@ -9,6 +9,7 @@ const keys = [
   "naiFormat", "continueAnchor", "trimIncomplete", "memory", "authorNote", "authorNoteTemplateId",
   "variables", "choiceValues", "enabledAgents", "agentResults", "timingStates",
   "disabledScenarioLorebookIds", "extraLorebookIds", "autoLorebookId", "lorebookGenAnchors",
+  "pinnedSettings",
 ] as const satisfies readonly (keyof SessionMeta)[];
 export type SessionMetadataPatch = Partial<Pick<SessionMeta, typeof keys[number]>>;
 const allowed = new Set<string>(keys);

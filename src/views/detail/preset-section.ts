@@ -1,10 +1,14 @@
+import { saveBasicOption } from "./basic-options";
 import { Menu, Notice, setIcon } from "obsidian";
+import { PRESET_REMOTE_ITEM_ID } from "./remote-config";
+import { renderRemoteStar } from "./remote-star";
 import type StellaEnginePlugin from "../../main";
 import type { StellaStore } from "../../state/store";
 import type { ActiveSettings, StellaPreset } from "../../types/preset";
 import { uuidv4 } from "../../util/uuid";
 import type { PresetListItem } from "../../util/scan-presets";
 import { ConfirmModal, PromptModal } from "../modals";
+import { renderSectionHead, renderSwitchRow } from "./setting-controls";
 
 const LONG_PRESS_MS = 500;
 
@@ -33,12 +37,16 @@ export class PresetSection {
     private plugin: StellaEnginePlugin,
     activeSessionFile: string | null,
     private onAppliedActiveChanged?: () => void,
-    collapsed = false
+    collapsed = false,
+    /** bare — 머리(접기)·저장 버튼·순환 옵션 없이 알약 줄만. 리모컨이 쓴다. */
+    private opts: { bare?: boolean } = {}
   ) {
-    this.root = container.createDiv({ cls: "ggai-preset-section ggai-collapsible" });
+    this.root = container.createDiv({
+      cls: opts.bare ? "ggai-preset-section is-bare" : "ggai-preset-section ggai-collapsible",
+    });
     this.store = plugin.store;
     this.activeSessionFile = activeSessionFile;
-    this.collapsed = collapsed;
+    this.collapsed = opts.bare ? false : collapsed;
     this.renderShell();
   }
 
@@ -72,8 +80,14 @@ export class PresetSection {
   // ─── render ──────────────────────────────────────────────────────────
 
   private renderShell(): void {
+    if (this.opts.bare) {
+      this.headerEl = this.root;
+      this.bodyEl = this.root;
+      return;
+    }
     this.headerEl = this.root.createDiv({ cls: "ggai-section-header is-clickable" });
-    this.headerEl.createSpan({ cls: "ggai-section-title", text: "프리셋" });
+    renderSectionHead(this.headerEl, "프리셋", "bookmark");
+    renderRemoteStar(this.headerEl, this.plugin, PRESET_REMOTE_ITEM_ID, "프리셋");
     this.headerEl.setAttr("role", "button");
     this.headerEl.setAttr("tabindex", "0");
     this.headerEl.setAttr("aria-expanded", String(!this.collapsed));
@@ -99,7 +113,9 @@ export class PresetSection {
     if (this.list.length === 0) {
       grid.createDiv({
         cls: "ggai-detail-empty",
-        text: "프리셋이 없습니다. + 로 현재 설정을 저장하세요.",
+        text: this.opts.bare
+          ? "프리셋이 없습니다. 기본 탭에서 만들 수 있습니다."
+          : "프리셋이 없습니다. + 로 현재 설정을 저장하세요.",
       });
     } else {
       const sorted = [...this.list].sort(comparePresets);
@@ -120,6 +136,7 @@ export class PresetSection {
       }
     }
 
+    if (this.opts.bare) return;
     const addBtn = grid.createEl("button", {
       cls: "ggai-preset-btn ggai-preset-add",
       attr: { "aria-label": "현재 설정을 프리셋으로 저장" },
@@ -132,15 +149,12 @@ export class PresetSection {
 
   /** 생성(이어쓰기/재생성) 시 즐겨찾기 프리셋 중 하나를 무작위로 자동 적용하는 옵션 토글. */
   private renderRotateToggle(): void {
-    const row = this.bodyEl.createDiv({ cls: "ggai-preset-rotate-row" });
-    const label = row.createEl("label", { cls: "ggai-preset-rotate-label" });
-    const cb = label.createEl("input", { attr: { type: "checkbox" } });
-    cb.checked = this.plugin.data.presetRotationEnabled === true;
-    label.createSpan({
-      text: "생성 시 즐겨찾기 프리셋 랜덤 순환",
-    });
-    cb.addEventListener("change", () => {
-      void this.plugin.savePluginData({ presetRotationEnabled: cb.checked });
+    renderSwitchRow({
+      parent: this.bodyEl,
+      label: "랜덤 순환",
+      desc: "생성할 때마다 즐겨찾기 중 하나로 바꿉니다",
+      checked: this.plugin.data.presetRotationEnabled === true,
+      onChange: (presetRotationEnabled) => void saveBasicOption(this.plugin, { presetRotationEnabled }),
     });
   }
 

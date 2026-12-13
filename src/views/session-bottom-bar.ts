@@ -120,6 +120,20 @@ interface OpenTray {
   close(): void;
 }
 
+/** 지금 화면에 살아 있는 하단 막대 — 설정 창이 "이 화면에서 쓸 수 있는 버튼"을 물어볼 때 쓴다. */
+const liveBars = new Set<SessionBottomBar>();
+
+/**
+ * 지금 열려 있는 세션창의 하단 막대가 쓸 수 있는 버튼 목록. 열린 세션창이 없으면 null.
+ * 보고 있던 창(활성 탭)의 막대를 먼저 고르고, 없으면 화면에 보이는 막대를 고른다.
+ */
+export function activeBarButtonSpecs(): BarButtonSpec[] | null {
+  const bars = [...liveBars].filter((bar) => bar.isConnected());
+  const pick =
+    bars.find((bar) => bar.isInActiveLeaf()) ?? bars.find((bar) => bar.isVisible()) ?? bars[0];
+  return pick ? pick.buttonSpecs() : null;
+}
+
 export class SessionBottomBar {
   private row: HTMLElement;
   private spacer: HTMLElement;
@@ -153,7 +167,25 @@ export class SessionBottomBar {
     this.row.addEventListener("scroll", () => this.closeTray(), { passive: true });
     // PC: 펼친 줄을 마우스로 끌어서 민다(접힌 줄은 끌지 않는다).
     attachMouseDragScroll(this.row, () => this.open);
+    liveBars.add(this);
     this.render();
+  }
+
+  /** 이 화면에서 지금 쓸 수 있는 버튼(마지막으로 그린 때 기준). */
+  buttonSpecs(): BarButtonSpec[] {
+    return [...this.specs.values()];
+  }
+
+  isConnected(): boolean {
+    return !this.destroyed && this.container.isConnected;
+  }
+
+  isVisible(): boolean {
+    return this.container.offsetParent !== null;
+  }
+
+  isInActiveLeaf(): boolean {
+    return this.container.closest(".workspace-leaf.mod-active") !== null;
   }
 
   /** 구성·쓸 수 있는 버튼이 바뀌었을 때 줄을 다시 그린다. 가로로 밀어 둔 위치는 지킨다. */
@@ -183,6 +215,7 @@ export class SessionBottomBar {
 
   destroy(): void {
     this.destroyed = true;
+    liveBars.delete(this);
     this.closeTray();
     this.editor?.close();
     this.editor = null;

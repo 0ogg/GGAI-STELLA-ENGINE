@@ -1,4 +1,7 @@
 import { Notice, setIcon } from "obsidian";
+import { promptRemoteItemId } from "./remote-config";
+import { promptItemLabel } from "./remote-items";
+import { renderRemoteStar } from "./remote-star";
 import type StellaEnginePlugin from "../../main";
 import type {
   PromptChoiceBlock,
@@ -15,6 +18,9 @@ import type { PromptListItem } from "../../util/scan-prompts";
 import { uuidv4 } from "../../util/uuid";
 import { exportPromptPreset } from "../entity-actions";
 import { ConfirmModal } from "../modals";
+import { renderSectionHead, renderSwitchRow } from "./setting-controls";
+
+type SwitchHandle = ReturnType<typeof renderSwitchRow>;
 
 export interface PromptsSectionUiState {
   collapsed: boolean;
@@ -56,11 +62,11 @@ export class PromptsSection {
   private collapsed = false;
   private headerEl: HTMLElement | null = null;
   private naiFormat = false;
-  private naiCheckbox: HTMLInputElement | null = null;
+  private naiSwitch: SwitchHandle | null = null;
   private trimIncomplete = false;
-  private trimIncompleteCheckbox: HTMLInputElement | null = null;
+  private trimIncompleteSwitch: SwitchHandle | null = null;
   private continueAnchor = false;
-  private continueAnchorCheckbox: HTMLInputElement | null = null;
+  private continueAnchorSwitch: SwitchHandle | null = null;
   private savingSelf = false;
   /** 이름/내용/가공 텍스트에 blur 전 미저장 편집이 있는지 — flush() 대상. */
   private promptDirty = false;
@@ -173,7 +179,7 @@ export class PromptsSection {
   /** 미완성 문장 자르기 상태 갱신 + 체크박스 반영. */
   private setTrimIncomplete(value: boolean): void {
     this.trimIncomplete = value;
-    if (this.trimIncompleteCheckbox) this.trimIncompleteCheckbox.checked = value;
+    this.trimIncompleteSwitch?.setValue(value);
   }
 
   private async handleTrimIncompleteToggle(checked: boolean): Promise<void> {
@@ -187,7 +193,7 @@ export class PromptsSection {
   /** NAI 형식 상태 갱신 + 체크박스 반영. */
   private setNaiFormat(value: boolean): void {
     this.naiFormat = value;
-    if (this.naiCheckbox) this.naiCheckbox.checked = value;
+    this.naiSwitch?.setValue(value);
   }
 
   private async handleNaiFormatToggle(checked: boolean): Promise<void> {
@@ -201,9 +207,7 @@ export class PromptsSection {
   /** 이어쓰기 이음새 보정 상태 갱신 + 체크박스 반영. */
   private setContinueAnchor(value: boolean): void {
     this.continueAnchor = value;
-    if (this.continueAnchorCheckbox) {
-      this.continueAnchorCheckbox.checked = value;
-    }
+    this.continueAnchorSwitch?.setValue(value);
   }
 
   private async handleContinueAnchorToggle(checked: boolean): Promise<void> {
@@ -246,7 +250,7 @@ export class PromptsSection {
       cls: "ggai-section-header is-clickable",
     });
     this.headerEl = header;
-    header.createSpan({ cls: "ggai-section-title", text: "프롬프트" });
+    renderSectionHead(header, "프롬프트", "message-square");
 
     // Toolbar 1: (드롭다운)(임포트)(익스포트)(+)
     header.setAttr("role", "button");
@@ -293,63 +297,38 @@ export class PromptsSection {
     );
 
     // 미완성 문장 자르기 — 응답 끝에서 끊긴 문장·닫히지 않은 대사를 잘라낸다.
-    const trimRow = this.contentEl.createDiv({ cls: "ggai-prompts-nai-row" });
-    const trimLabel = trimRow.createEl("label", {
-      cls: "ggai-prompts-nai-label",
-      attr: {
-        title:
-          "생성이 문장 한복판에서 끊겼을 때, 마지막으로 완결된 문장까지만 남깁니다. 완결된 자리가 없으면 그대로 둡니다.",
-      },
-    });
-    this.trimIncompleteCheckbox = trimLabel.createEl("input", {
-      cls: "ggai-form-checkbox",
-      attr: { type: "checkbox" },
-    });
-    this.trimIncompleteCheckbox.checked = this.trimIncomplete;
-    this.trimIncompleteCheckbox.addEventListener("change", () =>
-      void this.handleTrimIncompleteToggle(this.trimIncompleteCheckbox!.checked)
-    );
-    trimLabel.createSpan({
-      text: "미완성 문장 자르기 (닫히지 않은 대사 · 끝나지 않은 문장)",
+    this.trimIncompleteSwitch = renderSwitchRow({
+      parent: this.contentEl,
+      cls: "ggai-prompts-option-row",
+      label: "미완성 문장 자르기",
+      desc: "닫히지 않은 대사 · 끝나지 않은 문장을 잘라 냅니다",
+      title:
+        "생성이 문장 한복판에서 끊겼을 때, 마지막으로 완결된 문장까지만 남깁니다. 완결된 자리가 없으면 그대로 둡니다.",
+      checked: this.trimIncomplete,
+      onChange: (checked) => void this.handleTrimIncompleteToggle(checked),
     });
 
     // NAI 형식으로 보내기 — 텍스트 컴플리션 전송 시 역할 토큰으로 감싸기.
-    const naiRow = this.contentEl.createDiv({ cls: "ggai-prompts-nai-row" });
-    const naiLabel = naiRow.createEl("label", { cls: "ggai-prompts-nai-label" });
-    this.naiCheckbox = naiLabel.createEl("input", {
-      cls: "ggai-form-checkbox",
-      attr: { type: "checkbox" },
-    });
-    this.naiCheckbox.checked = this.naiFormat;
-    this.naiCheckbox.addEventListener("change", () =>
-      void this.handleNaiFormatToggle(this.naiCheckbox!.checked)
-    );
-    naiLabel.createSpan({
-      text: "NAI 형식으로 보내기 (<|system|>/<|user|>/<|assistant|>)",
+    this.naiSwitch = renderSwitchRow({
+      parent: this.contentEl,
+      cls: "ggai-prompts-option-row",
+      label: "NAI 형식으로 보내기",
+      desc: "<|system|> · <|user|> · <|assistant|> 로 감싸 보냅니다",
+      checked: this.naiFormat,
+      onChange: (checked) => void this.handleNaiFormatToggle(checked),
     });
 
     // 이어쓰기 이음새 보정 (챗 모델) — 마지막 문장 반복 유도 후 응답에서 제거.
-    // 챗 세션 활성 시 detail-view 가 루트 클래스로 숨긴다 (소설 전용, 챗은 전송 게이트로 무시됨).
-    const anchorRow = this.contentEl.createDiv({
-      cls: "ggai-prompts-nai-row ggai-prompts-anchor-row",
-    });
-    const anchorLabel = anchorRow.createEl("label", {
-      cls: "ggai-prompts-nai-label",
-      attr: {
-        title:
-          "챗 모델 전용. 본문 마지막 문장을 그대로 받아쓰며 시작하라고 지시하고, 응답 앞의 반복된 문장은 자동으로 제거합니다.",
-      },
-    });
-    this.continueAnchorCheckbox = anchorLabel.createEl("input", {
-      cls: "ggai-form-checkbox",
-      attr: { type: "checkbox" },
-    });
-    this.continueAnchorCheckbox.checked = this.continueAnchor;
-    this.continueAnchorCheckbox.addEventListener("change", () =>
-      void this.handleContinueAnchorToggle(this.continueAnchorCheckbox!.checked)
-    );
-    anchorLabel.createSpan({
-      text: "이어쓰기 이음새 보정 (챗 모델 — 마지막 문장 반복 후 제거)",
+    // 챗 세션이 열려 있으면 기본 탭 묶음(`BasicPane`)이 루트 클래스로 숨긴다 (소설 전용, 챗은 전송 게이트로 무시됨).
+    this.continueAnchorSwitch = renderSwitchRow({
+      parent: this.contentEl,
+      cls: "ggai-prompts-option-row ggai-prompts-anchor-row",
+      label: "이어쓰기 이음새 보정",
+      desc: "챗 모델용 — 마지막 문장을 받아쓰며 시작하고, 반복된 문장은 지웁니다",
+      title:
+        "챗 모델 전용. 본문 마지막 문장을 그대로 받아쓰며 시작하라고 지시하고, 응답 앞의 반복된 문장은 자동으로 제거합니다.",
+      checked: this.continueAnchor,
+      onChange: (checked) => void this.handleContinueAnchorToggle(checked),
     });
 
     this.bodyEl = this.contentEl.createDiv({ cls: "ggai-prompts-body" });
@@ -485,6 +464,9 @@ export class PromptsSection {
         item.name ||
         (item.kind === "marker" ? item.identifier : "이름 없음"),
     });
+
+    // 별 — 누르면 이 항목의 켜고 끄기가 리모컨에 올라간다.
+    renderRemoteStar(row, this.plugin, promptRemoteItemId(item.identifier), promptItemLabel(item));
 
     // Kind/role badge
     const badge = row.createDiv({ cls: "ggai-prompt-badge" });

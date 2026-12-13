@@ -240,7 +240,7 @@ export class ChatSessionView extends ItemView {
   private illustrating = false;
   private viewStyle: SessionViewStyle = clampSessionViewStyle(undefined);
   private viewStylePopover: ViewStylePopover | null = null;
-  /** 콕핏 날개 — 입력창 좌/우에 리모컨 버튼을 접어 넣는다. */
+  /** 콕핏 날개 — 입력창 좌/우에 하단 막대 버튼을 접어 넣는다. */
   /** 하단 막대 윗줄의 왼쪽·오른쪽 버튼 자리. */
   private barLeftEl: HTMLElement | null = null;
   private barRightEl: HTMLElement | null = null;
@@ -265,7 +265,7 @@ export class ChatSessionView extends ItemView {
   }
   /** 말풍선 우클릭(모바일: 꾹) 메뉴 부착기. */
   private readonly pressMenu = new PressMenuController();
-  // 리모컨 버튼 refs (소설 툴바와 같은 구성, 가운데 이어쓰기만 없음)
+  // 하단 막대 버튼 refs (소설 툴바와 같은 구성, 가운데 이어쓰기만 없음)
   private undoBtn: HTMLButtonElement | null = null;
   private redoBtn: HTMLButtonElement | null = null;
   private jumpEndBtn: HTMLButtonElement | null = null;
@@ -504,7 +504,7 @@ export class ChatSessionView extends ItemView {
           if (this.generation) return; // 생성 중 외부 변경은 생성 종료 후 재로드
           if (detail?.kinds?.every((k) => k === "settings")) {
             // 활성 설정만 바뀜 (프리셋/모델/미디어 토글 등) — 말풍선 불변.
-            // 세션 객체는 store 캐시 공유라 이미 최신, 리모컨 상태만 동기화.
+            // 세션 객체는 store 캐시 공유라 이미 최신, 하단 막대 상태만 동기화.
             this.updateToolbar();
             return;
           }

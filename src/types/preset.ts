@@ -127,6 +127,12 @@ export interface SummaryActiveSettings {
  */
 export type IllustrationOutputPosition = "panel" | "inline";
 
+/**
+ * 삽화 크기. "profile"(생략 포함) = 그림 모델 프로필(Core)에 적힌 크기 그대로.
+ * 나머지는 요청마다 크기를 덮어 보낸다 — 프로필은 바꾸지 않는다.
+ */
+export type IllustrationSize = "profile" | "portrait" | "landscape" | "square";
+
 export interface IllustrationActiveSettings {
   /** 삽화 사용 on/off — 마스터 스위치. off 면 세션 삽화 버튼이 비활성화된다. */
   enabled?: boolean;
@@ -135,6 +141,8 @@ export interface IllustrationActiveSettings {
   /** 출력 위치. 생략 시 panel. */
   output?: IllustrationOutputPosition;
   imageProfileId?: string;
+  /** 삽화 크기. 생략 시 profile(프로필 그대로). */
+  size?: IllustrationSize;
   promptGenModelProfileId?: string;
   promptGenPromptId?: string;
   contextChars?: number;

@@ -41,7 +41,7 @@ export interface SettingsPanel {
 
 /**
  * 확장 탭에 등록된 설정 패널 목록. 등록/해제는 순서 무관하게 언제든 가능하며,
- * 변경 시 `onChange` 콜백으로 호스트(ExpandSection)에 다시 그리라고 알린다.
+ * 변경 시 `onChange` 콜백으로 호스트(SettingsPanelHost)에 다시 그리라고 알린다.
  */
 export class SettingsPanelRegistry {
   private panels = new Map<string, SettingsPanel>();

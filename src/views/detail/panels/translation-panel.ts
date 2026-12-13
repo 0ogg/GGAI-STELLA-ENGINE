@@ -29,6 +29,7 @@ export function createTranslationSettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "번역 사용",
+        setting: "translation.enabled",
         checked: settings.translation?.enabled === true,
         onChange: (enabled) => void patchTranslation(ctx, { enabled }),
       });
@@ -36,6 +37,7 @@ export function createTranslationSettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "오류시 번역 자동 재시도",
+        setting: "translation.retryOnFormatError",
         checked: settings.translation?.retryOnFormatError === true,
         onChange: (retryOnFormatError) =>
           void patchTranslation(ctx, { retryOnFormatError }),
@@ -45,6 +47,7 @@ export function createTranslationSettingsPanel(): SettingsPanel {
         plugin,
         parent: body,
         label: "모델",
+        setting: "translation.modelProfileId",
         profiles: plugin.ai.listGenerationProfiles(),
         activeId: settings.translation?.modelProfileId,
         onSelect: (modelProfileId) => void patchTranslation(ctx, { modelProfileId }),
@@ -55,6 +58,7 @@ export function createTranslationSettingsPanel(): SettingsPanel {
         plugin,
         parent: body,
         label: "프롬프트",
+        setting: "translation.promptId",
         bucket: "translation",
         activeId: settings.translation?.promptId,
         onSelect: (promptId) => void patchTranslation(ctx, { promptId }),
@@ -72,6 +76,7 @@ export function createTranslationSettingsPanel(): SettingsPanel {
       renderOptionGrid<TranslationOutputMode>({
         parent: body,
         label: "출력 방식",
+        setting: "translation.output",
         options: [
           { id: "replace", label: "원문 치환" },
           { id: "split-h", label: "2분할" },
@@ -84,6 +89,7 @@ export function createTranslationSettingsPanel(): SettingsPanel {
         plugin,
         parent: body,
         label: "로어북",
+        setting: "translation.lorebookIds",
         selectedIds: settings.translation?.lorebookIds ?? [],
         onToggle: (lorebookIds) => void patchTranslation(ctx, { lorebookIds }),
       });
@@ -92,6 +98,7 @@ export function createTranslationSettingsPanel(): SettingsPanel {
       renderNumberRow({
         parent: body,
         label: "앞 문맥 첨부 (세트 · 1세트=직전 6문단, 0=끄기)",
+        setting: "translation.contextSets",
         value: settings.translation?.contextSets ?? TRANSLATION_CONTEXT_SETS_DEFAULT,
         fallback: TRANSLATION_CONTEXT_SETS_DEFAULT,
         min: 0,
@@ -104,6 +111,7 @@ export function createTranslationSettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "양방향 번역",
+        setting: "translation.bidirectional",
         checked: settings.translation?.bidirectional === true,
         onChange: (bidirectional) =>
           void patchTranslation(ctx, { bidirectional }).then(() =>

@@ -208,7 +208,7 @@ export interface SessionMeta {
    * 이보다 새 짝이 주기만큼 쌓이면 다시 스캔한다 (실패 시 갱신하지 않아 재시도).
    */
   glossaryScanAt?: number;
-  /** 선채팅(P1) 세션 설정 — 챗 리모컨 종 버튼으로 토글. 빈도/상한은 플러그인 설정. */
+  /** 선채팅(P1) 세션 설정 — 챗 하단 막대의 종 버튼으로 토글. 빈도/상한은 플러그인 설정. */
   proactive?: ProactiveSessionSettings;
   /** NAI 형식으로 보내기 — 텍스트 컴플리션 전송 시 <|system|>/<|user|>/<|assistant|> 턴으로 감싼다. */
   naiFormat?: boolean;
@@ -216,6 +216,12 @@ export interface SessionMeta {
   continueAnchor?: boolean;
   /** 미완성 문장 자르기 — 끊긴 마지막 문장·닫히지 않은 대사를 응답에서 잘라낸다. */
   trimIncomplete?: boolean;
+  /**
+   * 이 세션에 고정한 활성 설정 항목(경로 목록, `util/settings-pins.ts`). 여기 없는 항목은
+   * 공통값(`PluginData.current`)을 따라간다. 필드가 아예 없으면 핀이 생기기 전의 세션 —
+   * 불러올 때 기준값과 비교해 분류한다.
+   */
+  pinnedSettings?: string[];
   /** 즉석 메모리 — chatHistory 앞에 system 으로 삽입. */
   memory?: string;
   /** 작가노트 — chatHistory 끝에서 3 메시지 앞에 system 으로 삽입. */

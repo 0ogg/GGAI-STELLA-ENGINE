@@ -59,6 +59,7 @@ const testNames = [
   "dashboard-content-safety",
   "card-instructions",
   "st-lorebook-compat",
+  "settings-pins",
   "character-assets",
   "qr-jjangdol",
   "qr-compatibility",

@@ -1,4 +1,4 @@
-import { Notice, setIcon } from "obsidian";
+import { Notice, ToggleComponent, setIcon } from "obsidian";
 import type {
   GenerationProfileLite,
   ImageProfileLite,
@@ -18,6 +18,92 @@ import { attachLongPress } from "../../util/long-press";
 export type SettingModelProfile = GenerationProfileLite | ImageProfileLite;
 
 /**
+ * 설정 줄 표식 — 줄마다 제 이름과(있으면) 바꾸는 활성 설정 경로를 남긴다.
+ * 이 표식으로 설정 창은 줄 옆에 별(리모컨에 올리기)을 붙이고, 리모컨은 같은 줄을 찾아 그대로 가져다 쓴다
+ * (`panel-rows.ts`). 킷은 리모컨을 모른다 — 표식만 남긴다.
+ */
+export function markSettingRow(
+  row: HTMLElement,
+  labelEl: HTMLElement,
+  label: string,
+  setting?: string
+): void {
+  row.dataset.ggaiRow = label;
+  if (setting) row.dataset.ggaiSetting = setting;
+  labelEl.addClass("ggai-setting-row-label");
+}
+
+/** 줄 이름 바로 아래의 한 줄 설명. 리모컨으로 올라간 줄에서는 CSS 가 숨긴다. */
+export function renderRowDesc(labelEl: HTMLElement, desc: string | undefined): void {
+  if (!desc) return;
+  labelEl.insertAdjacentElement("afterend", createDiv({ cls: "ggai-setting-desc", text: desc }));
+}
+
+/**
+ * 구획 머리의 내용 — 아이콘 칸 + 제목. 접기·별 같은 동작은 호출부가 머리에 붙인다.
+ * 우측 패널과 설정 창의 구획이 모두 이 함수로 머리를 그린다(같은 모양).
+ */
+export function renderSectionHead(header: HTMLElement, title: string, icon?: string): void {
+  if (!icon) {
+    header.createSpan({ cls: "ggai-section-title", text: title });
+    return;
+  }
+  header.addClass("ggai-section-head");
+  setIcon(header.createSpan({ cls: "ggai-section-icon" }), icon);
+  header.createSpan({ cls: "ggai-section-name", text: title });
+}
+
+/**
+ * 켜고 끄는 스위치 줄 — 이름(+ 설명) 왼쪽, 옵시디언 스위치 오른쪽. 줄 아무 곳이나 눌러도 바뀐다.
+ * `setValue` 는 화면만 맞춘다(`onChange` 를 부르지 않는다) — 밖에서 값이 바뀌었을 때 쓴다.
+ */
+export function renderSwitchRow(opts: {
+  parent: HTMLElement;
+  label: string;
+  desc?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  help?: string;
+  /** 줄에 더 붙일 클래스. */
+  cls?: string;
+  /** 줄 툴팁. */
+  title?: string;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
+}): { row: HTMLElement; labelEl: HTMLElement; setValue: (checked: boolean) => void } {
+  const row = opts.parent.createDiv({
+    cls: `ggai-media-block ggai-media-enable${opts.cls ? ` ${opts.cls}` : ""}`,
+  });
+  if (opts.title) row.setAttr("title", opts.title);
+  const text = row.createDiv({ cls: "ggai-setting-text" });
+  const labelEl = text.createSpan({ cls: "ggai-media-label", text: opts.label });
+  markSettingRow(row, labelEl, opts.label, opts.setting);
+  if (opts.help) renderHelpButton(text, opts.help);
+  renderRowDesc(labelEl, opts.desc);
+  let silent = false;
+  const toggle = new ToggleComponent(row);
+  toggle.setValue(opts.checked);
+  toggle.onChange((value) => {
+    if (!silent) opts.onChange(value);
+  });
+  row.addEventListener("click", (e) => {
+    if (!(e.target instanceof HTMLElement)) return;
+    // 스위치 자신·도움말·별(이름 옆 버튼)은 제 일을 한다.
+    if (toggle.toggleEl.contains(e.target) || e.target.closest("button, .clickable-icon")) return;
+    toggle.setValue(!toggle.getValue());
+  });
+  return {
+    row,
+    labelEl,
+    setValue: (checked) => {
+      silent = true;
+      toggle.setValue(checked);
+      silent = false;
+    },
+  };
+}
+
+/**
  * 접이식 패널 껍데기 — 헤더(클릭/Enter/Space 토글, aria-expanded) + 본문.
  * `container` 는 호출부가 만든 패널 루트(보통 `ggai-collapsible` 포함). 본문 엘리먼트를 반환한다.
  * 접힘 상태는 호출부가 소유하며 `onToggle` 로 전달받는다.
@@ -25,6 +111,8 @@ export type SettingModelProfile = GenerationProfileLite | ImageProfileLite;
 export function renderCollapsibleShell(opts: {
   container: HTMLElement;
   title: string;
+  /** 제목 앞 아이콘(옵시디언 아이콘 이름). */
+  icon?: string;
   bodyCls: string;
   collapsed: boolean;
   onToggle: (collapsed: boolean) => void;
@@ -38,7 +126,7 @@ export function renderCollapsibleShell(opts: {
   const header = opts.container.createDiv({
     cls: "ggai-section-header is-clickable",
   });
-  header.createSpan({ cls: "ggai-section-title", text: opts.title });
+  renderSectionHead(header, opts.title, opts.icon);
   header.setAttr("role", "button");
   header.setAttr("tabindex", "0");
   header.setAttr("aria-expanded", String(!collapsed));
@@ -129,19 +217,43 @@ function modelBtnTitle(p: SettingModelProfile, longPress: boolean): string {
 /**
  * 다중 택일 옵션 그리드 (예: 번역 "출력 방식", 삽화 "출력 위치").
  * 프리셋 버튼 스타일 한 줄. 비활성 옵션은 disabled + 안내 title.
+ * `icon` 을 주면 글자 대신 아이콘만 그리고 이름은 툴팁으로 간다(`hint` 가 있으면 그 문구).
  */
 export function renderOptionGrid<T extends string>(opts: {
   parent: HTMLElement;
   label: string;
-  options: Array<{ id: T; label: string; disabled?: boolean; disabledTitle?: string }>;
+  options: Array<{
+    id: T;
+    label: string;
+    /** 옵시디언 아이콘 이름. 있으면 버튼에 아이콘만 보인다. */
+    icon?: string;
+    /** 툴팁 문구. 생략하면 아이콘 버튼은 label, 글자 버튼은 툴팁 없음. */
+    hint?: string;
+    disabled?: boolean;
+    disabledTitle?: string;
+  }>;
   activeId: T;
   onSelect: (id: T) => void;
+  /** 이름 아래 한 줄 설명. */
+  desc?: string;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
 }): void {
   const block = opts.parent.createDiv({ cls: "ggai-media-block" });
-  block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  const labelEl = block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  markSettingRow(block, labelEl, opts.label, opts.setting);
+  renderRowDesc(labelEl, opts.desc);
   const row = block.createDiv({ cls: "ggai-preset-grid ggai-media-prompt-grid" });
   for (const opt of opts.options) {
-    const btn = row.createEl("button", { cls: "ggai-preset-btn", text: opt.label });
+    const btn = row.createEl("button", { cls: "ggai-preset-btn" });
+    if (opt.icon) {
+      btn.addClass("is-icon");
+      setIcon(btn, opt.icon);
+    } else {
+      btn.setText(opt.label);
+    }
+    const hint = opt.hint ?? (opt.icon ? opt.label : "");
+    if (hint) btn.setAttr("aria-label", hint);
     if (opt.id === opts.activeId) btn.addClass("is-active");
     if (opt.disabled) {
       btn.disabled = true;
@@ -166,9 +278,12 @@ export function renderNumberRow(opts: {
   step?: number;
   integer?: boolean;
   onChange: (value: number) => void;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
 }): HTMLInputElement {
   const row = opts.parent.createDiv({ cls: "ggai-media-number-row" });
-  row.createSpan({ cls: "ggai-media-label", text: opts.label });
+  const labelEl = row.createSpan({ cls: "ggai-media-label", text: opts.label });
+  markSettingRow(row, labelEl, opts.label, opts.setting);
   const attr: Record<string, string> = {};
   if (opts.min != null) attr.min = String(opts.min);
   if (opts.max != null) attr.max = String(opts.max);
@@ -201,9 +316,12 @@ export function renderTextRow(opts: {
   value: string;
   placeholder?: string;
   onChange: (value: string) => void;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
 }): HTMLInputElement {
   const row = opts.parent.createDiv({ cls: "ggai-media-number-row" });
-  row.createSpan({ cls: "ggai-media-label", text: opts.label });
+  const labelEl = row.createSpan({ cls: "ggai-media-label", text: opts.label });
+  markSettingRow(row, labelEl, opts.label, opts.setting);
   const input = row.createEl("input", {
     cls: "ggai-media-text-input",
     type: "text",
@@ -228,9 +346,12 @@ export function renderTextAreaRow(opts: {
   /** 입력창 아래 안내 문구 (기본값 목록 등). */
   hint?: string;
   onChange: (value: string) => void;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
 }): HTMLTextAreaElement {
   const block = opts.parent.createDiv({ cls: "ggai-media-block" });
-  block.createSpan({ cls: "ggai-media-label", text: opts.label });
+  const labelEl = block.createSpan({ cls: "ggai-media-label", text: opts.label });
+  markSettingRow(block, labelEl, opts.label, opts.setting);
   const input = block.createEl("textarea", {
     cls: "ggai-media-textarea",
     attr: {
@@ -245,32 +366,21 @@ export function renderTextAreaRow(opts: {
 }
 
 /**
- * 온오프 토글 — 박스 안에 라벨 + 체크박스. 박스 아무 곳이나 눌러도 토글.
+ * 온오프 토글 — 이름(+ 설명) + 스위치 한 줄(`renderSwitchRow`). 줄 아무 곳이나 눌러도 토글.
  * `help` 를 주면 라벨 옆에 동그란 물음표 버튼이 붙고, 누르면 토스트(Notice)로 설명이 뜬다.
  */
 export function renderEnableToggle(opts: {
   parent: HTMLElement;
   label: string;
+  /** 이름 아래 한 줄 설명. */
+  desc?: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
   help?: string;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
 }): void {
-  const block = opts.parent.createDiv({ cls: "ggai-media-block ggai-media-enable" });
-  block.createSpan({ cls: "ggai-media-label", text: opts.label });
-  if (opts.help) renderHelpButton(block, opts.help);
-  const toggle = block.createEl("input", {
-    cls: "ggai-form-checkbox",
-    type: "checkbox",
-  });
-  toggle.checked = opts.checked;
-  toggle.addEventListener("change", () => opts.onChange(toggle.checked));
-  block.addEventListener("click", (e) => {
-    if (e.target === toggle) return;
-    if (e.target instanceof HTMLElement && e.target.closest(".ggai-help-btn")) {
-      return; // 도움말 버튼 클릭은 토글하지 않는다
-    }
-    opts.onChange(!toggle.checked);
-  });
+  renderSwitchRow(opts);
 }
 
 /**
@@ -290,9 +400,12 @@ export function renderPromptSetPicker(opts: {
   onSelect: (id: string) => void;
   /** 편집 버튼 — 지정된 세트가 있을 때만 그린다. */
   onEdit?: (id: string) => void;
+  /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
 }): void {
   const block = opts.parent.createDiv({ cls: "ggai-media-block" });
-  block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  const labelEl = block.createDiv({ cls: "ggai-media-label", text: opts.label });
+  markSettingRow(block, labelEl, opts.label, opts.setting);
   if (opts.sets.length === 0) {
     block.createDiv({ cls: "ggai-detail-empty", text: opts.emptyText });
     return;
@@ -340,7 +453,8 @@ export function renderHelpButton(parent: HTMLElement, help: string): void {
  *
  *  - `onChange(v)` — 슬라이더 드래그/입력 중 (라이브 저장 예약).
  *  - `onCommit()`  — release/blur (즉시 저장 flush).
- *  - `unset` — 미설정 값이면 라벨/입력/슬라이더를 흐리게(`is-unset`). 만지면 `markSet()` 이 해제.
+ *  - `unset` — 미설정 값이면 숫자 칸이 비고 "모델 기본값"이라고 적힌다(`is-unset`). 만지면 `markSet()` 이
+ *    해제하고 숫자가 들어간다. 이름은 흐리게 하지 않는다 — 잠긴 것처럼 보이기 때문이다.
  */
 export function renderSliderRow(opts: {
   parent: HTMLElement;
@@ -354,12 +468,11 @@ export function renderSliderRow(opts: {
   normalize: (raw: number) => number;
   onChange: (v: number) => void;
   onCommit: () => void;
-}): { markSet: () => void } {
+}): { markSet: () => void; labelEl: HTMLElement } {
   const row = opts.parent.createDiv({ cls: "ggai-param-row" });
 
   const labelRow = row.createDiv({ cls: "ggai-param-label-row" });
   const labelEl = labelRow.createSpan({ cls: "ggai-param-label", text: opts.label });
-  if (opts.unset) labelEl.addClass("is-unset");
 
   const valueInput = labelRow.createEl("input", {
     cls: "ggai-param-value",
@@ -368,7 +481,8 @@ export function renderSliderRow(opts: {
       min: String(opts.min),
       max: String(opts.max),
       step: String(opts.step),
-      value: opts.format(opts.value),
+      placeholder: "모델 기본값",
+      value: opts.unset ? "" : opts.format(opts.value),
     },
   }) as HTMLInputElement;
   if (opts.unset) valueInput.addClass("is-unset");
@@ -386,7 +500,6 @@ export function renderSliderRow(opts: {
   if (opts.unset) slider.addClass("is-unset");
 
   const markSet = () => {
-    labelEl.removeClass("is-unset");
     valueInput.removeClass("is-unset");
     slider.removeClass("is-unset");
   };
@@ -409,6 +522,8 @@ export function renderSliderRow(opts: {
     opts.onChange(v);
   });
   valueInput.addEventListener("change", () => {
+    // 미설정인 칸을 건드리지 않고 지나간 경우(빈 채로 포커스만 잃음) — 그대로 미설정.
+    if (valueInput.value.trim() === "" && valueInput.hasClass("is-unset")) return;
     const v = opts.normalize(Number(valueInput.value));
     valueInput.value = opts.format(v);
     slider.value = String(v);
@@ -417,5 +532,5 @@ export function renderSliderRow(opts: {
     opts.onCommit();
   });
 
-  return { markSet };
+  return { markSet, labelEl };
 }

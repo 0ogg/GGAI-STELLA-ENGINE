@@ -7,6 +7,7 @@ import { createBlankSession } from "../src/util/new-session";
 import { seedSessionTail } from "../src/session/seed-command";
 import * as newSession from "../src/util/new-session";
 import * as sessionText from "../src/util/session-text";
+import * as settingsPins from "../src/util/settings-pins";
 import * as episodeMedia from "../src/session/episode-media";
 import { SessionDocumentCache } from "../src/session/document-cache";
 
@@ -53,6 +54,7 @@ const order: string[] = [];
 const deps: Record<string, unknown> = {
   obsidian: { Notice: class {}, Platform: {} },
   "../util/new-session": newSession, "../util/session-text": sessionText,
+  "../util/settings-pins": settingsPins,
   "../session/episode-media": episodeMedia,
   "../session/seed-command": { seedSessionTail },
   "../util/uuid": { uuidv4: () => "series" },

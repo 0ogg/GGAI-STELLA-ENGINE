@@ -2,6 +2,8 @@ import { Notice } from "obsidian";
 import type StellaEnginePlugin from "../../main";
 import type { AllowedParams } from "../../services/ai-service";
 import type { PromptPresetParams } from "../../types/prompt";
+import { paramRemoteItemId } from "./remote-config";
+import { renderRemoteStar } from "./remote-star";
 import { renderCollapsibleShell, renderSliderRow } from "./setting-controls";
 
 const DEBOUNCE_MS = 50;
@@ -20,6 +22,16 @@ interface ParamSpec {
    */
   gate?: keyof AllowedParams;
 }
+
+/** 파라미터 슬라이더 목록 — 리모컨에 올릴 수 있는 항목을 만들 때도 쓴다. */
+export const PARAM_SPECS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: "temperature", label: "Temperature" },
+  { key: "topK", label: "Top K" },
+  { key: "topP", label: "Top P" },
+  { key: "minP", label: "Min P" },
+  { key: "maxContext", label: "Max Context" },
+  { key: "maxOutputTokens", label: "Max Output Tokens" },
+];
 
 const SPECS: ParamSpec[] = [
   { key: "temperature", label: "Temperature", min: 0, max: 2, step: 0.05, fallback: 1 },
@@ -62,10 +74,19 @@ export class ParamsSection {
   constructor(
     container: HTMLElement,
     private plugin: StellaEnginePlugin,
-    collapsed = false
+    collapsed = false,
+    /** bare — 머리(접기) 없이, keys 로 고른 슬라이더만. 리모컨이 쓴다. */
+    private opts: {
+      bare?: boolean;
+      keys?: readonly string[];
+      /** 슬라이더 줄을 그릴 때마다 그 줄의 이름 요소를 넘긴다(리모컨의 고정 표시용). */
+      onLabel?: (labelEl: HTMLElement) => void;
+    } = {}
   ) {
-    this.root = container.createDiv({ cls: "ggai-params-section ggai-collapsible" });
-    this.collapsed = collapsed;
+    this.root = container.createDiv({
+      cls: opts.bare ? "ggai-params-section is-bare" : "ggai-params-section ggai-collapsible",
+    });
+    this.collapsed = opts.bare ? false : collapsed;
     this.renderShell();
   }
 
@@ -82,10 +103,13 @@ export class ParamsSection {
     sessionFile: string | null,
     modelProfileId?: string | undefined
   ): void {
-    this.flush();
-    const next = params ? { ...params } : {};
-    const sameValues = paramsEqual(this.params, next);
     const sameSession = this.activeSessionFile === sessionFile;
+    // 아직 저장하지 않은 내 조작은 지금 들어온 값보다 새것이다(들어온 값은 그 조작을 저장하기 전에 읽은 것).
+    // 같은 세션이면 그 항목은 내 값을 지킨다 — 안 그러면 끄는 중인 슬라이더가 옛 값으로 다시 그려진다.
+    const unsaved = sameSession ? { ...this.pendingPatch } : {};
+    this.flush();
+    const next = { ...(params ?? {}), ...unsaved };
+    const sameValues = paramsEqual(this.params, next);
     const sameModel = this.activeModelProfileId === modelProfileId;
     this.params = next;
     this.activeSessionFile = sessionFile;
@@ -113,9 +137,15 @@ export class ParamsSection {
   // ─── render ──────────────────────────────────────────────────────────
 
   private renderShell(): void {
+    if (this.opts.bare) {
+      this.bodyEl = this.root;
+      this.render();
+      return;
+    }
     const { body, setCollapsed } = renderCollapsibleShell({
       container: this.root,
       title: "파라미터",
+      icon: "sliders-horizontal",
       bodyCls: "ggai-params-body",
       collapsed: this.collapsed,
       onToggle: (c) => (this.collapsed = c),
@@ -128,7 +158,12 @@ export class ParamsSection {
   private render(): void {
     this.bodyEl.empty();
     const allowed = this.activeAllowedParams();
-    const visible = SPECS.filter((s) => isSpecAllowed(s, allowed));
+    const keys = this.opts.keys;
+    const visible = SPECS.filter(
+      (s) => isSpecAllowed(s, allowed) && (!keys || keys.includes(s.key))
+    );
+    // 고른 슬라이더가 이 모델에 없으면 빈 채로 둔다(리모컨이 그 줄을 숨긴다).
+    if (visible.length === 0 && keys) return;
     if (visible.length === 0) {
       this.bodyEl.createDiv({
         cls: "ggai-detail-empty",
@@ -179,7 +214,7 @@ export class ParamsSection {
     // 프로필 제한으로 저장값이 잘렸으면 조용히 재저장해 다음 전송부터 반영한다.
     if (isSet && display !== stored) this.scheduleSave(spec.key, display);
 
-    renderSliderRow({
+    const row = renderSliderRow({
       parent: this.bodyEl,
       label: spec.label,
       min: effSpec.min,
@@ -196,6 +231,17 @@ export class ParamsSection {
       },
       onCommit: () => this.flush(),
     });
+    this.opts.onLabel?.(row.labelEl);
+    // 설정하는 자리(기본 탭)에서는 이름 옆에 별 — 누르면 이 슬라이더가 리모컨에 올라간다.
+    if (!this.opts.bare && row.labelEl.parentElement) {
+      const star = renderRemoteStar(
+        row.labelEl.parentElement,
+        this.plugin,
+        paramRemoteItemId(spec.key),
+        spec.label
+      );
+      row.labelEl.after(star);
+    }
   }
 
   private scheduleSave(key: keyof PromptPresetParams, value: number): void {

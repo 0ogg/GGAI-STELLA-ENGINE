@@ -1,3 +1,4 @@
+import { pickActiveSettings } from "./settings-pins";
 import type { ActiveSettings } from "../types/preset";
 import type {
   SessionMeta,
@@ -85,15 +86,9 @@ export function createBlankSession(
       favorite: false,
       rootId,
       activeLeafId,
-      modelProfileId: initial?.modelProfileId,
-      params: initial?.params ? { ...initial.params } : undefined,
-      promptSetId: initial?.promptSetId,
-      translation: initial?.translation ? { ...initial.translation } : undefined,
-      illustration: initial?.illustration ? { ...initial.illustration } : undefined,
-      summarize: initial?.summarize ? { ...initial.summarize } : undefined,
-      naiFormat: initial?.naiFormat,
-      continueAnchor: initial?.continueAnchor,
-      trimIncomplete: initial?.trimIncomplete,
+      // 새 세션은 공통값을 그대로 따라간다 — 고정한 항목 없이 시작한다(설정 스펙.md).
+      ...pickActiveSettings(initial),
+      pinnedSettings: [],
     },
     nodes,
   };

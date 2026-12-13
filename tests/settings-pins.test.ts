@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import {
+  changedSettingLeaves,
+  classifyLegacyPins,
+  followCommonSettings,
+  hydrateSessionSettings,
+  isModelSettingPath,
+  isSettingPinned,
+  overlayCommonSettings,
+  pickActiveSettings,
+  readSettingLeaf,
+  writeSettingLeaf,
+} from "../src/util/settings-pins";
+import { createBlankSession } from "../src/util/new-session";
+import type { ActiveSettings } from "../src/types/preset";
+
+// ─── 핀 판정 — 낱개 항목과 묶음 전체 ─────────────────────────────
+assert.equal(isSettingPinned(["translation.auto"], "translation.auto"), true);
+assert.equal(isSettingPinned(["translation.auto"], "translation.output"), false);
+assert.equal(isSettingPinned(["params"], "params.temperature"), true, "묶음 핀은 그 안의 모든 항목을 고정한다");
+assert.equal(isSettingPinned(["params"], "modelProfileId"), false);
+assert.equal(isSettingPinned(undefined, "modelProfileId"), false);
+
+// ─── 따라가기 — 핀이 없는 항목만 공통값이 된다 ─────────────────────
+const common: ActiveSettings = {
+  modelProfileId: "glm",
+  params: { temperature: 0.9, topP: 1 },
+  illustration: { imageProfileId: "anime", auto: false },
+  translation: { enabled: true, auto: true },
+};
+const own: ActiveSettings = {
+  modelProfileId: "gemma",
+  params: { temperature: 0.5 },
+  illustration: { imageProfileId: "watercolor", auto: true },
+};
+const effective = overlayCommonSettings(own, common, ["modelProfileId", "illustration.imageProfileId"]);
+assert.equal(effective.modelProfileId, "gemma", "고정한 글 모델은 세션 값");
+assert.equal(effective.illustration?.imageProfileId, "watercolor", "고정한 그림체는 세션 값");
+assert.equal(effective.illustration?.auto, false, "같은 묶음이어도 핀이 없는 항목은 공통값");
+assert.deepEqual(effective.params, { temperature: 0.9, topP: 1 });
+assert.deepEqual(effective.translation, { enabled: true, auto: true });
+
+// 공통값에서 사라진 항목은 따라가는 세션에서도 사라진다.
+assert.deepEqual(overlayCommonSettings({ params: { temperature: 1, minP: 0.1 } }, { params: { temperature: 1 } }, []),
+  { params: { temperature: 1 } });
+
+// ─── 옛 세션 분류 — 기준값과 다른 항목만 고정, 그래서 쓰는 값이 달라지지 않는다 ───
+const baseline: ActiveSettings = { modelProfileId: "glm", params: { temperature: 0.9 }, translation: { enabled: true } };
+const legacy: ActiveSettings = { modelProfileId: "glm", params: { temperature: 0.4 }, illustration: { enabled: true } };
+const legacyPins = classifyLegacyPins(legacy, baseline);
+assert.deepEqual([...legacyPins].sort(), ["illustration.enabled", "params.temperature", "translation.enabled"]);
+assert.deepEqual(overlayCommonSettings(legacy, baseline, legacyPins), legacy, "분류 직후에는 세션이 쓰는 값이 그대로다");
+// 그 뒤 공통 글 모델이 바뀌면 — 기준값과 같던 항목만 따라간다.
+assert.deepEqual(
+  overlayCommonSettings(legacy, { ...baseline, modelProfileId: "glm-6" }, legacyPins),
+  { ...legacy, modelProfileId: "glm-6" }
+);
+
+// ─── 불러올 때 맞춤 ──────────────────────────────────────────
+const meta: Record<string, unknown> = { id: "s", name: "n", ...JSON.parse(JSON.stringify(legacy)), memory: "keep" };
+const before = JSON.stringify(meta);
+assert.equal(hydrateSessionSettings(meta, baseline, baseline), false, "기준값 그대로면 값은 바뀌지 않는다");
+assert.deepEqual((meta.pinnedSettings as string[]).slice().sort(), [...legacyPins].sort());
+delete meta.pinnedSettings;
+assert.equal(JSON.stringify(meta), before, "핀 목록 말고는 한 글자도 바뀌지 않는다");
+// 핀 목록이 있는 세션은 그 목록을 그대로 쓴다(다시 분류하지 않는다).
+const pinned: Record<string, unknown> = { modelProfileId: "gemma", params: { temperature: 0.4 }, pinnedSettings: ["modelProfileId"] };
+assert.equal(hydrateSessionSettings(pinned, { modelProfileId: "glm-6", params: { temperature: 1 } }, baseline), true);
+assert.equal(pinned.modelProfileId, "gemma");
+assert.deepEqual(pinned.params, { temperature: 1 });
+assert.deepEqual(pinned.pinnedSettings, ["modelProfileId"]);
+// 같은 입력이면 다시 맞춰도 바뀌는 것이 없다(디스크 사본과 메모리 사본이 같아야 한다).
+const again = JSON.stringify(pinned);
+assert.equal(followCommonSettings(pinned, { modelProfileId: "glm-6", params: { temperature: 1 } }, ["modelProfileId"]), false);
+assert.equal(JSON.stringify(pinned), again);
+
+// ─── 바뀐 항목 찾기 — 묶음은 통째 교체, 낱개 undefined 는 건드리지 않음 ───────
+const changes = changedSettingLeaves(
+  { modelProfileId: "glm", translation: { enabled: true, auto: true, output: "replace" } },
+  { modelProfileId: undefined, translation: { enabled: true, auto: false } }
+);
+assert.deepEqual([...changes.entries()].sort(), [["translation.auto", false], ["translation.output", undefined]]);
+assert.equal(changedSettingLeaves({ params: { temperature: 1 } }, { params: { temperature: 1 } }).size, 0);
+assert.equal(changedSettingLeaves({ quickReply: { setIds: ["a"] } }, { quickReply: { setIds: ["a"] } }).size, 0, "배열 값도 내용으로 비교");
+
+// ─── 항목 쓰기 ─────────────────────────────────────────────
+const target: ActiveSettings = { translation: { auto: true } };
+writeSettingLeaf(target, "translation.auto", undefined);
+assert.equal(target.translation, undefined, "비게 된 묶음은 지운다");
+writeSettingLeaf(target, "illustration.lorebookIds", ["a"]);
+assert.deepEqual(readSettingLeaf(target, "illustration.lorebookIds"), ["a"]);
+writeSettingLeaf(target, "modelProfileId", "x");
+assert.equal(readSettingLeaf(target, "modelProfileId"), "x");
+
+// ─── 활성 설정만 고르기 — 독립 사본 ───────────────────────────────
+const source = { modelProfileId: "m", params: { temperature: 1 }, memory: "no", pinnedSettings: ["x"] };
+const picked = pickActiveSettings(source);
+assert.deepEqual(picked, { modelProfileId: "m", params: { temperature: 1 } });
+picked.params!.temperature = 2;
+assert.equal(source.params.temperature, 1);
+
+// ─── 새 세션 — 공통값을 그대로 받고 고정한 항목 없이 시작 ───────────────
+const fresh = createBlankSession("s", "scenario", "", { ...common, quickReply: { setIds: ["q"] }, lorebookPlus: { aiMatching: true } });
+assert.deepEqual(fresh.meta.pinnedSettings, []);
+assert.deepEqual(fresh.meta.quickReply, { setIds: ["q"] }, "모든 활성 설정 키를 받는다");
+assert.deepEqual(fresh.meta.lorebookPlus, { aiMatching: true });
+assert.equal(followCommonSettings(fresh.meta as unknown as Record<string, unknown>, common, []), true, "공통값에 없는 항목은 정리된다");
+assert.equal(fresh.meta.quickReply, undefined);
+
+// ─── 모델 항목 판별 ──────────────────────────────────────────
+assert.equal(isModelSettingPath("modelProfileId"), true);
+assert.equal(isModelSettingPath("illustration.imageProfileId"), true);
+assert.equal(isModelSettingPath("illustration.promptGenModelProfileId"), true);
+assert.equal(isModelSettingPath("lorebookPlus.autoGenModelProfileId"), true);
+assert.equal(isModelSettingPath("translation.promptId"), false);
+
+console.log("settings-pins.test: ok");

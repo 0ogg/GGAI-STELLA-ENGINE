@@ -24,6 +24,7 @@ export function renderBidirectionalConvertSettings(
     plugin,
     parent: body,
     label: "집필 변환 모델",
+    setting: "pro.modelProfileId",
     profiles: plugin.ai.listGenerationProfiles(),
     activeId: settings.pro?.modelProfileId,
     onSelect: (modelProfileId) => void patchPro(ctx, { modelProfileId }),
@@ -34,6 +35,7 @@ export function renderBidirectionalConvertSettings(
     plugin,
     parent: body,
     label: "집필 변환 프롬프트",
+    setting: "pro.promptId",
     bucket: "proConvert",
     activeId: settings.pro?.promptId,
     onSelect: (promptId) => void patchPro(ctx, { promptId }),
@@ -51,6 +53,7 @@ export function renderBidirectionalConvertSettings(
   renderNumberRow({
     parent: body,
     label: "문체 참조 첨부량(글자)",
+    setting: "pro.styleTailChars",
     value: settings.pro?.styleTailChars ?? PRO_STYLE_TAIL_CHARS_DEFAULT,
     fallback: PRO_STYLE_TAIL_CHARS_DEFAULT,
     min: 0,
@@ -63,6 +66,7 @@ export function renderBidirectionalConvertSettings(
   renderNumberRow({
     parent: body,
     label: "문체 예시 쌍 수(0=끄기)",
+    setting: "pro.stylePairs",
     value: settings.pro?.stylePairs ?? PRO_STYLE_PAIRS_DEFAULT,
     fallback: PRO_STYLE_PAIRS_DEFAULT,
     min: 0,
@@ -75,6 +79,7 @@ export function renderBidirectionalConvertSettings(
   renderEnableToggle({
     parent: body,
     label: "번역 용어집 자동 수집",
+    setting: "pro.glossaryEnabled",
     checked: settings.pro?.glossaryEnabled !== false,
     onChange: (glossaryEnabled) => void patchPro(ctx, { glossaryEnabled }),
     help:
@@ -85,6 +90,7 @@ export function renderBidirectionalConvertSettings(
   renderNumberRow({
     parent: body,
     label: "용어집 스캔 주기(짝 수)",
+    setting: "pro.glossaryInterval",
     value: settings.pro?.glossaryInterval ?? DEFAULT_GLOSSARY_INTERVAL,
     fallback: DEFAULT_GLOSSARY_INTERVAL,
     min: 1,
@@ -96,6 +102,7 @@ export function renderBidirectionalConvertSettings(
     plugin,
     parent: body,
     label: "용어집 모델",
+    setting: "pro.glossaryModelProfileId",
     profiles: plugin.ai.listGenerationProfiles(),
     activeId: settings.pro?.glossaryModelProfileId,
     onSelect: (glossaryModelProfileId) =>
@@ -106,6 +113,7 @@ export function renderBidirectionalConvertSettings(
     plugin,
     parent: body,
     label: "용어집 프롬프트",
+    setting: "pro.glossaryPromptId",
     bucket: "translationGlossary",
     activeId: settings.pro?.glossaryPromptId,
     onSelect: (glossaryPromptId) => void patchPro(ctx, { glossaryPromptId }),

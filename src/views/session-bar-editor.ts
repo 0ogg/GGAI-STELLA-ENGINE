@@ -24,6 +24,7 @@ import {
   type SessionBarFolder,
   type SessionBarLayout,
 } from "../util/session-bar-layout";
+import { placeDropLine, renderDragGrip, trackGripDrag } from "../util/grip-drag";
 import { EditGuard } from "./edit-guard";
 import { commitBarLayout, readBarLayout, type BarButtonSpec } from "./session-bottom-bar";
 
@@ -55,6 +56,8 @@ export class SessionBarEditor {
   private poolOpen = false;
   private dragging = false;
   private pendingRefresh = false;
+  /** 뜨는 패널이 아니라 설정 창 안에 제자리로 그렸는가. */
+  private inline = false;
   private guard = new EditGuard();
   private cleanup: (() => void)[] = [];
 
@@ -70,20 +73,29 @@ export class SessionBarEditor {
     return this.el != null;
   }
 
-  open(): void {
+  /**
+   * 편집 패널을 연다. mount 를 주면 뜨는 패널이 아니라 그 자리에 그대로 그린다
+   * (설정 창의 리모컨 탭 — 같은 편집기·같은 저장).
+   */
+  open(mount?: HTMLElement): void {
     if (this.el) return;
     const doc = this.anchor.ownerDocument;
-    const el = doc.body.createDiv({ cls: "ggai-bar-editor" });
+    const el = mount
+      ? mount.createDiv({ cls: "ggai-bar-editor is-inline" })
+      : doc.body.createDiv({ cls: "ggai-bar-editor" });
     this.el = el;
+    this.inline = !!mount;
 
-    const head = el.createDiv({ cls: "ggai-bar-editor-head" });
-    head.createSpan({ cls: "ggai-bar-editor-title", text: "버튼 줄 편집" });
-    const closeBtn = head.createEl("button", {
-      cls: "clickable-icon",
-      attr: { "aria-label": "닫기" },
-    });
-    setIcon(closeBtn, "x");
-    closeBtn.addEventListener("click", () => this.close());
+    if (!mount) {
+      const head = el.createDiv({ cls: "ggai-bar-editor-head" });
+      head.createSpan({ cls: "ggai-bar-editor-title", text: "버튼 줄 편집" });
+      const closeBtn = head.createEl("button", {
+        cls: "clickable-icon",
+        attr: { "aria-label": "닫기" },
+      });
+      setIcon(closeBtn, "x");
+      closeBtn.addEventListener("click", () => this.close());
+    }
 
     el.createDiv({
       cls: "ggai-bar-editor-hint",
@@ -114,6 +126,8 @@ export class SessionBarEditor {
     this.poolEl = el.createDiv({ cls: "ggai-bar-editor-pool" });
 
     this.renderAll();
+    // 제자리에 그린 편집기는 위치를 잡지 않고, 바깥을 눌러도 닫히지 않는다.
+    if (mount) return;
     this.place();
 
     const onPointerDown = (ev: PointerEvent) => {
@@ -161,7 +175,7 @@ export class SessionBarEditor {
   /** 막대가 사라졌으면(세션창을 닫음) 같이 닫고, 아니면 막대 바로 위에 붙인다. */
   private place(): void {
     const el = this.el;
-    if (!el) return;
+    if (!el || this.inline) return;
     if (!this.anchor.isConnected) {
       this.close();
       return;
@@ -302,11 +316,7 @@ export class SessionBarEditor {
         (info.isFolder ? " is-folder" : "") +
         (info.parent ? " is-child" : ""),
     });
-    const grip = row.createSpan({
-      cls: "ggai-bar-editor-grip",
-      attr: { "aria-label": "끌어서 옮기기" },
-    });
-    setIcon(grip, "grip-vertical");
+    const grip = renderDragGrip(row, setIcon);
     grip.addEventListener("pointerdown", (ev) => this.startDrag(ev, info.id, row, grip));
     this.rows.push({ el: row, ...info });
     return row;
@@ -363,57 +373,32 @@ export class SessionBarEditor {
 
   private startDrag(ev: PointerEvent, id: string, row: HTMLElement, grip: HTMLElement): void {
     const list = this.listEl;
-    if (!list || this.dragging || (ev.pointerType === "mouse" && ev.button !== 0)) return;
-    ev.preventDefault();
-    this.dragging = true;
+    if (!list || this.dragging) return;
     const draggingFolder = this.rows.find((r) => r.id === id)?.isFolder === true;
-    let slot: DropSlot | null = null;
-    row.addClass("is-dragging");
-    try {
-      grip.setPointerCapture(ev.pointerId);
-    } catch {
-      /* 캡처가 안 되는 환경에서도 문서 리스너로 계속 따라간다 */
-    }
-
-    const onMove = (move: PointerEvent) => {
-      if (move.pointerId !== ev.pointerId) return;
-      // 목록 위아래 끝에 가까우면 목록을 굴린다.
-      const box = list.getBoundingClientRect();
-      if (move.clientY < box.top + 24) list.scrollTop -= 8;
-      else if (move.clientY > box.bottom - 24) list.scrollTop += 8;
-      slot = this.slotAt(move.clientY, id, draggingFolder);
-      this.showSlot(slot);
-    };
-    const finish = (commit: boolean) => {
-      doc.removeEventListener("pointermove", onMove, true);
-      doc.removeEventListener("pointerup", onUp, true);
-      doc.removeEventListener("pointercancel", onCancel, true);
-      this.dragging = false;
-      const target = commit ? slot : null;
-      if (!target) {
-        this.renderAll();
-        return;
-      }
-      this.apply((layout) => {
-        const folder = layout.entries.find(
-          (e): e is SessionBarFolder => isBarFolder(e) && e.folder === target.parent
-        );
-        if (target.parent != null && !folder) return layout;
-        const end = folder ? folder.items.length : layout.entries.length;
-        const index = target.beforeId ? findBarEntry(layout, target.beforeId)?.index ?? end : end;
-        return moveBarEntry(layout, id, { parent: target.parent, index });
-      });
-    };
-    const onUp = (up: PointerEvent) => {
-      if (up.pointerId === ev.pointerId) finish(true);
-    };
-    const onCancel = (cancel: PointerEvent) => {
-      if (cancel.pointerId === ev.pointerId) finish(false);
-    };
-    const doc = list.ownerDocument;
-    doc.addEventListener("pointermove", onMove, true);
-    doc.addEventListener("pointerup", onUp, true);
-    doc.addEventListener("pointercancel", onCancel, true);
+    this.dragging = trackGripDrag<DropSlot>({
+      ev,
+      grip,
+      row,
+      scroller: list,
+      slotAt: (y) => this.slotAt(y, id, draggingFolder),
+      showSlot: (slot) => this.showSlot(slot),
+      finish: (target) => {
+        this.dragging = false;
+        if (!target) {
+          this.renderAll();
+          return;
+        }
+        this.apply((layout) => {
+          const folder = layout.entries.find(
+            (e): e is SessionBarFolder => isBarFolder(e) && e.folder === target.parent
+          );
+          if (target.parent != null && !folder) return layout;
+          const end = folder ? folder.items.length : layout.entries.length;
+          const index = target.beforeId ? findBarEntry(layout, target.beforeId)?.index ?? end : end;
+          return moveBarEntry(layout, id, { parent: target.parent, index });
+        });
+      },
+    });
   }
 
   /**
@@ -440,26 +425,20 @@ export class SessionBarEditor {
     const list = this.listEl;
     if (!list) return;
     for (const row of this.rows) row.el.toggleClass("is-drop-into", slot.into === true && row.id === slot.parent);
-    if (!this.lineEl || !this.lineEl.isConnected) {
-      this.lineEl = list.createDiv({ cls: "ggai-bar-editor-line" });
-    }
-    const line = this.lineEl;
     if (slot.into) {
-      line.style.display = "none";
+      if (this.lineEl) this.lineEl.style.display = "none";
       return;
     }
-    const listTop = list.getBoundingClientRect().top - list.scrollTop;
-    let top: number;
+    let y: number;
     if (slot.beforeId) {
       const row = this.rows.find((r) => r.id === slot.beforeId);
       if (!row) return;
-      top = row.el.getBoundingClientRect().top - listTop;
+      y = row.el.getBoundingClientRect().top;
     } else {
       const last = this.rows[this.rows.length - 1];
-      top = last ? last.el.getBoundingClientRect().bottom - listTop : 0;
+      y = last ? last.el.getBoundingClientRect().bottom : list.getBoundingClientRect().top - list.scrollTop;
     }
-    line.style.display = "";
-    line.style.top = `${Math.round(top) - 1}px`;
-    line.toggleClass("is-child", slot.parent != null);
+    this.lineEl = placeDropLine(list, this.lineEl, y);
+    this.lineEl.toggleClass("is-child", slot.parent != null);
   }
 }

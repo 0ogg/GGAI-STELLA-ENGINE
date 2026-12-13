@@ -2,16 +2,11 @@ import { ItemView, WorkspaceLeaf, setIcon } from "obsidian";
 import { VIEW_TYPE_DETAIL } from "../constants";
 import type StellaEnginePlugin from "../main";
 import type { SessionChangeDetail } from "../state/store";
-import type { ActiveSettings } from "../types/preset";
 import { BranchSection } from "./detail/branch-section";
-import { ExpandSection, type ExpandSectionUiState } from "./detail/expand-section";
-import { ModelSection } from "./detail/model-section";
-import { ParamsSection } from "./detail/params-section";
-import { PresetSection } from "./detail/preset-section";
-import {
-  PromptsSection,
-  type PromptsSectionUiState,
-} from "./detail/prompts-section";
+import { RemoteSection } from "./detail/remote-section";
+import { REMOTE_CHANGED } from "./detail/remote-config";
+import { BASIC_OPTIONS_CHANGED } from "./detail/basic-options";
+import { BasicPane, type BasicPaneUiState } from "./detail/basic-pane";
 import {
   ScenarioSection,
   type ScenarioSectionUiState,
@@ -31,13 +26,6 @@ import { isSessionHostView } from "./session-host";
 
 type DetailTab = "basic" | "scenario" | "branch" | "expand";
 
-interface BasicTabUiState {
-  presetCollapsed?: boolean;
-  modelCollapsed?: boolean;
-  paramsCollapsed?: boolean;
-  prompts?: Partial<PromptsSectionUiState>;
-}
-
 export class DetailView extends ItemView {
   private activeSessionFile: string | null = null;
   private activeTab: DetailTab = "basic";
@@ -51,17 +39,15 @@ export class DetailView extends ItemView {
   };
   private tabContentEl!: HTMLElement;
 
-  private presetSection: PresetSection | null = null;
-  private modelSection: ModelSection | null = null;
-  private paramsSection: ParamsSection | null = null;
-  private promptsSection: PromptsSection | null = null;
+  /** 기본 탭 — 프리셋·모델·파라미터·프롬프트·보조 프롬프트 묶음(설정 창의 기본 탭과 같은 것). */
+  private basicPane: BasicPane | null = null;
   private scenarioSection: ScenarioSection | null = null;
   private branchSection: BranchSection | null = null;
-  private expandSection: ExpandSection | null = null;
+  /** 리모컨 탭 — 옛 확장 탭 자리(탭 id 는 저장값 호환을 위해 "expand" 그대로). */
+  private remoteSection: RemoteSection | null = null;
 
-  private basicUiState: BasicTabUiState = {};
+  private basicUiState: BasicPaneUiState = {};
   private scenarioUiState: Partial<ScenarioSectionUiState> = {};
-  private expandUiState: Partial<ExpandSectionUiState> = {};
   private tabScrollTop: Record<DetailTab, number> = {
     basic: 0,
     scenario: 0,
@@ -91,9 +77,9 @@ export class DetailView extends ItemView {
   /** visibilitychange 핸들러 — 모바일 백그라운드 진입 시 모든 펜딩 저장. */
   private visibilityHandler = () => {
     if (document.visibilityState === "hidden") {
-      this.paramsSection?.flush();
+      void this.basicPane?.flush();
+      this.remoteSection?.flush();
       this.scenarioSection?.flush();
-      void this.promptsSection?.flush();
     } else {
       void this.refreshVisibleSectionsFromDisk();
     }
@@ -106,12 +92,10 @@ export class DetailView extends ItemView {
 
     this.activeTab = this.plugin.data.lastDetailTab ?? "basic";
     this.basicUiState =
-      (this.plugin.data.detailUi?.basic as BasicTabUiState) ?? {};
+      (this.plugin.data.detailUi?.basic as BasicPaneUiState) ?? {};
     this.scenarioUiState =
       (this.plugin.data.detailUi?.scenario as Partial<ScenarioSectionUiState>) ??
       {};
-    this.expandUiState =
-      (this.plugin.data.detailUi?.expand as Partial<ExpandSectionUiState>) ?? {};
     this.activeSessionFile = this.captureActiveSessionFile();
 
     this.renderShell(root as HTMLElement);
@@ -119,9 +103,9 @@ export class DetailView extends ItemView {
     document.addEventListener("visibilitychange", this.visibilityHandler);
     this.registerDomEvent(window, "blur", () => {
       this.captureVisibleUiState();
-      this.paramsSection?.flush();
+      void this.basicPane?.flush();
+      this.remoteSection?.flush();
       this.scenarioSection?.flush();
-      void this.promptsSection?.flush();
     });
     this.registerDomEvent(window, "focus", () => void this.refreshVisibleSectionsFromDisk());
 
@@ -150,13 +134,16 @@ export class DetailView extends ItemView {
     // 프리셋 변경(다른 곳에서 저장 / 외부 편집기) 구독
     this.registerEvent(
       this.plugin.store.on("presets-changed", () => {
-        void this.presetSection?.refresh();
+        void this.basicPane?.refreshPresets();
+        void this.remoteSection?.refresh();
       })
     );
     // 프롬프트 세트 목록/내용 변경
     this.registerEvent(
       this.plugin.store.on("prompt-presets-changed", () => {
-        void this.promptsSection?.refresh();
+        void this.basicPane?.refreshPrompts();
+        // 프롬프트 항목의 이름·켜짐이 바뀌었을 수 있다 — 리모컨의 그 줄을 다시 만든다.
+        void this.remoteSection?.refresh();
       })
     );
     // 활성 세션이 바뀐 경우 (같은 세션 뷰 leaf 안의 setState 전환 포함 — active-leaf-change 가
@@ -174,20 +161,16 @@ export class DetailView extends ItemView {
         }
       })
     );
-    // 현재 세션의 요약(summaries.json)이 바뀌면 요약 패널만 다시 그려 "현재 요약 컨텍스트" 갱신.
+    // 랜덤 순환·보조 프롬프트를 설정 창의 기본 탭에서 바꿨다.
     this.registerEvent(
-      this.plugin.store.on("session-summaries-changed", (file: string) => {
-        if (file === this.activeSessionFile) {
-          this.expandSection?.refreshPanel("stella:summary");
-        }
-      })
+      this.plugin.store.on(BASIC_OPTIONS_CHANGED, () => this.basicPane?.refreshOptions())
     );
-    // 확장 탭 설정 패널이 등록/해제되면(외부 플러그인 포함) 패널 목록을 다시 구성.
-    this.registerEvent(
-      this.plugin.store.on("settings-panels-changed", () => {
-        if (this.activeTab === "expand") this.expandSection?.rebuildPanels();
-      })
-    );
+    // 리모컨에 올린 것·순서가 바뀌었거나, 확장이 켜지고 꺼져 올릴 수 있는 항목이 달라졌다.
+    for (const name of [REMOTE_CHANGED, "settings-panels-changed", "extensions-changed"]) {
+      this.registerEvent(
+        this.plugin.store.on(name, () => void this.remoteSection?.refresh())
+      );
+    }
     // 활성 세션 메타가 외부에서 갱신된 경우
     this.registerEvent(
       this.plugin.store.on(
@@ -199,7 +182,7 @@ export class DetailView extends ItemView {
             // 활성 설정만 바뀜 — 섹션 DOM 을 부수지 않고 값만 제자리 동기화.
             // (구 동작: 현재 탭 전체 refresh → 설정 하나에 모든 섹션이 깔짝거림)
             void this.refreshActiveSettings();
-            if (this.activeTab === "expand") void this.expandSection?.refresh();
+            void this.remoteSection?.refresh();
             return;
           }
           this.reloadActiveSessionFile(file, true);
@@ -238,9 +221,8 @@ export class DetailView extends ItemView {
     // Core 프로필 목록 변경 → model 섹션 갱신 + params 섹션도 (allowedParams 변경 가능).
     this.registerEvent(
       this.plugin.ai.on("profiles-changed", () => {
-      this.modelSection?.refresh();
-      this.expandSection?.refreshModels();
-      void this.refreshActiveSettings();
+      this.basicPane?.refreshModels();
+      void this.remoteSection?.refresh();
     })
     );
   }
@@ -248,9 +230,9 @@ export class DetailView extends ItemView {
   async onClose(): Promise<void> {
     document.removeEventListener("visibilitychange", this.visibilityHandler);
     this.captureVisibleUiState();
-    this.paramsSection?.flush();
+    this.remoteSection?.flush();
     this.scenarioSection?.flush();
-    await this.promptsSection?.flush();
+    await this.basicPane?.flush();
   }
 
   // ─── 렌더 ────────────────────────────────────────────────────────────
@@ -271,7 +253,7 @@ export class DetailView extends ItemView {
     });
     this.tabHeaderEls.expand = tabs.createDiv({
       cls: "ggai-detail-tab",
-      text: "확장",
+      text: "리모컨",
     });
     this.tabHeaderEls.basic.addEventListener("click", () =>
       void this.setTab("basic")
@@ -299,53 +281,31 @@ export class DetailView extends ItemView {
       el.toggleClass("is-active", this.activeTab === tab);
       el.toggleClass(
         "is-disabled",
-        (tab === "scenario" || tab === "branch" || tab === "expand") && sessionMissing
+        // 리모컨은 세션이 없어도 쓴다 — 그때는 공통값을 고친다.
+        (tab === "scenario" || tab === "branch") && sessionMissing
       );
     }
   }
 
   private renderTabContent(): void {
     this.tabContentEl.empty();
-    this.presetSection = null;
-    this.modelSection = null;
-    this.paramsSection = null;
-    this.promptsSection = null;
+    this.basicPane = null;
     this.scenarioSection = null;
     this.branchSection = null;
-    this.expandSection = null;
+    this.remoteSection?.flush();
+    this.remoteSection = null;
 
     if (this.activeTab === "basic") {
-      this.presetSection = new PresetSection(
+      this.basicPane = new BasicPane(
         this.tabContentEl,
         this.plugin,
         this.activeSessionFile,
-        () => void this.refreshActiveSettings(),
-        this.basicUiState.presetCollapsed
-      );
-      this.modelSection = new ModelSection(
-        this.tabContentEl,
-        this.plugin,
-        () => void this.refreshActiveSettings(),
-        this.basicUiState.modelCollapsed
-      );
-      this.paramsSection = new ParamsSection(
-        this.tabContentEl,
-        this.plugin,
-        this.basicUiState.paramsCollapsed
-      );
-      this.promptsSection = new PromptsSection(
-        this.tabContentEl,
-        this.plugin,
-        this.activeSessionFile,
-        this.basicUiState.prompts
+        this.basicUiState,
+        () => void this.refreshActiveSettings()
       );
       this.renderCollapseAllFooter("basic");
       const seq = this.reloadSeq;
-      void Promise.all([
-        this.presetSection.load(),
-        this.promptsSection.load(),
-        this.refreshActiveSettings(),
-      ]).finally(() => this.scheduleRestoreScroll("basic", seq));
+      void this.basicPane.load().finally(() => this.scheduleRestoreScroll("basic", seq));
       this.scheduleRestoreScroll("basic", seq);
       return;
     }
@@ -366,19 +326,15 @@ export class DetailView extends ItemView {
     }
 
     if (this.activeTab === "expand") {
-      this.expandSection = new ExpandSection(
+      this.remoteSection = new RemoteSection(
         this.tabContentEl,
         this.plugin,
-        this.activeSessionFile,
-        this.expandUiState
+        this.activeSessionFile
       );
       const seq = this.reloadSeq;
-      void this.expandSection
+      void this.remoteSection
         .load()
-        .finally(() => {
-          this.renderCollapseAllFooter("expand");
-          this.scheduleRestoreScroll("expand", seq);
-        });
+        .finally(() => this.scheduleRestoreScroll("expand", seq));
       return;
     }
 
@@ -403,7 +359,7 @@ export class DetailView extends ItemView {
    * 접고 원하는 항목만 펼쳐 본다. 접힘 상태는 기존 detailUi 경로로 영속된다.
    */
   private renderCollapseAllFooter(tab: DetailTab): void {
-    // 시나리오/확장 탭은 세션이 없으면 빈 안내만 뜨므로 접기 버튼을 두지 않는다.
+    // 시나리오 탭은 세션이 없으면 빈 안내만 뜨므로 접기 버튼을 두지 않는다.
     if (tab !== "basic" && !this.activeSessionFile) return;
     const footer = this.tabContentEl.createDiv({
       cls: "ggai-detail-collapse-footer",
@@ -429,25 +385,15 @@ export class DetailView extends ItemView {
 
   private setAllCollapsed(tab: DetailTab, v: boolean): void {
     if (tab === "basic") {
-      this.presetSection?.setCollapsed(v);
-      this.modelSection?.setCollapsed(v);
-      this.paramsSection?.setCollapsed(v);
-      this.promptsSection?.setCollapsed(v);
+      this.basicPane?.setAllCollapsed(v);
     } else if (tab === "scenario") {
       this.scenarioSection?.setCollapsed(v);
-    } else if (tab === "expand") {
-      this.expandSection?.setCollapsed(v);
     }
   }
 
   private areAllCollapsed(tab: DetailTab): boolean {
     if (tab === "basic") {
-      return (
-        (this.presetSection?.isCollapsed() ?? true) &&
-        (this.modelSection?.isCollapsed() ?? true) &&
-        (this.paramsSection?.isCollapsed() ?? true) &&
-        (this.promptsSection?.getUiState().collapsed ?? true)
-      );
+      return this.basicPane?.areAllCollapsed() ?? true;
     }
     if (tab === "scenario") {
       const s = this.scenarioSection?.getUiState();
@@ -458,18 +404,15 @@ export class DetailView extends ItemView {
         s.seriesCollapsed
       );
     }
-    if (tab === "expand") {
-      return this.expandSection?.isAllCollapsed() ?? false;
-    }
     return false;
   }
 
   private async setTab(next: DetailTab): Promise<void> {
     if (this.activeTab === next) return;
     this.captureVisibleUiState();
-    this.paramsSection?.flush();
+    void this.basicPane?.flush();
+    this.remoteSection?.flush();
     this.scenarioSection?.flush();
-    void this.promptsSection?.flush();
     this.activeTab = next;
     this.renderTabHeaders();
     this.renderTabContent();
@@ -483,39 +426,7 @@ export class DetailView extends ItemView {
     if (captured && captured !== this.activeSessionFile) {
       this.reloadActiveSessionFile(captured);
     }
-    const seq = this.reloadSeq;
-    const settings: ActiveSettings = await this.plugin.resolveActiveSettings(
-      this.activeSessionFile
-    );
-    if (seq !== this.reloadSeq) return;
-    this.modelSection?.setActive(settings.modelProfileId, this.activeSessionFile);
-    // params 섹션은 활성 모델의 allowedParams 게이트를 적용해야 하므로 모델 id 도 주입.
-    this.paramsSection?.setActive(
-      settings.params,
-      this.activeSessionFile,
-      settings.modelProfileId
-    );
-    void this.promptsSection?.syncActiveSettings(
-      settings.promptSetId,
-      settings.naiFormat,
-      settings.continueAnchor,
-      settings.trimIncomplete
-    );
-    void this.updateChatSessionClass();
-  }
-
-  /** 활성 세션이 챗이면 루트 클래스 토글 — 소설 전용 항목(이음새 보정 등)을 CSS 로 숨긴다. */
-  private async updateChatSessionClass(): Promise<void> {
-    let isChat = false;
-    if (this.activeSessionFile) {
-      try {
-        const session = await this.plugin.store.getSession(this.activeSessionFile);
-        isChat = session?.meta.mode === "chat";
-      } catch {
-        isChat = false;
-      }
-    }
-    this.containerEl.toggleClass("ggai-detail-chat-session", isChat);
+    await this.basicPane?.refreshActiveSettings();
   }
 
   private async refreshVisibleSectionsFromDisk(): Promise<void> {
@@ -531,9 +442,9 @@ export class DetailView extends ItemView {
     const sameSession = next === this.activeSessionFile;
     if (!force && sameSession) return;
     this.captureVisibleUiState();
-    this.paramsSection?.flush();
+    void this.basicPane?.flush();
+    this.remoteSection?.flush();
     this.scenarioSection?.flush();
-    void this.promptsSection?.flush();
     this.activeSessionFile = next;
     this.reloadSeq++;
     this.renderTabHeaders();
@@ -550,25 +461,11 @@ export class DetailView extends ItemView {
     if (this.tabContentEl) {
       this.tabScrollTop[this.activeTab] = this.tabContentEl.scrollTop;
     }
-    if (this.activeTab === "basic") {
-      if (this.presetSection) {
-        this.basicUiState.presetCollapsed = this.presetSection.isCollapsed();
-      }
-      if (this.modelSection) {
-        this.basicUiState.modelCollapsed = this.modelSection.isCollapsed();
-      }
-      if (this.paramsSection) {
-        this.basicUiState.paramsCollapsed = this.paramsSection.isCollapsed();
-      }
-      if (this.promptsSection) {
-        this.basicUiState.prompts = this.promptsSection.getUiState();
-      }
+    if (this.activeTab === "basic" && this.basicPane) {
+      this.basicUiState = this.basicPane.getUiState();
     }
     if (this.activeTab === "scenario" && this.scenarioSection) {
       this.scenarioUiState = this.scenarioSection.getUiState();
-    }
-    if (this.activeTab === "expand" && this.expandSection) {
-      this.expandUiState = this.expandSection.getUiState();
     }
     this.persistUiStateIfChanged();
   }
@@ -579,7 +476,6 @@ export class DetailView extends ItemView {
     const detailUi = {
       basic: this.basicUiState as Record<string, unknown>,
       scenario: this.scenarioUiState as Record<string, unknown>,
-      expand: this.expandUiState as Record<string, unknown>,
     };
     const json = JSON.stringify(detailUi);
     if (json === this.lastUiStateJson) return;
@@ -590,11 +486,9 @@ export class DetailView extends ItemView {
   private async refreshVisibleSections(): Promise<void> {
     const seq = this.reloadSeq;
     if (this.activeTab === "basic") {
-      this.presetSection?.setActiveSessionFile(this.activeSessionFile);
-      this.promptsSection?.setActiveSessionFile(this.activeSessionFile);
+      this.basicPane?.setSessionFile(this.activeSessionFile);
       await Promise.all([
-        this.presetSection?.refresh() ?? Promise.resolve(),
-        this.promptsSection?.refresh() ?? Promise.resolve(),
+        this.basicPane?.refreshLists() ?? Promise.resolve(),
         this.refreshActiveSettings(),
       ]);
     } else if (this.activeTab === "scenario") {
@@ -610,11 +504,11 @@ export class DetailView extends ItemView {
       }
       await this.branchSection.refresh();
     } else if (this.activeTab === "expand") {
-      if (!this.expandSection) {
+      if (!this.remoteSection) {
         this.renderTabContent();
         return;
       }
-      await this.expandSection.refresh();
+      await this.remoteSection.refresh();
     }
     this.scheduleRestoreScroll(this.activeTab, seq);
   }

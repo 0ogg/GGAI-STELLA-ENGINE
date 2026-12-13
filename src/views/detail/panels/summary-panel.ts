@@ -31,6 +31,7 @@ export function createSummarySettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "요약 사용",
+        setting: "summarize.enabled",
         checked: settings.summarize?.enabled === true,
         onChange: (enabled) => void patchSummarize(ctx, { enabled }),
       });
@@ -39,6 +40,7 @@ export function createSummarySettingsPanel(): SettingsPanel {
         plugin,
         parent: body,
         label: "모델",
+        setting: "summarize.modelProfileId",
         profiles: plugin.ai.listGenerationProfiles(),
         activeId: settings.summarize?.modelProfileId,
         onSelect: (modelProfileId) => void patchSummarize(ctx, { modelProfileId }),
@@ -49,6 +51,7 @@ export function createSummarySettingsPanel(): SettingsPanel {
         plugin,
         parent: body,
         label: "프롬프트",
+        setting: "summarize.promptId",
         bucket: "summary",
         activeId: settings.summarize?.promptId,
         onSelect: (promptId) => void patchSummarize(ctx, { promptId }),
@@ -66,6 +69,7 @@ export function createSummarySettingsPanel(): SettingsPanel {
       renderNumberRow({
         parent: body,
         label: "요약 주기(생성 횟수)",
+        setting: "summarize.threshold",
         value: settings.summarize?.threshold ?? DEFAULT_SUMMARY_THRESHOLD,
         fallback: DEFAULT_SUMMARY_THRESHOLD,
         min: 1,
@@ -79,6 +83,7 @@ export function createSummarySettingsPanel(): SettingsPanel {
       renderNumberRow({
         parent: body,
         label: "원본 유지 개수(그 앞은 자동 압축, 0=안 함)",
+        setting: "summarize.keepRecent",
         value: settings.summarize?.keepRecent ?? DEFAULT_SUMMARY_KEEP_RECENT,
         fallback: DEFAULT_SUMMARY_KEEP_RECENT,
         min: 0,
@@ -92,6 +97,7 @@ export function createSummarySettingsPanel(): SettingsPanel {
       renderNumberRow({
         parent: body,
         label: "요약 최대 토큰(넘으면 압축, 0=안 함)",
+        setting: "summarize.maxTokens",
         value: settings.summarize?.maxTokens ?? 0,
         fallback: 0,
         min: 0,
@@ -104,6 +110,7 @@ export function createSummarySettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "지난 이야기는 앞쪽에 따로 배치",
+        setting: "summarize.splitPlacement",
         checked: settings.summarize?.splitPlacement === true,
         help:
           "지난 사건 목록은 본문이 시작되기 전(로어북 뒤)에 두고, 현재 상황만 본문 끝 근처에 넣습니다. " +
@@ -118,6 +125,7 @@ export function createSummarySettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "본문에 남아 있는 구간은 요약에서 빼기",
+        setting: "summarize.skipVisibleBody",
         checked: settings.summarize?.skipVisibleBody === true,
         help:
           "요약한 대목이 이번에 보내는 본문에도 통째로 들어 있으면, 그 부분의 사건 요약은 빼고 보냅니다. " +

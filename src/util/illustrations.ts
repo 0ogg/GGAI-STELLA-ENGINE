@@ -10,7 +10,7 @@ import type {
   IllustrationVariantKind,
   SessionIllustrations,
 } from "../types/media";
-import type { IllustrationOutputPosition } from "../types/preset";
+import type { IllustrationOutputPosition, IllustrationSize } from "../types/preset";
 import { uuidv4 } from "./uuid";
 import { hasNsfwTag } from "./dashboard-content-safety";
 import { illustrationEntryPolicy } from "../session/media-policy";
@@ -31,6 +31,35 @@ export function resolveIllustrationOutput(
   output: string | undefined | null
 ): IllustrationOutputPosition {
   return output === "panel" || output === "top" ? "panel" : "inline";
+}
+
+/**
+ * 삽화 크기 선택지 — Core 그림 모델 프로필 편집 창의 크기 프리셋과 같은 세 가지(가로·세로·정사각).
+ * "profile"(화면 이름 "기본")은 크기를 보내지 않는다(프로필에 적힌 크기 그대로).
+ */
+export const ILLUSTRATION_SIZE_OPTIONS: Array<{
+  id: IllustrationSize;
+  label: string;
+  width?: number;
+  height?: number;
+}> = [
+  { id: "profile", label: "기본" },
+  { id: "landscape", label: "가로", width: 1216, height: 832 },
+  { id: "portrait", label: "세로", width: 832, height: 1216 },
+  { id: "square", label: "정사각", width: 1024, height: 1024 },
+];
+
+/** 저장된 값 → 선택지 id. 모르는 값·생략은 profile. */
+export function resolveIllustrationSize(size: string | undefined | null): IllustrationSize {
+  return ILLUSTRATION_SIZE_OPTIONS.find((option) => option.id === size)?.id ?? "profile";
+}
+
+/** 그림 요청에 덮어 보낼 크기(Core `paramsOverride`). profile 이면 undefined — 아무것도 덮지 않는다. */
+export function illustrationSizeOverride(
+  size: string | undefined | null
+): { width: number; height: number } | undefined {
+  const option = ILLUSTRATION_SIZE_OPTIONS.find((o) => o.id === resolveIllustrationSize(size));
+  return option?.width && option.height ? { width: option.width, height: option.height } : undefined;
 }
 
 /** 노드의 현재 active 삽화 variant (없으면 null). */

@@ -1,13 +1,8 @@
 import {
-  AbstractInputSuggest,
-  App,
   Notice,
   Platform,
   Plugin,
-  PluginSettingTab,
-  Setting,
   TFile,
-  TFolder,
   WorkspaceLeaf,
 } from "obsidian";
 import {
@@ -54,23 +49,26 @@ import type { RepetitionSettings } from "./util/repetition";
 import type { DashboardNsfwProtection } from "./util/dashboard-content-safety";
 import { registerTranslationExtension } from "./extensions/translation-extension";
 import { registerIllustrationExtension } from "./extensions/illustration-extension";
-import {
-  canVibrate,
-  getOsNotificationStatus,
-  playNotifySound,
-  playNotifyVibration,
-  registerNotificationExtension,
-  requestAndTestOsNotification,
-  sendTestWebhookPush,
-  type OsNotificationStatus,
-} from "./extensions/notification-extension";
+import { registerNotificationExtension } from "./extensions/notification-extension";
 import { StellaStore } from "./state/store";
+import { StellaSettingTab, type StellaSettingsTarget } from "./settings/settings-tab";
+import { REMOTE_CHANGED } from "./views/detail/remote-config";
+import { syncRemoteStars } from "./views/detail/remote-star";
 import { createRegexSettingsPanel } from "./views/detail/panels/regex-panel";
 import { createLorebookPlusSettingsPanel } from "./views/detail/panels/lorebook-plus-panel";
 import type { ActiveSettings, MediaPromptLibrary, StellaPreset } from "./types/preset";
 import type { RegexExtensionTarget, RegexScript } from "./types/regex";
 import type { StellaUserProfile } from "./types/user";
 import { ACTIVE_SETTINGS_KEYS, copyActiveSettingValue, presetToActiveSettings } from "./types/preset";
+import {
+  changedSettingLeaves,
+  isModelSettingPath,
+  isSettingPinned,
+  normalizeSettingPins,
+  pickActiveSettings,
+  readSettingLeaf,
+  writeSettingLeaf,
+} from "./util/settings-pins";
 import {
   buildDefaultPromptPreset,
   buildNovelAIDefaultPromptPreset,
@@ -137,7 +135,15 @@ import type { SessionListItem } from "./util/scan-sessions";
  *  - lastDetailTab: 우측 detail view 의 마지막 활성 탭.
  */
 export interface StellaPluginData {
+  /** 공통값 — 모든 세션이 따라가는 활성 설정. 세션에 고정(핀)한 항목만 세션 값이 따로 있다. */
   current?: ActiveSettings;
+  /**
+   * 공통값·핀 방식으로 넘어온 시점의 공통값 사본. 그 전에 만든 세션(핀 목록이 없는 세션)은
+   * 이 값과 다른 항목만 고정된 것으로 분류된다. 한 번 적고 바꾸지 않는다.
+   */
+  settingsPinBaseline?: ActiveSettings;
+  /** 설정 리모컨 — 별을 찍어 올린 항목 id(순서 = 표시 순서). 없으면 기본 구성. */
+  remote?: { items?: string[] };
   mediaPrompts?: MediaPromptLibrary;
   /** 챗 첨부 이미지 반응 프롬프트. 미지정이면 내장 영어 기본값. */
   chatImageReactionPromptId?: string;
@@ -159,6 +165,7 @@ export interface StellaPluginData {
   illustrationRegexSeeded?: boolean;
   /** @deprecated R4e 이전 의미. */
   lastActivePromptPresetId?: string;
+  /** "expand" = 리모컨 탭(옛 확장 탭 자리 — 저장된 값을 그대로 쓰려고 이름을 유지한다). */
   lastDetailTab?: "basic" | "scenario" | "branch" | "expand";
   /** 좌측 사이드바의 마지막 활성 탭 (L3a). */
   lastSidebarTab?: "scenario" | "user" | "lorebook";
@@ -345,6 +352,7 @@ export default class StellaEnginePlugin extends Plugin {
   variables!: VariablesService;
   /** 확장 탭 설정 패널 레지스트리. 내장/외부 패널 모두 `registerSettingsPanel()` 로 등록. */
   settingsPanels!: SettingsPanelRegistry;
+  private settingTab: StellaSettingTab | null = null;
   private sessionPresentations = new SessionPresentationRegistry();
   private sessionViewConnections = new Set<SessionViewConnection>();
   private sessionViewApiClosed = false;
@@ -359,6 +367,11 @@ export default class StellaEnginePlugin extends Plugin {
   async onload(): Promise<void> {
     // 0. 영속 데이터
     this.data = ((await this.loadData()) as StellaPluginData) ?? {};
+    // 공통값·세션 고정(설정 스펙.md) — 넘어온 시점의 공통값을 한 번 적어 둔다.
+    if (this.data.settingsPinBaseline === undefined) {
+      this.data.settingsPinBaseline = pickActiveSettings(this.data.current);
+      await this.saveData(this.data);
+    }
     // 저장된 데이터가 전혀 없으면 처음 설치한 상태 — 최초 1회 온보딩(대시보드 자동 오픈) 트리거.
     const isFreshInstall = Object.keys(this.data).length === 0;
     this.applyToolbarBottomGap();
@@ -375,6 +388,12 @@ export default class StellaEnginePlugin extends Plugin {
 
     // 2. Store — view 팩토리가 호출되기 전에 만들어야 한다.
     this.store = new StellaStore(this.app.vault);
+    this.store.setSessionSettingsSource(() => ({
+      common: this.data.current ?? {},
+      baseline: this.data.settingsPinBaseline,
+    }));
+    // 리모컨에 올린 것이 바뀌면 화면에 떠 있는 모든 별을 맞춘다(별은 여러 화면에 흩어져 있다).
+    this.registerEvent(this.store.on(REMOTE_CHANGED, () => syncRemoteStars(this)));
     const failedSessionNotices = new Map<string, Notice>();
     this.registerEvent(
       this.store.on("session-save-failed", (file: string) => {
@@ -476,6 +495,12 @@ export default class StellaEnginePlugin extends Plugin {
     // 3. AI service (Core 미설치 시에도 객체는 만들고 isAvailable=false)
     this.ai = new AIService(this.app);
     this.ai.start();
+    // 프로필 목록이 바뀌면 — 지워진 모델에 고정돼 있던 세션은 공통 설정으로 돌린다.
+    this.registerEvent(
+      this.ai.on("profiles-changed", () =>
+        void this.releaseDeadModelPins(this.getActiveOrLastSessionFile())
+      )
+    );
     this.translation = new TranslationService(this);
     this.summary = new SummaryService(this);
     this.illustration = new IllustrationService(this);
@@ -497,7 +522,8 @@ export default class StellaEnginePlugin extends Plugin {
     // 내장 확장 등록 — 켜져 있는 것만 꽂는다(설정 '확장' 탭에서 끈 것은 제외).
     // 외부 플러그인도 같은 API 로 꽂는다.
     this.applyExtensions();
-    this.addSettingTab(new StellaSettingTab(this.app, this));
+    this.settingTab = new StellaSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
 
     // 4. View 등록 (plugin 인스턴스 주입 — view 가 store/ai 접근)
     this.sessionViewApiClosed = false;
@@ -1038,8 +1064,10 @@ export default class StellaEnginePlugin extends Plugin {
   }
 
   /**
-   * 활성 설정 부분 갱신 (값이 undefined 면 그 키는 건드리지 않음).
-   * 세션 있으면 세션 메타에, 없으면 PluginData.current 에 박는다.
+   * 활성 설정 부분 갱신 (낱개 키는 undefined 면 건드리지 않고, 묶음 키는 통째 교체).
+   *
+   * 값은 공통 하나(`PluginData.current`)다 — 바뀐 항목은 공통값에 쓰고, 메모리에 올라온 모든
+   * 세션이 따라온다. 대상 세션에 고정(핀)된 항목만 그 세션에만 쓴다 (설정 스펙.md).
    * 값이 실제로 바뀔 때만 저장·방송한다 (no-op 저장이 전 뷰 재렌더를 유발하던 문제).
    * opts.origin 은 발신 뷰 토큰 — session-changed 에 실려 자기 에코 구분에 쓰인다.
    */
@@ -1048,21 +1076,116 @@ export default class StellaEnginePlugin extends Plugin {
     sessionFile: string | null,
     opts?: { origin?: string }
   ): Promise<void> {
-    if (sessionFile) {
-      const session = await this.store.getSession(sessionFile);
-      if (!session) return;
-      if (activeSettingsPatchChanges(session.meta, patch)) {
-        this.store.patchSessionActiveSettings(session, patch);
-        await this.store.saveSession(sessionFile, session, {
-          kinds: ["settings"],
-          origin: opts?.origin,
-        });
+    const session = sessionFile ? await this.store.getSession(sessionFile) : null;
+    if (sessionFile && !session) return;
+    // 여기부터 파일 저장 전까지는 기다림 없이 한 번에 한다 — 메모리의 공통값과 세션을 같은 순간에 바꾼다.
+    // 사이에 기다림이 끼면, 저장이 겹칠 때(슬라이더를 끄는 중) 늦게 도착한 옛 공통값이 세션의 새 값을 되돌린다.
+    const common = this.data.current ?? {};
+    const commonChanges = changedSettingLeaves(common, patch);
+    let sessionChanged = false;
+    if (session) {
+      const pins = session.meta.pinnedSettings;
+      for (const path of [...commonChanges.keys()]) {
+        if (isSettingPinned(pins, path)) commonChanges.delete(path);
+      }
+      const sessionChanges = changedSettingLeaves(pickActiveSettings(session.meta), patch);
+      if (sessionChanges.size > 0) {
+        this.store.writeSessionSettingLeaves(session, sessionChanges);
+        sessionChanged = true;
       }
     }
-    if (activeSettingsPatchChanges(this.data.current ?? {}, patch)) {
-      const current = { ...(this.data.current ?? {}) };
-      applyActiveSettingsPatch(current, patch);
-      await this.savePluginData({ current });
+    if (commonChanges.size > 0) {
+      // 얕은 사본에 바뀐 항목만 쓴다 — 모르는 키(옛 버전·다른 버전이 남긴 것)를 지우지 않는다.
+      const current: ActiveSettings = { ...common };
+      for (const [path, value] of commonChanges) writeSettingLeaf(current, path, value);
+      this.data.current = current;
+      this.store.syncCommonSettings({ origin: opts?.origin });
+    }
+    // 파일 저장 — 메모리는 이미 최신이라 저장이 겹쳐 끝나는 순서가 달라도 값이 되돌아가지 않는다.
+    if (session && sessionFile && sessionChanged) {
+      await this.store.saveSession(sessionFile, session, {
+        kinds: ["settings"],
+        origin: opts?.origin,
+      });
+    }
+    if (commonChanges.size > 0) await this.savePluginData({});
+  }
+
+  /** 이 세션에서 주어진 설정 항목이 모두 고정(핀)돼 있는가. */
+  async isSettingPinned(sessionFile: string | null, paths: readonly string[]): Promise<boolean> {
+    if (!sessionFile || paths.length === 0) return false;
+    const session = await this.store.getSession(sessionFile);
+    const pins = session?.meta.pinnedSettings;
+    return !!session && paths.every((path) => isSettingPinned(pins, path));
+  }
+
+  /**
+   * 설정 항목을 이 세션에 고정하거나(지금 값 그대로) 고정을 푼다(공통값으로 돌아간다).
+   * 묶음 이름만 적은 경로(`params`)는 그 묶음 전체다.
+   */
+  async setSettingPinned(
+    sessionFile: string,
+    paths: readonly string[],
+    pinned: boolean
+  ): Promise<void> {
+    const session = await this.store.getSession(sessionFile);
+    if (!session) return;
+    const before = normalizeSettingPins(session.meta.pinnedSettings);
+    let next: string[];
+    if (pinned) {
+      next = [...new Set([...before, ...paths])];
+    } else {
+      // 묶음 전체 핀이 걸려 있으면 그 묶음 안의 항목 하나만 풀 수 없다 — 묶음 핀을 함께 푼다.
+      const groups = new Set(paths.map((path) => path.split(".")[0]));
+      next = before.filter((pin) => !paths.includes(pin) && !(groups.has(pin) && !pin.includes(".")));
+    }
+    if (next.length === before.length && next.every((pin) => before.includes(pin))) return;
+    this.store.setSessionSettingPins(session, next);
+    await this.store.saveSession(sessionFile, session, { kinds: ["settings"] });
+  }
+
+  /**
+   * 지워진 모델에 고정된 핀을 푼다 — 그 세션은 공통값으로 돌아가고 사용자에게 알린다.
+   * Core 의 프로필 목록을 읽을 수 있을 때만 판단한다(Core 가 아직 안 떴으면 건드리지 않는다).
+   */
+  async releaseDeadModelPins(sessionFile: string | null): Promise<void> {
+    if (!sessionFile || !this.ai.isAvailable()) return;
+    const known = new Set<string>([
+      ...this.ai.listGenerationProfiles().map((p) => p.id),
+      ...this.ai.listImageProfiles().map((p) => p.id),
+    ]);
+    if (known.size === 0) return;
+    const session = await this.store.getSession(sessionFile);
+    if (!session) return;
+    const own = pickActiveSettings(session.meta);
+    const dead = normalizeSettingPins(session.meta.pinnedSettings).filter((pin) => {
+      if (!isModelSettingPath(pin)) return false;
+      const id = readSettingLeaf(own, pin);
+      return typeof id === "string" && id !== "" && !known.has(id);
+    });
+    if (dead.length === 0) return;
+    // 글 모델을 풀 때는 그 모델에 딸린 전송 형식도 함께 공통값으로 돌린다.
+    const release = dead.includes("modelProfileId") ? [...dead, "naiFormat"] : dead;
+    await this.setSettingPinned(sessionFile, release, false);
+    new Notice("이 세션에 고정해 둔 모델이 없어져서 공통 설정으로 돌아갑니다.");
+  }
+
+  /**
+   * 스텔라 설정 창을 연다. target 을 주면 그 탭(확장 기능 탭이면 그 확장의 설정을 펼쳐서)으로 간다.
+   * 우측 패널의 리모컨이 "전체 설정"·"리모컨 고치기"·확장 설정 바로가기에 쓴다.
+   */
+  openStellaSettings(target?: StellaSettingsTarget): void {
+    const setting = (this.app as any).setting;
+    if (!setting?.open) {
+      new Notice("설정 창을 열 수 없습니다.");
+      return;
+    }
+    this.settingTab?.focus(target);
+    setting.open();
+    try {
+      setting.openTabById?.(this.manifest.id);
+    } catch {
+      // openTabById 가 없으면 일반 설정 창에 머문다.
     }
   }
 
@@ -1082,76 +1205,92 @@ export default class StellaEnginePlugin extends Plugin {
   readonly builtinExtensions: ReadonlyArray<{
     id: string;
     name: string;
+    /** 목록의 이름 앞 아이콘(옵시디언 아이콘 이름). */
+    icon: string;
     desc: string;
   }> = [
     {
       id: "stella:translation",
       name: "번역",
-      desc: "AI 응답을 번역해 보여줍니다. 끄면 세션창의 번역 버튼·자동 번역·번역 설정이 모두 사라집니다.",
+      icon: "languages",
+      desc: "AI 응답을 번역해 보여줍니다.",
     },
     {
       id: "stella:illustration",
       name: "삽화",
-      desc: "장면을 이미지로 그립니다. 끄면 삽화·갤러리 버튼과 자동 삽화, 삽화 설정이 사라집니다(이미 생성된 이미지는 남습니다).",
+      icon: "image",
+      desc: "장면을 이미지로 그립니다. 꺼도 이미 그린 이미지는 남습니다.",
     },
     {
       id: "stella:summary",
       name: "자동 요약",
-      desc: "길어진 세션을 자동으로 요약해 문맥에 넣습니다. 끄면 자동 요약과 요약 설정이 사라집니다.",
+      icon: "file-text",
+      desc: "길어진 세션을 자동으로 요약해 문맥에 넣습니다.",
     },
     {
       id: "stella:notification",
       name: "응답 알림",
-      desc: "보고 있지 않은 세션에 응답이 도착하면 소리·진동·푸시로 알립니다. 끄면 알림과 관련 설정이 사라집니다.",
+      icon: "bell",
+      desc: "보고 있지 않은 세션에 응답이 도착하면 소리·진동·푸시로 알립니다.",
     },
     {
       id: "stella:phone",
       name: "스텔라 폰",
-      desc: "캐릭터와 문자·SNS를 주고받는 폰 기능입니다. 끄면 폰 열기 명령·세션 트레이의 폰·문자 기억 주입·폰 설정이 사라집니다.",
+      icon: "smartphone",
+      desc: "캐릭터와 문자·SNS를 주고받는 폰 기능입니다. 끄면 문자 기억 주입도 멈춥니다.",
     },
     {
       id: "stella:lorebook-gen",
       name: "로어북 자동 생성",
-      desc: "진행하며 새로 나온 설정을 로어북에 자동으로 기록합니다. 끄면 자동 생성이 멈춥니다.",
+      icon: "book-plus",
+      desc: "진행하며 새로 나온 설정을 로어북에 자동으로 기록합니다.",
     },
     {
       id: "stella:regex",
       name: "정규식 후처리",
-      desc: "전송 직전 본문을 정규식으로 치환합니다. 끄면 치환이 멈추고 정규식 설정이 사라집니다.",
+      icon: "regex",
+      desc: "전송 직전 본문을 정규식으로 치환합니다.",
     },
     {
       id: "stella:lorebook-plus",
       name: "로어북 확장 매칭",
-      desc: "AI가 상황에 맞는 로어북 항목을 골라 넣습니다. 끄면 AI 매칭이 멈추고 로어북 확장 설정이 사라집니다.",
+      icon: "book-open-check",
+      desc: "AI가 상황에 맞는 로어북 항목을 골라 넣습니다.",
     },
     {
       id: "stella:variables",
       name: "변수",
-      desc: "게임형 카드가 기억하는 값(애정도·소지금·시스템 토글)을 관리합니다. 끄면 변수 설정이 사라지고 가지별 되돌리기도 멈춥니다.",
+      icon: "variable",
+      desc: "게임형 카드가 기억하는 값(애정도·소지금·시스템 토글)을 관리합니다. 끄면 가지별 되돌리기도 멈춥니다.",
     },
     {
       id: "stella:lorebook-template",
       name: "로어북 조건",
+      icon: "split",
       desc: "값에 따라 로어북 항목의 일부만 프롬프트에 넣습니다(성장 단계별 설명, 시스템 on/off 등). 끄면 항목 내용이 조건 없이 통째로 들어갑니다.",
     },
     {
       id: "stella:repetition",
       name: "반복 표현",
-      desc: "최근 진행분에서 AI가 되풀이한 표현을 세어 다음 생성 때 피하라고 알려줍니다(AI를 따로 부르지 않습니다). 끄면 알림과 반복 표현 설정이 사라집니다.",
+      icon: "repeat",
+      desc: "최근 진행분에서 AI가 되풀이한 표현을 세어 다음 생성 때 피하라고 알려줍니다(AI를 따로 부르지 않습니다).",
     },
     {
       id: "stella:card-display",
       name: "카드 화면 표시",
+      icon: "layout-dashboard",
       desc: "카드가 낸 상태창·표를 채팅 말풍선에 화면으로 그립니다(스크립트는 실행하지 않습니다). 캐릭터 이미지 에셋은 별도 기능에서 켭니다.",
     },
     {
       id: "stella:character-assets",
       name: "캐릭터 에셋",
+      icon: "images",
       desc: "실리태번 캐릭터 에셋 ZIP을 시나리오에 가져오고 {{img::파일명}} 태그를 채팅에 표시합니다. 켜면 대시보드 시나리오 상세에 에셋 임포트가 나타납니다.",
     },
     {
       id: "stella:helper-runtime",
       name: "Helper 실행 화면",
+      icon: "square-code",
       desc: "채팅의 HTML 코드블록을 격리된 화면에서 실행하고 triggerSlash로 QR 명령을 연결합니다. JavaScript가 실행되며 전체 Tavern Helper API 호환은 아직 아닙니다.",
     },
   ];
@@ -1462,6 +1601,7 @@ export default class StellaEnginePlugin extends Plugin {
     void this.proactive?.noteSessionSeen(sessionFile);
     if (this.data.lastActiveSessionFile === sessionFile) return;
     void this.savePluginData({ lastActiveSessionFile: sessionFile });
+    void this.releaseDeadModelPins(sessionFile);
     // 같은 세션 뷰 leaf 안에서 세션을 바꾸면 active-leaf-change 가 안 터진다.
     // 활성 세션 변경의 단일 지점에서 이벤트를 발행해 DetailView 등이 실시간 반영하게 한다.
     this.store.trigger("active-session-changed", sessionFile);
@@ -2210,433 +2350,5 @@ export default class StellaEnginePlugin extends Plugin {
     // 폰 창은 플러그인 수명에 묶는다 — 끄거나 업데이트한 뒤 남은 창이 옛 데이터로 문자 파일을 덮지 않게.
     this.phoneOverlay?.close();
     this.ai?.stop();
-  }
-}
-
-function applyActiveSettingsPatch(
-  target: ActiveSettings,
-  patch: Partial<ActiveSettings>
-): void {
-  for (const key of ACTIVE_SETTINGS_KEYS) {
-    const value = patch[key];
-    if (value !== undefined) (target as Record<string, unknown>)[key] = copyActiveSettingValue(value);
-  }
-}
-
-/** patch 를 적용하면 target 의 값이 실제로 바뀌는가 — no-op 저장·방송 방지용. */
-function activeSettingsPatchChanges(
-  target: ActiveSettings,
-  patch: Partial<ActiveSettings>
-): boolean {
-  for (const key of Object.keys(patch) as (keyof ActiveSettings)[]) {
-    const next = patch[key];
-    if (next === undefined) continue;
-    if (JSON.stringify(target[key] ?? null) !== JSON.stringify(next ?? null)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-class StellaSettingTab extends PluginSettingTab {
-  constructor(app: App, private plugin: StellaEnginePlugin) {
-    super(app, plugin);
-  }
-
-  private activeTab: "general" | "extensions" = "general";
-
-  display(): void {
-    const { containerEl } = this;
-    containerEl.empty();
-    containerEl.createEl("h2", { text: "GGAI Stella Engine" });
-    this.renderTabBar(containerEl);
-    const body = containerEl.createDiv({ cls: "ggai-settings-tab-body" });
-    if (this.activeTab === "extensions") this.renderExtensionsTab(body);
-    else this.renderGeneralTab(body);
-  }
-
-  /** 상단 탭 바 (일반 / 확장). */
-  private renderTabBar(containerEl: HTMLElement): void {
-    const bar = containerEl.createDiv({ cls: "ggai-settings-tabbar" });
-    const tabs: Array<{ id: "general" | "extensions"; label: string }> = [
-      { id: "general", label: "일반" },
-      { id: "extensions", label: "확장" },
-    ];
-    for (const t of tabs) {
-      const btn = bar.createEl("button", {
-        cls: "ggai-settings-tab",
-        text: t.label,
-      });
-      btn.toggleClass("is-active", this.activeTab === t.id);
-      btn.addEventListener("click", () => {
-        if (this.activeTab === t.id) return;
-        this.activeTab = t.id;
-        this.display();
-      });
-    }
-  }
-
-  private async saveDashboardNsfwProtection(
-    patch: Partial<DashboardNsfwProtection>
-  ): Promise<void> {
-    const settings = this.plugin.data.settings ?? {};
-    await this.plugin.savePluginData({
-      settings: {
-        ...settings,
-        dashboardNsfwProtection: {
-          ...(settings.dashboardNsfwProtection ?? {}),
-          ...patch,
-        },
-      },
-    });
-    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_DASHBOARD)) {
-      if (leaf.view instanceof DashboardView) {
-        void leaf.view.refreshDashboardSafety();
-      }
-    }
-  }
-
-  /**
-   * '확장' 탭 — 기본 제공 기능 켜기/끄기. 끄면 그 기능의 자동 동작·설정 패널·
-   * 세션 화면의 관련 버튼이 전부 사라진다(완전 비활성화). 언제든 다시 켤 수 있다.
-   */
-  private renderExtensionsTab(containerEl: HTMLElement): void {
-    const intro = containerEl.createEl("p", {
-      cls: "setting-item-description",
-    });
-    intro.setText(
-      "기본 제공 기능을 켜고 끕니다. 끄면 그 기능의 자동 동작은 물론, 설정 패널과 세션 화면의 관련 버튼까지 전부 사라집니다. 언제든 다시 켤 수 있습니다."
-    );
-    for (const ext of this.plugin.builtinExtensions) {
-      new Setting(containerEl)
-        .setName(ext.name)
-        .setDesc(ext.desc)
-        .addToggle((toggle) =>
-          toggle
-            .setValue(this.plugin.isExtensionEnabled(ext.id))
-            .onChange(async (value) => {
-              await this.plugin.setExtensionEnabled(ext.id, value);
-            })
-        );
-    }
-  }
-
-  /** '일반' 탭 — 기존 플러그인 설정 항목들. */
-  private renderGeneralTab(containerEl: HTMLElement): void {
-    containerEl.createEl("h3", { text: "대시보드 안전 표시" });
-    containerEl.createEl("p", {
-      cls: "setting-item-description",
-      text: "보호가 필요한 조건을 자유롭게 고르세요. 여러 조건을 고르면 하나라도 맞을 때 nsfw 태그 삽화를 숨기고, 대표 이미지는 최신 안전 삽화로 자동 교체합니다. 아무 조건도 고르지 않으면 필터가 동작하지 않습니다.",
-    });
-    const safety = this.plugin.data.settings?.dashboardNsfwProtection ?? {};
-    const addSafetyToggle = (
-      name: string,
-      desc: string,
-      key: "always" | "mobile" | "schedule" | "unfocused"
-    ): void => {
-      new Setting(containerEl)
-        .setName(name)
-        .setDesc(desc)
-        .addToggle((toggle) =>
-          toggle.setValue(safety[key] === true).onChange(async (value) => {
-            await this.saveDashboardNsfwProtection({ [key]: value });
-            if (key === "schedule") this.display();
-          })
-        );
-    };
-    addSafetyToggle("항상 숨기기", "대시보드를 여는 모든 환경에서 숨깁니다.", "always");
-    addSafetyToggle("스마트폰에서 숨기기", "Obsidian 모바일 앱에서 대시보드를 볼 때 숨깁니다.", "mobile");
-    addSafetyToggle("지정 시간에 숨기기", "아래 현지 시간 구간에 대시보드를 볼 때 숨깁니다.", "schedule");
-
-    const hourSetting = new Setting(containerEl)
-      .setName("숨김 시간대")
-      .setDesc("시작 시각은 포함하고 종료 시각은 포함하지 않습니다. 자정을 넘길 수 있으며, 같은 시각이면 하루 종일입니다.");
-    const legacyTime = (hour: number | undefined, fallback: string): string =>
-      hour === undefined ? fallback : `${String(hour).padStart(2, "0")}:00`;
-    hourSetting.addText((text) => {
-      text.inputEl.type = "time";
-      text.inputEl.setAttr("aria-label", "숨김 시작 시각");
-      text
-        .setValue(
-          safety.scheduleStartTime ?? legacyTime(safety.scheduleStartHour, "09:00")
-        )
-        .onChange((value) =>
-          this.saveDashboardNsfwProtection({ scheduleStartTime: value })
-        );
-    });
-    hourSetting.addText((text) => {
-      text.inputEl.type = "time";
-      text.inputEl.setAttr("aria-label", "숨김 종료 시각");
-      text
-        .setValue(
-          safety.scheduleEndTime ?? legacyTime(safety.scheduleEndHour, "18:00")
-        )
-        .onChange((value) =>
-          this.saveDashboardNsfwProtection({ scheduleEndTime: value })
-        );
-    });
-    addSafetyToggle(
-      "창이 포커스를 잃으면 숨기기",
-      "앱 전환, 화면 공유 중 다른 창 클릭 등으로 Obsidian이 비활성화되면 숨깁니다.",
-      "unfocused"
-    );
-
-    containerEl.createEl("h3", { text: "일반" });
-    new Setting(containerEl)
-      .setName("새 세션 제목 자동 생성")
-      .setDesc("첫 AI 전개가 끝나면 본문 초반부를 반영한 제목으로 세션 이름을 한 번 자동 변경합니다.")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(
-            this.plugin.data.settings?.autoGenerateSessionTitle === true
-          )
-          .onChange(async (value) => {
-            await this.plugin.savePluginData({
-              settings: {
-                ...(this.plugin.data.settings ?? {}),
-                autoGenerateSessionTitle: value,
-              },
-            });
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("읽기 모드 내보내기 폴더")
-      .setDesc(
-        "세션을 읽기 모드(.md)로 내보낼 때 저장할 폴더입니다. 비워두면 볼트 최상위에 만듭니다. 예: Exports"
-      )
-      .addText((text) => {
-        text
-          .setPlaceholder("(볼트 최상위)")
-          .setValue(this.plugin.data.settings?.exportFolder ?? "")
-          .onChange(async (value) => {
-            await this.plugin.savePluginData({
-              settings: {
-                ...(this.plugin.data.settings ?? {}),
-                exportFolder: value.trim(),
-              },
-            });
-          });
-        new FolderSuggest(this.app, text.inputEl);
-      });
-
-    // 알림 관련 설정은 '응답 알림' 확장이 켜져 있을 때만 노출한다(끄면 통째로 사라짐).
-    if (this.plugin.isExtensionEnabled("stella:notification")) {
-    new Setting(containerEl)
-      .setName("응답 도착 알림음")
-      .setDesc(
-        "안 보고 있는 세션의 AI 응답이 도착하면 짧은 알림음을 냅니다. " +
-          "OS 알림 권한과 무관하며, PC는 창이 백그라운드여도 소리가 나고 모바일은 앱 실행 중에 동작합니다. 켜는 순간 미리 들려줍니다."
-      )
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.data.settings?.notifySound !== false)
-          .onChange(async (value) => {
-            await this.plugin.savePluginData({
-              settings: {
-                ...(this.plugin.data.settings ?? {}),
-                notifySound: value,
-              },
-            });
-            if (value) playNotifySound();
-          })
-      );
-
-    // 진동 — 지원 환경(모바일 안드로이드 등)에서만 항목 노출.
-    if (canVibrate()) {
-      new Setting(containerEl)
-        .setName("응답 도착 진동")
-        .setDesc(
-          "안 보고 있는 세션의 AI 응답이 도착하면 짧게 진동합니다. 무음 모드에서도 도착을 알 수 있습니다. 켜는 순간 미리 진동합니다."
-        )
-        .addToggle((toggle) =>
-          toggle
-            .setValue(this.plugin.data.settings?.notifyVibrate !== false)
-            .onChange(async (value) => {
-              await this.plugin.savePluginData({
-                settings: {
-                  ...(this.plugin.data.settings ?? {}),
-                  notifyVibrate: value,
-                },
-              });
-              if (value) playNotifyVibration();
-            })
-        );
-    }
-
-    // 데스크톱 OS 알림 — 권한을 미리 확보하고 테스트 토스트로 표시 여부까지 확인.
-    if (Platform.isDesktopApp) {
-      const osLabel = (status: OsNotificationStatus): string => {
-        switch (status) {
-          case "granted":
-            return "권한 상태: 허용됨 — [테스트 알림]으로 실제 표시되는지 확인하세요.";
-          case "denied":
-            return "권한 상태: 거부됨 — OS 설정(Windows: 설정 > 시스템 > 알림)에서 Obsidian을 허용해야 합니다.";
-          case "default":
-            return "권한 상태: 미정 — [권한 요청 + 테스트]를 누르면 권한을 받고 테스트 알림을 띄웁니다.";
-          default:
-            return "이 환경에서는 OS 알림을 지원하지 않습니다.";
-        }
-      };
-      const osSetting = new Setting(containerEl)
-        .setName("데스크톱 알림 (자리 비움 시)")
-        .setDesc(osLabel(getOsNotificationStatus()));
-      osSetting.addButton((btn) =>
-        btn
-          .setButtonText(
-            getOsNotificationStatus() === "granted"
-              ? "테스트 알림"
-              : "권한 요청 + 테스트"
-          )
-          .onClick(async () => {
-            const status = await requestAndTestOsNotification();
-            osSetting.setDesc(osLabel(status));
-            btn.setButtonText(
-              status === "granted" ? "테스트 알림" : "권한 요청 + 테스트"
-            );
-            if (status === "granted") {
-              new Notice(
-                "테스트 알림을 보냈습니다. 화면 구석(알림 센터)에 뜨는지 확인하세요. 안 보이면 OS의 집중 지원/알림 설정을 확인해 주세요."
-              );
-            } else if (status === "denied") {
-              new Notice(
-                "알림 권한이 거부되어 있습니다. OS 설정에서 Obsidian 알림을 허용해 주세요."
-              );
-            }
-          })
-      );
-    }
-
-    new Setting(containerEl)
-      .setName("응답 도착 푸시 알림 웹훅 URL")
-      .setDesc(
-        "안 보고 있는 세션의 AI 응답이 도착하면 이 주소로 알림을 보냅니다. " +
-          "휴대폰으로 받으려면: ntfy 앱 설치 → 앱에서 아무 주제(예: my-stella-abc123)를 구독 → " +
-          "여기에 https://ntfy.sh/그주제 를 입력하고 [테스트 전송]으로 확인. 비워두면 사용 안 함."
-      )
-      .addText((text) =>
-        text
-          .setPlaceholder("https://ntfy.sh/…")
-          .setValue(this.plugin.data.settings?.notifyWebhookUrl ?? "")
-          .onChange(async (value) => {
-            await this.plugin.savePluginData({
-              settings: {
-                ...(this.plugin.data.settings ?? {}),
-                notifyWebhookUrl: value.trim(),
-              },
-            });
-          })
-      )
-      .addButton((btn) =>
-        btn.setButtonText("테스트 전송").onClick(async () => {
-          btn.setDisabled(true);
-          try {
-            const fail = await sendTestWebhookPush(this.plugin);
-            new Notice(
-              fail
-                ? `웹훅 테스트 실패: ${fail}`
-                : "웹훅 테스트를 보냈습니다. 휴대폰(ntfy 앱)에 도착했는지 확인하세요."
-            );
-          } finally {
-            btn.setDisabled(false);
-          }
-        })
-      );
-    }
-
-    // ── 선채팅 (세션별 켜기는 채팅 세션 리모컨의 종 버튼) ──
-    new Setting(containerEl)
-      .setName("선채팅 빈도")
-      .setDesc(
-        "캐릭터가 먼저 말을 거는 평균 빈도입니다 (가끔 = 3~8시간, 보통 = 1~3시간, 자주 = 15~45분 간격에서 매번 랜덤). 마지막 대화 시점부터 계산합니다. 세션별 켜고 끄기는 채팅 세션 하단 리모컨의 종(🔔) 버튼으로 합니다."
-      )
-      .addDropdown((drop) =>
-        drop
-          .addOption("low", "가끔")
-          .addOption("mid", "보통")
-          .addOption("high", "자주")
-          .setValue(this.plugin.data.settings?.proactiveFrequency ?? "mid")
-          .onChange(async (value) => {
-            await this.plugin.savePluginData({
-              settings: {
-                ...(this.plugin.data.settings ?? {}),
-                proactiveFrequency: value as "low" | "mid" | "high",
-              },
-            });
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("선채팅 미확인 누적 상한")
-      .setDesc(
-        "안 읽은 선채팅이 이 개수만큼 쌓이면 그 세션은 선채팅을 멈춥니다 (세션을 열어 읽으면 다시 시작). 관심 없는 세션이 계속 생성 요청을 쓰지 않게 합니다. 0 = 제한 없음."
-      )
-      .addSlider((slider) =>
-        slider
-          .setLimits(0, 10, 1)
-          .setValue(this.plugin.data.settings?.proactiveMaxUnread ?? 2)
-          .setDynamicTooltip()
-          .onChange(async (value) => {
-            await this.plugin.savePluginData({
-              settings: {
-                ...(this.plugin.data.settings ?? {}),
-                proactiveMaxUnread: value,
-              },
-            });
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("조작 패널 하단 여백 (모바일)")
-      .setDesc(
-        "세션 하단 조작 패널이 안드로이드 홈버튼/제스처 바와 겹칠 때 이 값만큼 위로 띄웁니다. PC에는 적용되지 않습니다."
-      )
-      .addSlider((slider) =>
-        slider
-          .setLimits(0, 100, 2)
-          .setValue(this.plugin.data.settings?.toolbarBottomGap ?? 0)
-          .setDynamicTooltip()
-          .onChange(async (value) => {
-            await this.plugin.savePluginData({
-              settings: {
-                ...(this.plugin.data.settings ?? {}),
-                toolbarBottomGap: value,
-              },
-            });
-            this.plugin.applyToolbarBottomGap();
-          })
-      );
-  }
-}
-
-/** 볼트 안 기존 폴더를 타이핑 없이 고를 수 있는 자동완성 (읽기 모드 내보내기 폴더용). */
-class FolderSuggest extends AbstractInputSuggest<TFolder> {
-  constructor(app: App, private inputEl: HTMLInputElement) {
-    super(app, inputEl);
-  }
-
-  getSuggestions(query: string): TFolder[] {
-    const q = query.toLowerCase();
-    const folders: TFolder[] = [];
-    const collect = (folder: TFolder) => {
-      folders.push(folder);
-      for (const child of folder.children) {
-        if (child instanceof TFolder) collect(child);
-      }
-    };
-    collect(this.app.vault.getRoot());
-    return folders.filter((f) => f.path.toLowerCase().includes(q)).slice(0, 200);
-  }
-
-  renderSuggestion(folder: TFolder, el: HTMLElement): void {
-    el.setText(folder.path || "/");
-  }
-
-  selectSuggestion(folder: TFolder): void {
-    const value = folder.path === "/" ? "" : folder.path;
-    this.setValue(value);
-    this.inputEl.value = value;
-    this.inputEl.trigger("input");
-    this.close();
   }
 }

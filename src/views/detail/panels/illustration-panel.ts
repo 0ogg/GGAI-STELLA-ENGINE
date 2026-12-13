@@ -2,9 +2,14 @@ import type { SettingsPanel, SettingsPanelContext } from "../../../services/sett
 import type {
   IllustrationActiveSettings,
   IllustrationOutputPosition,
+  IllustrationSize,
 } from "../../../types/preset";
 import { DEFAULT_ILLUSTRATION_AUTO_MIN_PARAGRAPHS } from "../../../util/illustration-anchors";
-import { resolveIllustrationOutput } from "../../../util/illustrations";
+import {
+  ILLUSTRATION_SIZE_OPTIONS,
+  resolveIllustrationOutput,
+  resolveIllustrationSize,
+} from "../../../util/illustrations";
 import {
   renderMediaLorebookPicker,
   renderMediaModelPicker,
@@ -17,6 +22,13 @@ import {
 } from "../setting-controls";
 
 const DEFAULT_ILLUSTRATION_CONTEXT_CHARS = 4000;
+
+/** 크기 버튼의 모양 아이콘. "기본"(profile)은 글자 그대로 둔다. */
+const ILLUSTRATION_SIZE_ICONS: Partial<Record<IllustrationSize, string>> = {
+  landscape: "rectangle-horizontal",
+  portrait: "rectangle-vertical",
+  square: "square",
+};
 
 /**
  * 삽화 설정 — 확장 탭 패널 (구 기본 탭 미디어 영역 `MediaSection` 에서 이관).
@@ -33,6 +45,7 @@ export function createIllustrationSettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "삽화 사용",
+        setting: "illustration.enabled",
         checked: settings.illustration?.enabled === true,
         onChange: (enabled) => void patchIllustration(ctx, { enabled }),
       });
@@ -41,6 +54,8 @@ export function createIllustrationSettingsPanel(): SettingsPanel {
       renderOptionGrid<IllustrationOutputPosition>({
         parent: body,
         label: "출력 위치",
+        desc: "그림을 본문 안에 둘지, 따로 뜨는 창에 둘지",
+        setting: "illustration.output",
         options: [
           { id: "panel", label: "출력 뷰" },
           { id: "inline", label: "인라인" },
@@ -58,16 +73,36 @@ export function createIllustrationSettingsPanel(): SettingsPanel {
         plugin,
         parent: body,
         label: "모델",
+        setting: "illustration.imageProfileId",
         profiles: plugin.ai.listImageProfiles(),
         activeId: settings.illustration?.imageProfileId,
         onSelect: (imageProfileId) => void patchIllustration(ctx, { imageProfileId }),
         emptyText: "Core 그림 모델이 없습니다.",
       });
 
+      // 크기 — 기본(프로필 그대로) / 가로 / 세로 / 정사각. 모양 셋은 아이콘 버튼.
+      // 고른 크기는 요청에만 덮어 보낸다(프로필은 그대로).
+      renderOptionGrid<IllustrationSize>({
+        parent: body,
+        label: "크기",
+        desc: "기본은 모델 프로필에 적힌 크기 그대로",
+        setting: "illustration.size",
+        options: ILLUSTRATION_SIZE_OPTIONS.map(({ id, label, width, height }) => ({
+          id,
+          label,
+          icon: ILLUSTRATION_SIZE_ICONS[id],
+          hint: width && height ? `${label} ${width}×${height}` : "모델 프로필에 적힌 크기 그대로",
+        })),
+        activeId: resolveIllustrationSize(settings.illustration?.size),
+        onSelect: (size) => void patchIllustration(ctx, { size }),
+      });
+
       renderMediaModelPicker({
         plugin,
         parent: body,
         label: "삽화프롬프트 생성 모델",
+        desc: "본문을 읽고 그림 지시문을 쓰는 글 모델",
+        setting: "illustration.promptGenModelProfileId",
         profiles: plugin.ai.listGenerationProfiles(),
         activeId: settings.illustration?.promptGenModelProfileId,
         onSelect: (promptGenModelProfileId) =>
@@ -79,6 +114,7 @@ export function createIllustrationSettingsPanel(): SettingsPanel {
         plugin,
         parent: body,
         label: "삽화 프롬프트 생성용 프롬프트",
+        setting: "illustration.promptGenPromptId",
         bucket: "illustrationPromptGen",
         activeId: settings.illustration?.promptGenPromptId,
         onSelect: (promptGenPromptId) =>
@@ -97,6 +133,7 @@ export function createIllustrationSettingsPanel(): SettingsPanel {
         plugin,
         parent: body,
         label: "로어북",
+        setting: "illustration.lorebookIds",
         selectedIds: settings.illustration?.lorebookIds ?? [],
         onToggle: (lorebookIds) => void patchIllustration(ctx, { lorebookIds }),
       });
@@ -104,6 +141,7 @@ export function createIllustrationSettingsPanel(): SettingsPanel {
       renderNumberRow({
         parent: body,
         label: "본문 첨부량",
+        setting: "illustration.contextChars",
         value: settings.illustration?.contextChars ?? DEFAULT_ILLUSTRATION_CONTEXT_CHARS,
         fallback: 0,
         min: 0,
@@ -114,6 +152,7 @@ export function createIllustrationSettingsPanel(): SettingsPanel {
       renderNumberRow({
         parent: body,
         label: "자동 생성 주기(문단, 0=매번)",
+        setting: "illustration.autoMinParagraphs",
         value:
           settings.illustration?.autoMinParagraphs ??
           DEFAULT_ILLUSTRATION_AUTO_MIN_PARAGRAPHS,

@@ -8,6 +8,7 @@ import { composeMediaPrompt } from "../src/util/media-prompt-body";
 import { splitImagePrompt } from "../src/util/image-char-prompts";
 import * as sessionText from "../src/util/session-text";
 import * as anchors from "../src/util/illustration-anchors";
+import { illustrationSizeOverride } from "../src/util/illustrations";
 
 const qrExports: any = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/services/qr-illustration.ts", "utf8"), {
@@ -59,7 +60,7 @@ async function main() {
       mergeLorebookIds: (a: string[], b: string[]) => [...a, ...b],
       loadMediaLorebooks: async (_: unknown, ids: string[]) => { assert.deepEqual(ids, ["local", "shared"]); return []; },
     },
-    "../util/illustrations": { recordIllustrationVariant: (_: unknown, value: any) => { recorded = value; return "variant"; } },
+    "../util/illustrations": { illustrationSizeOverride, recordIllustrationVariant: (_: unknown, value: any) => { recorded = value; return "variant"; } },
     "../util/illustration-anchors": anchors,
     "../util/session-text": sessionText,
     "../util/session-regex": { createExtensionRegexApplier: async () => (s: string) => { events.push("regex"); return s.replace(/^.*sceneInfo:\s/, ""); } },
@@ -103,6 +104,7 @@ async function main() {
   assert.ok(request.prompt.includes('speech bubble containing "<Korean dialogue>"'), "QR 따옴표 이스케이프는 LLM 지침에서 실제 따옴표로 복원");
   assert.ok(request.prompt.includes("장면") && request.prompt.includes("外見"));
   assert.equal(sent.profileId, "image");
+  assert.equal(sent.paramsOverride, undefined, "크기를 고르지 않았으면 프로필 크기 그대로(아무것도 덮지 않는다)");
   assert.ok(sent.prompt.startsWith("sfw, two-panel"));
   assert.ok(sent.prompt.includes('speech bubble containing "안녕".'));
   assert.ok(sent.prompt.includes('\nfree-standing manga sound effect text "톡"'), "대사와 효과음 사이 줄바꿈을 이미지 요청까지 보존");
@@ -128,6 +130,16 @@ async function main() {
   releaseImage!();
   await pending;
   await assert.rejects(runQrIllustration(plugin, null, { instruction }), /세션/);
+
+  session.meta.activeLeafId = "scene";
+  imageReady = undefined;
+  (settings.illustration as any).size = "landscape";
+  await runQrIllustration(plugin, "session.json", {});
+  assert.deepEqual(sent.paramsOverride, { width: 1216, height: 832 }, "고른 삽화 크기는 그 요청에만 덮어 보낸다");
+  (settings.illustration as any).size = "profile";
+  session.meta.activeLeafId = "scene";
+  await runQrIllustration(plugin, "session.json", {});
+  assert.equal(sent.paramsOverride, undefined, "프로필 그대로를 고르면 크기를 보내지 않는다");
   console.log("qr-illustration: passed");
 }
 void main().catch((error) => { console.error(error); process.exitCode = 1; });

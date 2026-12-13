@@ -15,6 +15,7 @@ import type { SessionListItem } from "../../util/scan-sessions";
 import { EditGuard } from "../edit-guard";
 import { LorebookSelectModal } from "../lorebook-select-modal";
 import { renderMediaPromptPicker } from "./media-prompt-panel";
+import { renderSectionHead } from "./setting-controls";
 
 const DEBOUNCE_MS = 400;
 
@@ -287,7 +288,7 @@ export class ScenarioSection {
       cls: "ggai-series-section ggai-collapsible",
     });
     const header = section.createDiv({ cls: "ggai-section-header is-clickable" });
-    header.createSpan({ cls: "ggai-section-title", text: "시리즈" });
+    renderSectionHead(header, "시리즈", "library");
     header.setAttr("role", "button");
     header.setAttr("tabindex", "0");
     header.setAttr("aria-expanded", String(!this.seriesCollapsed));
@@ -405,7 +406,7 @@ export class ScenarioSection {
       cls: "ggai-session-meta-section ggai-collapsible",
     });
     const header = section.createDiv({ cls: "ggai-section-header is-clickable" });
-    header.createSpan({ cls: "ggai-section-title", text: "세션" });
+    renderSectionHead(header, "세션", "file-text");
     header.setAttr("role", "button");
     header.setAttr("tabindex", "0");
     header.setAttr("aria-expanded", String(!this.sessionFieldsCollapsed));
@@ -527,7 +528,7 @@ export class ScenarioSection {
     const header = this.sessionLorebookAreaEl.createDiv({
       cls: "ggai-section-header is-clickable",
     });
-    header.createSpan({ cls: "ggai-section-title", text: "이 세션의 로어북" });
+    renderSectionHead(header, "이 세션의 로어북", "book-open");
     header.setAttr("role", "button");
     header.setAttr("tabindex", "0");
     header.setAttr("aria-expanded", String(!this.sessionLorebookCollapsed));

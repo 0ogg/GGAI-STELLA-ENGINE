@@ -1,0 +1,115 @@
+import type StellaEnginePlugin from "../../main";
+import type { SettingsPanel, SettingsPanelContext } from "../../services/settings-panel-registry";
+import type { ActiveSettings } from "../../types/preset";
+
+/**
+ * 확장 설정 패널의 "줄" (설정 스펙.md).
+ *
+ * 패널은 공용 컨트롤 킷으로 줄을 그리고, 킷은 줄마다 표식(`markSettingRow`)을 남긴다.
+ * 여기서는 그 표식으로 줄을 찾는다 — 설정 창은 줄 옆에 별을 붙이고(`SettingsPanelHost`),
+ * 리모컨은 별을 찍은 줄만 가져다 그대로 쓴다(`PanelRowSource`). 줄을 따로 다시 만들지 않는다.
+ */
+
+export interface PanelRow {
+  /** 패널 안에서 이 줄을 가리키는 열쇠 — 바꾸는 설정 경로, 없으면 줄 이름(같은 이름이 여럿이면 #2, #3 …). */
+  key: string;
+  el: HTMLElement;
+  labelEl: HTMLElement | null;
+  label: string;
+  /** 이 줄이 바꾸는 활성 설정 경로. 있으면 리모컨에서 이 세션에 고정할 수 있다. */
+  setting?: string;
+}
+
+/** 패널 본문에 그려진 설정 줄 전부, 화면 순서대로. */
+export function listPanelRows(body: HTMLElement): PanelRow[] {
+  const seen = new Map<string, number>();
+  const rows: PanelRow[] = [];
+  body.querySelectorAll<HTMLElement>("[data-ggai-row]").forEach((el) => {
+    const label = el.dataset.ggaiRow ?? "";
+    const setting = el.dataset.ggaiSetting || undefined;
+    const base = setting ?? label;
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    rows.push({
+      key: count > 1 ? `${base}#${count}` : base,
+      el,
+      labelEl: el.querySelector<HTMLElement>(".ggai-setting-row-label"),
+      label,
+      setting,
+    });
+  });
+  return rows;
+}
+
+/** 패널 하나가 받는 컨텍스트 — 설정 창의 호스트와 리모컨이 같은 것을 쓴다. */
+export function createPanelContext(opts: {
+  plugin: StellaEnginePlugin;
+  panel: SettingsPanel;
+  sessionFile: string | null;
+  settings: ActiveSettings;
+  /** 활성 설정을 저장한 뒤 — 값을 다시 읽어 화면을 맞추고, 새 활성 설정을 돌려준다. */
+  afterPatch: () => Promise<ActiveSettings>;
+  rerender: () => void;
+}): SettingsPanelContext {
+  const { plugin, panel, sessionFile } = opts;
+  const bucketKey = sessionFile ?? "_global";
+  return {
+    plugin,
+    activeSessionFile: sessionFile,
+    settings: opts.settings,
+    patchSettings: async (patch) => {
+      await plugin.patchActiveSettings(patch, sessionFile);
+      return opts.afterPatch();
+    },
+    getPanelData: <T>() => plugin.data.extensionPanelData?.[panel.id]?.[bucketKey] as T | undefined,
+    setPanelData: async (patch) => {
+      const root = { ...(plugin.data.extensionPanelData ?? {}) };
+      const forPanel = { ...(root[panel.id] ?? {}) };
+      forPanel[bucketKey] = { ...(forPanel[bucketKey] as any), ...patch };
+      root[panel.id] = forPanel;
+      await plugin.savePluginData({ extensionPanelData: root });
+      opts.rerender();
+    },
+    rerender: opts.rerender,
+  };
+}
+
+/**
+ * 리모컨이 쓰는 줄 공급원 — 필요한 패널만 화면 밖에서 한 번 그려 두고 줄을 열쇠로 꺼낸다.
+ * 한 번 화면을 맞출 때마다 새로 만든다(줄은 꺼내 쓰면 그 자리로 옮겨지므로 다시 쓰지 않는다).
+ */
+export class PanelRowSource {
+  private byPanel = new Map<string, Map<string, PanelRow>>();
+
+  constructor(
+    private opts: {
+      plugin: StellaEnginePlugin;
+      sessionFile: string | null;
+      settings: ActiveSettings;
+      afterPatch: () => Promise<ActiveSettings>;
+      rerender: () => void;
+    }
+  ) {}
+
+  find(panelId: string, key: string): PanelRow | null {
+    return this.rowsOf(panelId).get(key) ?? null;
+  }
+
+  private rowsOf(panelId: string): Map<string, PanelRow> {
+    const cached = this.byPanel.get(panelId);
+    if (cached) return cached;
+    const rows = new Map<string, PanelRow>();
+    this.byPanel.set(panelId, rows);
+    const panel = this.opts.plugin.settingsPanels.list().find((p) => p.id === panelId);
+    if (!panel) return rows;
+    const body = createDiv({ cls: "ggai-media-body" });
+    try {
+      panel.render(body, createPanelContext({ ...this.opts, panel }));
+    } catch (err) {
+      console.warn(`[GGAI Stella] 확장 설정(${panelId})을 그리지 못했습니다:`, err);
+      return rows;
+    }
+    for (const row of listPanelRows(body)) rows.set(row.key, row);
+    return rows;
+  }
+}

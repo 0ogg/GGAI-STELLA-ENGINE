@@ -6,6 +6,7 @@
  * 호출부 콜백으로 잇는다. 목록 재렌더 자체는 store 이벤트가 이미 전파한다.
  */
 
+import { pickActiveSettings } from "../util/settings-pins";
 import { Menu, Notice, Platform, TFile } from "obsidian";
 import {
   buildDefaultPromptPreset,
@@ -367,19 +368,7 @@ export async function startNextEpisode(
     }
 
     // 새 세션 — 활성 설정 상속.
-    const initial: ActiveSettings = {
-      modelProfileId: prev.meta.modelProfileId,
-      params: prev.meta.params ? { ...prev.meta.params } : undefined,
-      promptSetId: prev.meta.promptSetId,
-      translation: prev.meta.translation ? { ...prev.meta.translation } : undefined,
-      illustration: prev.meta.illustration
-        ? { ...prev.meta.illustration }
-        : undefined,
-      summarize: prev.meta.summarize ? { ...prev.meta.summarize } : undefined,
-      naiFormat: prev.meta.naiFormat,
-      continueAnchor: prev.meta.continueAnchor,
-      trimIncomplete: prev.meta.trimIncomplete,
-    };
+    const initial: ActiveSettings = pickActiveSettings(prev.meta);
     // 루트 분기면 제목에 루트 번호를 붙여 목록에서 구분되게 한다.
     const newName =
       plan.alternates.length > 0
@@ -424,6 +413,8 @@ export async function startNextEpisode(
       personaFile: prev.meta.personaFile, personaIds: prev.meta.personaIds,
       enabledAgents: prev.meta.enabledAgents,
       groupId: prev.meta.groupId,
+      // 앞 화에서 고정해 둔 설정은 다음 화에서도 고정된 채로 이어진다.
+      pinnedSettings: prev.meta.pinnedSettings ? [...prev.meta.pinnedSettings] : [],
     });
     // 자동 제목 생성이 "n화" 이름을 덮어쓰지 않게.
     plugin.store.patchSessionMetadata(ns, { autoTitleGenerated: true });
@@ -1707,7 +1698,7 @@ function reportImportResult(
   }
   if (result.kind === "regex") {
     new Notice(
-      `정규식 임포트: ${result.script.scriptName} · 확장 탭 → 정규식 치환 (모든 세션 공통)`
+      `정규식 임포트: ${result.script.scriptName} · 설정 → 확장 기능 → 정규식 후처리 (모든 세션 공통)`
     );
     return;
   }

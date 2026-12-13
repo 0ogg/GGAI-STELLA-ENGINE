@@ -18,6 +18,7 @@ import * as note from "../src/types/note";
 import * as nodeMeta from "../src/types/node-meta";
 import * as phone from "../src/types/phone";
 import * as translationCommand from "../src/session/translation-command";
+import * as settingsPins from "../src/util/settings-pins";
 
 function deferred() {
   let resolve!: () => void;
@@ -97,6 +98,7 @@ const { StellaStore } = moduleAt("src/state/store.ts", {
   "../types/media": media, "../types/note": note, "../types/node-meta": nodeMeta,
   "../types/phone": phone, "../constants": { BASE_FOLDER: "GGAI" },
   "../session/translation-command": translationCommand,
+  "../util/settings-pins": settingsPins,
   "../util/session-ops": disk, "../util/uuid": { uuidv4: () => "copy-" + ++uid },
   "../util/scenario-ops": {
     saveScenarioJson: async (v: Vault, p: string, value: unknown) => v.modify(v.files.get(p)!, JSON.stringify(value)),
@@ -408,6 +410,32 @@ async function main() {
   const listed = await scanning;
   assert.equal(listed.length, 1, "a session changed during a scan stays listed");
   assert.equal(listed[0].session.meta.memory, "changed during scan");
+  // 목록 스캔으로 처음 들어온 옛 세션도 고정 분류를 받고 공통값을 따라간다(직접 읽기와 같은 결과).
+  for (const via of ["scan", "read"] as const) {
+    const legacy = await fixture();
+    const old = JSON.parse(legacy.vault.texts.get(path)!);
+    delete old.meta.pinnedSettings;
+    old.meta.modelProfileId = "own-model";
+    old.meta.params = { temperature: 0.7, topP: 0.9 };
+    legacy.vault.texts.set(path, JSON.stringify(old));
+    let common: Record<string, unknown> = { modelProfileId: "common-a", params: { temperature: 1, topP: 0.9 } };
+    legacy.store.setSessionSettingsSource(() => ({
+      common,
+      baseline: { modelProfileId: "own-model", params: { temperature: 1, topP: 0.9 } },
+    }));
+    const loaded = via === "scan"
+      ? (await legacy.store.getSessions(folder))[0].session
+      : await legacy.store.getSession(path);
+    assert.deepEqual([...loaded.meta.pinnedSettings], ["params.temperature"], `${via}: only the differing leaf is pinned`);
+    assert.equal(loaded.meta.modelProfileId, "common-a", `${via}: an unpinned leaf follows the common value`);
+    assert.equal(loaded.meta.params.temperature, 0.7, `${via}: a pinned leaf keeps the session value`);
+    common = { modelProfileId: "common-b", params: { temperature: 1.2, topP: 0.5 } };
+    legacy.store.syncCommonSettings();
+    assert.equal(loaded.meta.modelProfileId, "common-b", `${via}: later common changes reach the cached session`);
+    assert.equal(loaded.meta.params.topP, 0.5);
+    assert.equal(loaded.meta.params.temperature, 0.7);
+    assert.equal(JSON.parse(legacy.vault.texts.get(path)!).meta.modelProfileId, "own-model", `${via}: following never writes the file`);
+  }
   console.log("session-runtime-lifecycle: load/refresh races, identity, rename/move failures, retries, copy and terminal deletion passed");
 }
 void main().catch((error) => { console.error(error); process.exitCode = 1; });

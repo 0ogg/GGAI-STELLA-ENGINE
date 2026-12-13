@@ -20,7 +20,7 @@ import {
   loadMediaLorebooks,
   mergeLorebookIds,
 } from "../util/media-lorebook";
-import { recordIllustrationVariant } from "../util/illustrations";
+import { illustrationSizeOverride, recordIllustrationVariant } from "../util/illustrations";
 import { resolveIllustrationTargetNode } from "../util/illustration-anchors";
 import { buildSpans, spansToText } from "../util/session-text";
 import { createExtensionRegexApplier } from "../util/session-regex";
@@ -133,6 +133,7 @@ export class IllustrationService {
     return this.renderToVariant(sessionFile, targetNode, {
       prompt: imagePrompt.trim(),
       imageProfileId,
+      size: ill.size,
       kind: "ai-illustration",
       signal: opts?.signal,
       origin: opts?.origin,
@@ -168,6 +169,8 @@ export class IllustrationService {
       // 비우면 프로필에 등록된 UC 를 그대로 쓴다.
       negativePrompt: input.negativePrompt?.trim() || undefined,
       imageProfileId,
+      // 크기는 지금 설정을 따른다(삽화마다 크기를 따로 기억하지 않는다).
+      size: settings.illustration?.size,
       promptId: active?.promptId,
       kind: "illustration-regen",
       signal: opts?.signal,
@@ -245,6 +248,8 @@ export class IllustrationService {
       prompt: string;
       negativePrompt?: string;
       imageProfileId: string;
+      /** 삽화 크기 설정값. profile·생략이면 프로필 크기 그대로. */
+      size?: string;
       promptId?: string;
       kind: "ai-illustration" | "illustration-regen";
       signal?: AbortSignal;
@@ -262,6 +267,7 @@ export class IllustrationService {
         prompt: split.prompt,
         charCaptions: split.charCaptions.length ? split.charCaptions : undefined,
         negativePrompt: input.negativePrompt,
+        paramsOverride: illustrationSizeOverride(input.size),
         signal: input.signal,
         label: "삽화",
       });
