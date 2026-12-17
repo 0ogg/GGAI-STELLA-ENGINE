@@ -162,6 +162,7 @@ import { buildSessionLog } from "./session-view-logic";
 import { renderLorebookTemplates } from "./lorebook-template";
 import { stripGlobalScope, withGlobalScope } from "./variables";
 import { spansToText } from "./session-text";
+import { normalizeLineEndings } from "./line-endings";
 import { novelScanUnits } from "./novel-scan-units";
 import {
   applyChatTurnNames,
@@ -809,6 +810,17 @@ export async function planSessionRequest(
     };
   }
 
+  // 줄바꿈을 `\n` 하나로 통일한다. 카드·옛 본문에 남은 Windows 줄바꿈(`\r\n`)이 전송본에
+  // 섞이면 모델이 문단을 덜 나누고 빈 응답을 낸다(line-endings.ts). 아래 텍스트·챗
+  // 전송본이 모두 이 메시지에서 만들어지므로 미리보기와 생성에 똑같이 적용된다.
+  output = {
+    ...output,
+    messages: output.messages.map((m) => {
+      const content = normalizeLineEndings(m.content);
+      return content === m.content ? m : { ...m, content };
+    }),
+  };
+
   const paramsOverride = paramsToOverride(
     settings.params,
     profile.kind,
@@ -853,7 +865,7 @@ export async function planSessionRequest(
     let anchor: string | undefined;
     // 이어쓰기 이음새 보정은 소설 전용 — 챗 세션에는 절대 붙이지 않는다.
     if (settings.continueAnchor && session.meta.mode !== "chat") {
-      const bodyText = spansToText(parentSpans);
+      const bodyText = normalizeLineEndings(spansToText(parentSpans));
       anchor = extractAnchorSentence(bodyText) ?? undefined;
       if (anchor) {
         messages.push({

@@ -5,6 +5,7 @@ import {
 } from "../types/scenario";
 import type { StellaLorebook } from "../types/lorebook";
 import { uuidv4 } from "../util/uuid";
+import { normalizeLineEndings } from "../util/line-endings";
 import { parseSillyTavernWorldInfo } from "./parse-sillytavern";
 
 /**
@@ -34,11 +35,11 @@ export function parseCharacterCard(data: any): ImportedScenario {
     spec_version: "3.0",
     data: {
       name: str(src.name),
-      description: str(src.description),
+      description: text(src.description),
       tags: arr(src.tags).map(String),
       creator: str(src.creator),
       character_version: str(src.character_version) || "1.0",
-      mes_example: str(src.mes_example),
+      mes_example: text(src.mes_example),
       extensions: {
         ...(isObj(src.extensions) ? src.extensions : {}),
         stella: {
@@ -49,14 +50,14 @@ export function parseCharacterCard(data: any): ImportedScenario {
           thumbnail: null,
         },
       },
-      system_prompt: str(src.system_prompt),
-      post_history_instructions: str(src.post_history_instructions),
-      first_mes: str(src.first_mes),
-      alternate_greetings: arr(src.alternate_greetings).map(String),
-      personality: str(src.personality),
-      scenario: str(src.scenario),
+      system_prompt: text(src.system_prompt),
+      post_history_instructions: text(src.post_history_instructions),
+      first_mes: text(src.first_mes),
+      alternate_greetings: arr(src.alternate_greetings).map((v) => text(String(v))),
+      personality: text(src.personality),
+      scenario: text(src.scenario),
 
-      creator_notes: str(src.creator_notes),
+      creator_notes: text(src.creator_notes),
       character_book: isObj(src.character_book) ? (src.character_book as CCv3Lorebook) : undefined,
       assets: Array.isArray(src.assets) ? src.assets : undefined,
       nickname: typeof src.nickname === "string" ? src.nickname : undefined,
@@ -64,7 +65,7 @@ export function parseCharacterCard(data: any): ImportedScenario {
         ? src.creator_notes_multilingual
         : undefined,
       source: Array.isArray(src.source) ? src.source.map(String) : undefined,
-      group_only_greetings: arr(src.group_only_greetings).map(String),
+      group_only_greetings: arr(src.group_only_greetings).map((v) => text(String(v))),
       creation_date:
         typeof src.creation_date === "number" ? src.creation_date : now,
       modification_date: now,
@@ -95,7 +96,7 @@ function ccv3BookToUnified(book: CCv3Lorebook, fallbackName: string): StellaLore
       key: Array.isArray(e.keys) ? e.keys : [],
       keysecondary: Array.isArray(e.secondary_keys) ? e.secondary_keys : [],
       comment: e.comment || e.name || "",
-      content: e.content ?? "",
+      content: normalizeLineEndings(e.content ?? ""),
       constant: e.constant || false,
       selective: e.selective || false,
       order: typeof e.insertion_order === "number" ? e.insertion_order
@@ -150,6 +151,13 @@ function ccv3BookToUnified(book: CCv3Lorebook, fallbackName: string): StellaLore
 
 function str(v: any): string {
   return typeof v === "string" ? v : "";
+}
+/**
+ * 카드 본문 필드 — Windows 카드의 `\r\n` 을 `\n` 으로 통일해 저장한다. 그대로 두면
+ * 첫 메시지가 세션 본문이 되면서 `\r` 이 전송본·AI 응답으로 번진다(line-endings.ts).
+ */
+function text(v: any): string {
+  return normalizeLineEndings(str(v));
 }
 function arr(v: any): any[] {
   return Array.isArray(v) ? v : [];

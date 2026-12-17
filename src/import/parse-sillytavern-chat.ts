@@ -13,6 +13,8 @@
  * `extra.original_text_for_translation` 가 원문이다. 이때 본문 = 원문, 번역 = 표시본.
  */
 
+import { normalizeLineEndings } from "../util/line-endings";
+
 export interface StChatSwipe {
   /** 본문에 넣을 텍스트 (원문이 있으면 원문, 없으면 표시본). */
   source: string;
@@ -33,11 +35,6 @@ export interface ParsedStChat {
   userName: string;
   characterName: string;
   messages: StChatMessage[];
-}
-
-/** \r\n / \r → \n 로 정규화 (ST 는 \r\n 을 쓴다). 문단 토큰화·본문 일관성용. */
-function normalizeNewlines(text: string): string {
-  return text.replace(/\r\n?/g, "\n");
 }
 
 function firstJsonObject(text: string): Record<string, any> | null {
@@ -71,9 +68,9 @@ function toSwipe(original: string, display: string): StChatSwipe {
   const o = original.trim();
   const d = display.trim();
   if (o && o !== d) {
-    return { source: normalizeNewlines(original), translation: normalizeNewlines(display) };
+    return { source: normalizeLineEndings(original), translation: normalizeLineEndings(display) };
   }
-  return { source: normalizeNewlines(display) };
+  return { source: normalizeLineEndings(display) };
 }
 
 function parseMessage(obj: Record<string, any>): StChatMessage {

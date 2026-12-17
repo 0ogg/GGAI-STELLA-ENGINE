@@ -13,6 +13,7 @@
  */
 
 import { App, Events } from "obsidian";
+import { normalizeLineEndings } from "../util/line-endings";
 /**
  * Core 가 외부 플러그인에 노출하는 게이트 가능 파라미터 키.
  * `topK / topP / minP` 만 게이트 대상. temperature / maxTokens / stopSequences 등은 항상 허용.
@@ -124,6 +125,38 @@ export function isCancelledError(err: unknown): boolean {
     typeof err === "object" &&
     (err as { code?: unknown }).code === "cancelled"
   );
+}
+
+/**
+ * AI 로 나가는 글의 줄바꿈을 `\n` 하나로 통일한다 — 번역·요약·삽화 프롬프트·폰 등
+ * 모든 부가 기능이 이 서비스를 거치므로 여기 한 곳에서 처리한다. 본문·카드에 남은
+ * Windows 줄바꿈(`\r\n`)은 모델 출력을 뭉치게 하고 같은 글자를 따라 쓰게 만든다
+ * (util/line-endings.ts). 세션 전송본은 미리보기와 byte 동일해야 해서
+ * `planSessionRequest` 가 이미 같은 함수로 통일해 두며, 여기서는 그대로 통과한다.
+ */
+function withSendableMessages<T extends { messages: ChatMessage[] }>(req: T): T {
+  let changed = false;
+  const messages = req.messages.map((m) => {
+    if (typeof m.content === "string") {
+      const content = normalizeLineEndings(m.content);
+      if (content === m.content) return m;
+      changed = true;
+      return { ...m, content };
+    }
+    if (!Array.isArray(m.content)) return m;
+    let partChanged = false;
+    const parts = m.content.map((p) => {
+      if (p.type !== "text") return p;
+      const text = normalizeLineEndings(p.text);
+      if (text === p.text) return p;
+      partChanged = true;
+      return { ...p, text };
+    });
+    if (!partChanged) return m;
+    changed = true;
+    return { ...m, content: parts };
+  });
+  return changed ? { ...req, messages } : req;
 }
 
 /**
@@ -289,7 +322,7 @@ export class AIService extends Events {
   /** 단발 chat. Core 미설치면 throw. */
   async chat(req: ChatRequest): Promise<ChatResponse> {
     const api = this.requireApi();
-    const r = await api.chat(req);
+    const r = await api.chat(withSendableMessages(req));
     return normalizeChatResponse(r);
   }
 
@@ -315,7 +348,7 @@ export class AIService extends Events {
         {
           role: "user",
           content: [
-            { type: "text", text: req.prompt },
+            { type: "text", text: normalizeLineEndings(req.prompt) },
             ...req.images.map((img) => ({
               type: "image" as const,
               source: {
@@ -347,7 +380,7 @@ export class AIService extends Events {
     label?: string;
   }): Promise<ChatResponse> {
     const api = this.requireApi();
-    const r = await api.generate(req);
+    const r = await api.generate({ ...req, prompt: normalizeLineEndings(req.prompt) });
     return normalizeChatResponse(r);
   }
 
@@ -379,7 +412,7 @@ export class AIService extends Events {
     }
     try {
       // Core 의 chatStream 은 AsyncIterable<ChatEvent> — 우리가 모르는 이벤트는 무시.
-      const it = api.chatStream(req) as AsyncIterable<any>;
+      const it = api.chatStream(withSendableMessages(req)) as AsyncIterable<any>;
       for await (const ev of it) {
         if (ev?.type === "text-delta" && typeof ev.delta === "string") {
           yield { type: "text-delta", delta: ev.delta };
