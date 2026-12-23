@@ -70,8 +70,8 @@ export function createTranslationSettingsPanel(): SettingsPanel {
         label: "보여 주는 방식",
         setting: "translation.output",
         options: [
-          { id: "replace", label: "번역문만" },
-          { id: "split-h", label: "원문과 나란히" },
+          { id: "replace", label: "전환 보기" },
+          { id: "split-h", label: "나란히 보기" },
         ],
         activeId: settings.translation?.output ?? "replace",
         onSelect: (output) => void patchTranslation(ctx, { output }),

@@ -108,12 +108,6 @@ const CATALOG: FocusItem[] = [
         void ctx.view.patchFocusSettings({ translation: { ...t, ...p } });
       renderEnableToggle({
         parent: body,
-        label: "번역 사용",
-        checked: t.enabled === true,
-        onChange: (enabled) => patch({ enabled }),
-      });
-      renderEnableToggle({
-        parent: body,
         label: "자동 번역",
         checked: t.auto === true,
         onChange: (auto) => patch({ auto }),
@@ -149,12 +143,6 @@ const CATALOG: FocusItem[] = [
       const il = ctx.settings.illustration ?? {};
       const patch = (p: Partial<IllustrationActiveSettings>) =>
         void ctx.view.patchFocusSettings({ illustration: { ...il, ...p } });
-      renderEnableToggle({
-        parent: body,
-        label: "삽화 사용",
-        checked: il.enabled === true,
-        onChange: (enabled) => patch({ enabled }),
-      });
       renderEnableToggle({
         parent: body,
         label: "자동 생성",
@@ -193,12 +181,6 @@ const CATALOG: FocusItem[] = [
       const s = ctx.settings.summarize ?? {};
       const patch = (p: Partial<SummaryActiveSettings>) =>
         void ctx.view.patchFocusSettings({ summarize: { ...s, ...p } });
-      renderEnableToggle({
-        parent: body,
-        label: "요약 사용",
-        checked: s.enabled === true,
-        onChange: (enabled) => patch({ enabled }),
-      });
       renderMediaModelPicker({
         plugin: ctx.plugin,
         parent: body,
