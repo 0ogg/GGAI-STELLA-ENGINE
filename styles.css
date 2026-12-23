@@ -4032,12 +4032,13 @@ input.ggai-param-slider[type="range"] {
   text-overflow: ellipsis;
 }
 
+/* 스텔라 화면이 앞에 있는 동안 옵시디언의 아래쪽 내비게이션·편집 도구 막대를 숨긴다(그 자리를 하단 막대가 쓴다).
+   위쪽 탭 줄은 숨기지 않는다 — 태블릿은 탭 줄에서만 탭을 닫고 옮길 수 있다(폰은 옵시디언이 원래 탭 줄을 띄우지 않는다). */
 body.is-mobile.ggai-stella-panel-active .mobile-navbar,
 body.is-mobile.ggai-stella-panel-active .mobile-navbar-spacer,
 body.is-mobile.ggai-stella-panel-active .mobile-toolbar,
 body.is-mobile.ggai-stella-panel-active .mobile-toolbar-container,
-body.is-mobile.ggai-stella-panel-active .mobile-toolbar-options-container,
-body.is-mobile.ggai-stella-panel-active .workspace-tab-header-container {
+body.is-mobile.ggai-stella-panel-active .mobile-toolbar-options-container {
   display: none !important;
   height: 0 !important;
   min-height: 0 !important;
