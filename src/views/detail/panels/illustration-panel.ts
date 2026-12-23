@@ -16,7 +16,6 @@ import {
   renderMediaPromptPicker,
 } from "../media-prompt-panel";
 import {
-  renderEnableToggle,
   renderNumberRow,
   renderOptionGrid,
 } from "../setting-controls";
@@ -41,14 +40,6 @@ export function createIllustrationSettingsPanel(): SettingsPanel {
     order: 1,
     render(body, ctx) {
       const { plugin, settings } = ctx;
-
-      renderEnableToggle({
-        parent: body,
-        label: "삽화 사용",
-        setting: "illustration.enabled",
-        checked: settings.illustration?.enabled === true,
-        onChange: (enabled) => void patchIllustration(ctx, { enabled }),
-      });
 
       // 그림 위치 — 따로 보기(우측 전용 패널) / 본문 안(원문과 나란히면 넓은 쪽).
       renderOptionGrid<IllustrationOutputPosition>({

@@ -1,6 +1,5 @@
 import type { SettingsPanel, SettingsPanelContext } from "../../../services/settings-panel-registry";
 import type { TranslationActiveSettings, TranslationOutputMode } from "../../../types/preset";
-import { getDefaultPrompts } from "../../../util/default-media-prompts";
 import { TRANSLATION_CONTEXT_SETS_DEFAULT } from "../../../util/translate-paragraphs";
 import { renderBidirectionalConvertSettings } from "../bidirectional-settings";
 import {
@@ -25,14 +24,6 @@ export function createTranslationSettingsPanel(): SettingsPanel {
     order: 0,
     render(body, ctx) {
       const { plugin, settings } = ctx;
-
-      renderEnableToggle({
-        parent: body,
-        label: "번역 사용",
-        setting: "translation.enabled",
-        checked: settings.translation?.enabled === true,
-        onChange: (enabled) => void patchTranslation(ctx, { enabled }),
-      });
 
       renderEnableToggle({
         parent: body,
@@ -138,14 +129,5 @@ async function patchTranslation(
   ctx: SettingsPanelContext,
   patch: Partial<TranslationActiveSettings>
 ): Promise<void> {
-  await ctx.patchSettings(
-    (current) => {
-      // 번역 사용 시 기본 프롬프트 자동 지정 (사용자가 아직 아무 것도 선택하지 않은 경우)
-      const next = { ...current.translation, ...patch };
-      const def =
-        next.enabled && !next.promptId ? getDefaultPrompts("translation")[0] : undefined;
-      return { translation: def ? { ...patch, promptId: def.id } : patch };
-    },
-    { mergeGroups: true }
-  );
+  await ctx.patchSettings({ translation: patch }, { mergeGroups: true });
 }

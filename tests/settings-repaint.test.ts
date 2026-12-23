@@ -14,6 +14,8 @@ import type { ActiveSettings } from "../src/types/preset";
 import {
   isBidirectionalActive,
   isIllustrationActive,
+  isLorebookGenActive,
+  isRepetitionActive,
   isSummaryActive,
   isTranslationActive,
 } from "../src/util/extension-gates";
@@ -211,14 +213,14 @@ async function main() {
   // ─── 확장 판정 ─────────────────────────────────────────────
   {
     const on = { isExtensionEnabled: () => true }, off = { isExtensionEnabled: () => false };
-    const settings: ActiveSettings = {
-      illustration: { enabled: true }, translation: { enabled: true, bidirectional: true }, summarize: { enabled: true },
-    };
-    for (const active of [isIllustrationActive, isTranslationActive, isBidirectionalActive, isSummaryActive]) {
-      assert.equal(active(on, settings), true);
-      assert.equal(active(off, settings), false, "확장이 꺼지면 안쪽 설정이 켜져 있어도 꺼진 것이다");
-      assert.equal(active(on, {}), false);
+    for (const active of [isIllustrationActive, isTranslationActive, isSummaryActive, isLorebookGenActive, isRepetitionActive]) {
+      assert.equal(active(on), true);
+      assert.equal(active(off), false);
     }
+    const bidi = { translation: { enabled: false, bidirectional: true } };
+    assert.equal(isBidirectionalActive(on, bidi), true, "옛 '번역 사용' 값은 보지 않는다");
+    assert.equal(isBidirectionalActive(off, bidi), false);
+    assert.equal(isBidirectionalActive(on, {}), false);
   }
 
   // ─── 프롬프트 세트 삭제 — 다른 세트에 없는 항목의 별만 뺀다 ─────────────
@@ -242,6 +244,7 @@ async function main() {
     const source = fs.readFileSync("src/main.ts", "utf8");
     const judged = source.indexOf("const isFreshInstall =");
     assert.ok(judged > 0 && judged < source.indexOf("this.data.settingsPinBaseline = "));
+    assert.ok(judged < source.indexOf("mergeExtensionSwitches(this.data)"));
   }
 
   console.log("settings-repaint.test: ok");

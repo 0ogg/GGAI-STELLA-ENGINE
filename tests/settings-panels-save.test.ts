@@ -66,14 +66,14 @@ function settingsStore(initial: ActiveSettings) {
 async function main() {
   // ─── 확장 패널 — 한 번 그린 화면에서 연달아 바꿔도 앞의 변경이 남는다 ───────
   const cases: Array<[string, string, keyof ActiveSettings, Record<string, unknown>]> = [
-    ["translation-panel", "createTranslationSettingsPanel", "translation", { enabled: true, retryOnFormatError: true }],
-    ["illustration-panel", "createIllustrationSettingsPanel", "illustration", { enabled: true, autoMinParagraphs: 3 }],
+    ["translation-panel", "createTranslationSettingsPanel", "translation", { bidirectional: true, retryOnFormatError: true }],
+    ["illustration-panel", "createIllustrationSettingsPanel", "illustration", { size: "square", autoMinParagraphs: 3 }],
     ["lorebook-plus-panel", "createLorebookPlusSettingsPanel", "lorebookPlus", { keywordMatching: false, aiMatching: true }],
-    ["lorebook-gen-panel", "createLorebookGenSettingsPanel", "lorebookPlus", { autoGen: true, autoGenInterval: 4 }],
-    ["summary-panel", "createSummarySettingsPanel", "summarize", { enabled: true, threshold: 7 }],
+    ["lorebook-gen-panel", "createLorebookGenSettingsPanel", "lorebookPlus", { autoGenMaxChars: 900, autoGenInterval: 4 }],
+    ["summary-panel", "createSummarySettingsPanel", "summarize", { keepRecent: 2, threshold: 7 }],
   ];
   for (const [file, factory, group, edits] of cases) {
-    const { state, patchActiveSettings } = settingsStore({ [group]: { modelProfileId: "keep", autoGen: true } });
+    const { state, patchActiveSettings } = settingsStore({ [group]: { modelProfileId: "keep", enabled: false } });
     rows = [];
     const plugin: any = { data: {}, ai: { listGenerationProfiles: () => [], listImageProfiles: () => [] },
       isExtensionEnabled: () => true, summary: { running: false }, store: { on: () => ({}), offref() {} } };
@@ -88,23 +88,17 @@ async function main() {
     for (const [key, value] of Object.entries(edits)) {
       const row = rows.find((r) => r.setting === `${group}.${key}`);
       assert.ok(row, `${group}.${key} row is rendered`);
-      row.onChange(value);
+      (row.onChange ?? row.onSelect)(value);
     }
+    assert.ok(!rows.some((r) => /\.(enabled|autoGen)$/.test(r.setting ?? "")), "켜고 끄는 스위치는 확장 목록에만 있다");
     await settle();
     const saved = plain(state.current)[group] as Record<string, unknown>;
     for (const [key, value] of Object.entries(edits)) assert.equal(saved[key], value, `${group}.${key} survives the next edit`);
     assert.equal(saved.modelProfileId, "keep");
-    if (group === "translation" || group === "summarize") {
-      assert.ok(saved.promptId, "켤 때 기본 프롬프트가 지정된다");
-      // 옛 사본에는 프롬프트가 없지만, 그 사이 고른 것이 있으면 기본값으로 덮지 않는다.
-      rows.find((r) => r.setting === `${group}.promptId`)!.onSelect("mine");
-      rows.find((r) => r.setting === `${group}.enabled`)!.onChange(true);
-      await settle();
-      assert.equal((plain(state.current)[group] as any).promptId, "mine");
-    }
+    assert.equal(saved.enabled, false, "옛 안쪽 스위치는 쓰지 않고 그대로 둔다");
   }
 
-  // ─── 반복 표현 — 스위치를 켠 뒤 숫자를 바꿔도 켜진 채다 ─────────────────
+  // ─── 반복 표현 — 연달아 바꿔도 앞의 변경이 남는다 ─────────────────
   {
     const events: unknown[][] = [];
     const plugin: any = { data: {}, store: { trigger: (...args: unknown[]) => events.push(args) },
@@ -112,11 +106,10 @@ async function main() {
     rows = [];
     const ctx = { plugin, rerender() {} };
     load("src/views/detail/panels/repetition-panel.ts").createRepetitionSettingsPanel().render(el(), ctx);
-    const toggled = !rows[0].checked;
-    rows[0].onChange(toggled);
+    rows.find((r) => r.label === "살펴볼 범위")!.onChange(30);
     rows.find((r) => r.label === "최소 반복 횟수")!.onChange(9);
     await settle();
-    assert.equal(plugin.data.repetition.enabled, toggled);
+    assert.equal(plugin.data.repetition.windowNodes, 30);
     assert.equal(plugin.data.repetition.minCount, 9);
     assert.equal(events.length, 2, "저장할 때마다 다른 화면에 알린다");
     assert.ok(events[0][0] === "panel-data-changed" && events[0][1] === "stella:repetition" && events[0][2] === ctx);

@@ -6,7 +6,7 @@ import {
   DEFAULT_LOREBOOK_GEN_MAX_CHARS,
 } from "../../../util/lorebook-auto-gen";
 import { renderMediaModelPicker, renderMediaPromptPicker } from "../media-prompt-panel";
-import { renderEnableToggle, renderNumberRow } from "../setting-controls";
+import { renderNumberRow } from "../setting-controls";
 
 /**
  * 로어북 자동 기록 설정 — 세션 전용 로어북에 새 인물/사건/고유명사를 자동 기록.
@@ -20,24 +20,6 @@ export function createLorebookGenSettingsPanel(): SettingsPanel {
     render(body, ctx) {
       const { plugin, settings } = ctx;
       const lp = settings.lorebookPlus ?? {};
-
-      renderEnableToggle({
-        parent: body,
-        label: "로어북 자동 기록",
-        desc: "새로 나온 인물·사건을 이 세션의 로어북에 적어 둡니다",
-        setting: "lorebookPlus.autoGen",
-        checked: lp.autoGen === true,
-        onChange: (autoGen) => {
-          void (async () => {
-            await patchLorebookGen(ctx, { autoGen });
-            // 켜는 순간 세션 전용 로어북(세션명 + 시나리오 표지)을 바로 만든다.
-            if (autoGen && ctx.activeSessionFile) {
-              await plugin.lorebookGen.ensureSessionLorebook(ctx.activeSessionFile);
-            }
-          })();
-        },
-      });
-      if (lp.autoGen !== true) return;
 
       renderMediaModelPicker({
         plugin,

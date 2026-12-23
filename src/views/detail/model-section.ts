@@ -1,5 +1,7 @@
 import { MODEL_REMOTE_ITEM_ID } from "./remote-config";
 import { renderRemoteStar } from "./remote-star";
+import { syncHeadPin } from "./pin-mark";
+import { isSettingPinned } from "../../util/settings-pins";
 import type {
   AIService,
   GenerationProfileLite,
@@ -25,6 +27,7 @@ import { editCoreProfile, openCoreSettings, selectActiveModel } from "./model-ac
 export class ModelSection {
   private root: HTMLElement;
   private bodyEl!: HTMLElement;
+  private headerEl!: HTMLElement;
   private collapsed = false;
   private setCollapsedFn: ((v: boolean) => void) | null = null;
 
@@ -68,6 +71,11 @@ export class ModelSection {
     this.render();
   }
 
+  /** 이 세션에 고정된 설정 경로 — 모델이 고정돼 있으면 머리에 핀을 표시한다. */
+  setPins(pins: readonly string[]): void {
+    syncHeadPin(this.headerEl, isSettingPinned(pins, "modelProfileId"));
+  }
+
   // ─── render ──────────────────────────────────────────────────────────
 
   private renderShell(): void {
@@ -79,6 +87,7 @@ export class ModelSection {
       collapsed: this.collapsed,
       onToggle: (c) => (this.collapsed = c),
     });
+    this.headerEl = header;
     renderRemoteStar(header, this.plugin, MODEL_REMOTE_ITEM_ID, "모델");
     this.bodyEl = body;
     this.setCollapsedFn = setCollapsed;

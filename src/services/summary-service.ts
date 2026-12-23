@@ -96,17 +96,17 @@ export class SummaryService {
   }
 
   /**
-   * 자동 요약 트리거 — 요약 사용 중이고 마지막 앵커 이후 AI 생성이 주기만큼
+   * 자동 요약 트리거 — 요약 확장이 켜져 있고 마지막 앵커 이후 AI 생성이 주기만큼
    * 쌓였을 때만 summarize() 를 실행한다. 조건 미달이면 조용히 skip.
    */
   async summarizeIfNeeded(
     sessionFile: string,
     leafId?: string
   ): Promise<SummarizeResult> {
+    if (!isSummaryActive(this.plugin)) return skip();
     const session = await this.plugin.store.getSession(sessionFile);
     if (!session) return fail("세션을 불러올 수 없습니다.");
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    if (!isSummaryActive(this.plugin, settings)) return skip();
 
     const leaf = leafId ?? session.meta.activeLeafId;
     // 방금 생성된 마지막 턴은 재생성으로 버려질 수 있으니 요약 대상에서 뺀다 —

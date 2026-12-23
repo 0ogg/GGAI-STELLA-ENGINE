@@ -57,17 +57,19 @@ async function main() {
     return deps[id];
   } });
   let extension: any, reads = 0;
-  const plugin = { isExtensionEnabled: () => true, extensions: { register: (ext: any) => { extension = ext; return () => {}; } },
+  let on = false;
+  const plugin = { isExtensionEnabled: () => on, extensions: { register: (ext: any) => { extension = ext; return () => {}; } },
     registerSettingsPanel: () => () => {}, store: {
       getSessionSummaries: async () => { reads++; return summaries; }, getSessionDocument: (_: unknown, leaf: string) => read(leaf),
     } };
   exports.registerSummaryExtension(plugin);
-  const input: any = { plugin, session, sessionFile: "session.json", leafId: "append", settings: { summarize: { enabled: false } },
+  const input: any = { plugin, session, sessionFile: "session.json", leafId: "append", settings: { summarize: { enabled: true } },
     bodyText: read("append").text, hiddenNodeIds: new Set(), visibleBodyChars: 999, dryRun: false };
   assert.equal((await extension.contributeContext(input)).length, 0);
   assert.equal(await extension.reviseContext(input), null);
   assert.equal(reads, 0, "disabled summary never reads media");
-  input.settings.summarize = { enabled: true, splitPlacement: true, skipVisibleBody: true };
+  on = true;
+  input.settings.summarize = { enabled: false, splitPlacement: true, skipVisibleBody: true };
   const live = await extension.contributeContext(input);
   assert.equal(live.length, 2); assert.equal(live[0].position, "after_char");
   assert.equal(JSON.stringify(live), JSON.stringify(await extension.contributeContext({ ...input, dryRun: true })), "preview and generation use identical contributions");

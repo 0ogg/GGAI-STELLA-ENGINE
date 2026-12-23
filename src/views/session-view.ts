@@ -370,7 +370,7 @@ export class SessionView extends ItemView {
   private translations: SessionTranslations | null = null;
   /** 번역 보기 활성 여부 (replace 모드의 원문↔번역 토글). translations.displayMode 와 동기. */
   private translationViewActive = false;
-  /** 화면에 반영된 번역 사용 여부 — 설정·확장이 바뀐 순간을 알아내는 기준. */
+  /** 화면에 반영된 번역 켜짐 여부 — 확장을 켜고 끈 순간을 알아내는 기준. */
   private translationWasOn = false;
   /** 번역 출력 방식 — session.meta.translation.output. replace=토글, split-h=좌우 2분할. */
   private outputMode: TranslationOutputMode = "replace";
@@ -730,7 +730,7 @@ export class SessionView extends ItemView {
       case "batch-translate":
       case "auto-translate":
       case "undo-translate":
-        return isTranslationActive(this.plugin, this.session.meta);
+        return isTranslationActive(this.plugin);
       case "illustrate":
       case "auto-illustrate":
         return this.plugin.isExtensionEnabled("stella:illustration");
@@ -1219,16 +1219,16 @@ export class SessionView extends ItemView {
       this.renderTranslationBlocks();
     }
     this.updateToolbar();
-    // 삽화 사용/출력 위치 등 설정 변경 반영.
+    // 삽화 켜짐/출력 위치 등 설정 변경 반영.
     this.renderInlineIllustrations();
   }
 
   /**
-   * 번역 화면을 쓸 수 있는가 — 번역이 유효하거나(확장 켜짐 + 번역 사용), 번역 화면이 곧
+   * 번역 화면을 쓸 수 있는가 — 번역 확장이 켜져 있거나, 번역 화면이 곧
    * 원고인 집필 프로 세션.
    */
   private translationOn(): boolean {
-    return this.proWritingMode() || isTranslationActive(this.plugin, this.session?.meta);
+    return this.proWritingMode() || isTranslationActive(this.plugin);
   }
 
   /**
@@ -1246,7 +1246,7 @@ export class SessionView extends ItemView {
       : "replace";
   }
 
-  /** 번역 사용 여부가 바뀐 순간에만 보기 상태를 맞춘다 (그리기는 호출부의 applyDisplayMode). */
+  /** 번역을 켜고 끈 순간에만 보기 상태를 맞춘다 (그리기는 호출부의 applyDisplayMode). */
   private syncTranslationOn(): void {
     const on = this.translationOn();
     if (on === this.translationWasOn) return;
@@ -1651,11 +1651,11 @@ export class SessionView extends ItemView {
         cls: "ggai-media-trigger-btn",
         onTap: () => void this.handleTranslateTap(),
         onLongPress: () => void this.handleAutoTranslateToggle(),
-        // 번역 사용(enabled) off 면 비활성 (오작동 방지). 자동 on 은 활성 스타일.
+        // 번역 확장이 꺼지면 버튼 자체가 없다. 자동 on 은 활성 스타일.
         sync: (btn) => {
           const t = this.session?.meta.translation;
           btn.disabled =
-            this.generation != null || this.translating || !isTranslationActive(this.plugin, this.session?.meta);
+            this.generation != null || this.translating || !this.session;
           btn.toggleClass("is-auto-on", t?.auto === true);
           btn.toggleClass("is-busy", this.translating);
           btn.setAttr(
@@ -1675,11 +1675,11 @@ export class SessionView extends ItemView {
         cls: "ggai-media-trigger-btn",
         onTap: () => void this.handleIllustrateTap(),
         onLongPress: () => void this.handleAutoIllustrateToggle(),
-        // 삽화 사용(enabled) off 면 비활성. 자동 on 은 활성 스타일.
+        // 삽화 확장이 꺼지면 버튼 자체가 없다. 자동 on 은 활성 스타일.
         sync: (btn) => {
           const i = this.session?.meta.illustration;
           btn.disabled =
-            this.generation != null || this.illustrating || !isIllustrationActive(this.plugin, this.session?.meta);
+            this.generation != null || this.illustrating || !this.session;
           btn.toggleClass("is-auto-on", i?.auto === true);
           btn.toggleClass("is-busy", this.illustrating);
           btn.setAttr(
@@ -3513,12 +3513,10 @@ export class SessionView extends ItemView {
   /** 뷰 헤더 액션 뷰어 도구 상태 — 원문↔번역 토글 + 미번역 일괄 번역 등. */
   private updateViewToggleBtn(): void {
     const splitMode = this.outputMode === "split-h";
-    // 확장이 꺼져 있으면 미디어 트리거 버튼(번역/삽화)을 통째로 숨긴다(완전 비활성화).
-    const illusExtOn = this.plugin.isExtensionEnabled("stella:illustration");
-    // 번역 4버튼(전환/일괄/되돌리기/다시적용)은 번역 사용(enabled) 여부로만 노출을
+    // 번역 4버튼(전환/일괄/되돌리기/다시적용)은 번역 확장이 켜져 있는지로만 노출을
     // 결정한다 — 원문/번역 보기 전환 같은 일시적 상태로는 뜨고 사라지지 않는다
-    // (버튼 구성이 계속 바뀌는 걸 방지). 확장이 꺼져 있으면 무조건 숨긴다.
-    const enabled = isTranslationActive(this.plugin, this.session?.meta);
+    // (버튼 구성이 계속 바뀌는 걸 방지).
+    const enabled = !!this.session && isTranslationActive(this.plugin);
 
     if (this.viewToggleBtn) {
       this.viewToggleBtn.toggleClass("is-hidden", !enabled);
@@ -3591,14 +3589,7 @@ export class SessionView extends ItemView {
       );
     }
     if (this.galleryToolBtn) {
-      // 삽화가 꺼져 있어도 이미 생성된 이미지가 있으면 갤러리는 계속 보여준다.
-      // 단 삽화 확장 자체가 꺼져 있으면 갤러리 버튼도 숨긴다(완전 비활성화).
-      const illustrationEnabled = isIllustrationActive(this.plugin, this.session?.meta);
-      const hasImages = Object.keys(this.illustrations?.nodes ?? {}).length > 0;
-      this.galleryToolBtn.toggleClass(
-        "is-hidden",
-        !illusExtOn || (!illustrationEnabled && !hasImages)
-      );
+      this.galleryToolBtn.toggleClass("is-hidden", !this.session || !isIllustrationActive(this.plugin));
     }
   }
 
@@ -5217,7 +5208,7 @@ export class SessionView extends ItemView {
 
   /** 번역 버튼 탭 — 번역 안 된 문단 일괄 번역. */
   private async handleTranslateTap(): Promise<void> {
-    if (!this.session || !isTranslationActive(this.plugin, this.session.meta)) return;
+    if (!this.session || !isTranslationActive(this.plugin)) return;
     await this.commitPending();
     await this.runTranslate();
   }
@@ -5278,7 +5269,7 @@ export class SessionView extends ItemView {
   private async handleAutoTranslateToggle(): Promise<void> {
     if (!this.session || !this.sessionFile) return;
     const current = this.session.meta.translation ?? {};
-    if (!isTranslationActive(this.plugin, this.session.meta)) return;
+    if (!isTranslationActive(this.plugin)) return;
     const translation = { ...current, auto: current.auto !== true };
     // 낙관적 갱신 — 삽화 토글과 같은 이유(동기화 폴더 저장 지연으로 UI 를 막지 않는다).
     this.store.patchSessionControls(this.session, { translation });
@@ -5296,7 +5287,7 @@ export class SessionView extends ItemView {
 
   /** 삽화 버튼 탭 — 현재 활성 노드(최신)의 삽화 생성. */
   private async handleIllustrateTap(): Promise<void> {
-    if (!this.session || !isIllustrationActive(this.plugin, this.session.meta)) return;
+    if (!this.session || !isIllustrationActive(this.plugin)) return;
     await this.commitPending();
     await this.runIllustrate();
   }
@@ -5305,7 +5296,7 @@ export class SessionView extends ItemView {
   private async handleAutoIllustrateToggle(): Promise<void> {
     if (!this.session || !this.sessionFile) return;
     const current = this.session.meta.illustration ?? {};
-    if (!isIllustrationActive(this.plugin, this.session.meta)) return;
+    if (!isIllustrationActive(this.plugin)) return;
     const illustration = { ...current, auto: current.auto !== true };
     // 낙관적 갱신 — 버튼 스타일/알림은 즉시. 저장(session.json 전체 + 플러그인 데이터)은
     // 동기화 폴더에서 불규칙하게 느릴 수 있으므로 UI 를 막지 않고 백그라운드로 넘긴다.
@@ -5703,7 +5694,7 @@ export class SessionView extends ItemView {
   /** 인라인 삽화 앵커 계산 (인라인 표시 조건을 모두 만족할 때만, 아니면 빈 배열). */
   private inlineAnchorsForDisplay(): IllustrationAnchor[] {
     if (!this.session || !this.sessionFile || !this.illustrations) return [];
-    if (!isIllustrationActive(this.plugin, this.session.meta)) return [];
+    if (!isIllustrationActive(this.plugin)) return [];
     if (resolveIllustrationOutput(this.session.meta.illustration?.output) !== "inline") return [];
     return computeIllustrationAnchors(this.session, this.illustrations);
   }
@@ -6390,7 +6381,7 @@ export class SessionView extends ItemView {
       anchorIndex,
       onApply: (from, to, expected, text) =>
         this.applyParagraphRegen(from, to, expected, text, source),
-      translationEnabled: isTranslationActive(this.plugin, this.session?.meta),
+      translationEnabled: isTranslationActive(this.plugin),
       onRetranslate: (from, to, hashes) =>
         this.retranslateFromPanel(from, to, hashes),
     }).open();

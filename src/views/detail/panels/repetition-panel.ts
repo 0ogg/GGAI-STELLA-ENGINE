@@ -19,7 +19,6 @@ import {
 } from "../../../util/repetition";
 import { savePanelPluginData } from "../panel-rows";
 import {
-  renderEnableToggle,
   renderNumberRow,
   renderOptionGrid,
   renderTextAreaRow,
@@ -43,18 +42,8 @@ export function createRepetitionSettingsPanel(): SettingsPanel {
       body.createDiv({
         cls: "ggai-regex-section-hint",
         text:
-          "AI가 되풀이한 표현을 세어 다음 생성 때 피하게 합니다. 생성 속도는 느려지지 않습니다.",
-      });
-
-      renderEnableToggle({
-        parent: body,
-        label: "반복 표현 피하기",
-        rowKey: "반복 표현 알려주기",
-        help:
-          "최근 글에서 AI가 되풀이한 표현을 세어, 다음 생성 때 \"이건 다르게 써 달라\"고 AI에게 알려 줍니다. " +
-          "사용자가 직접 쓴 문장은 세지 않습니다. AI를 따로 부르지 않으니 생성이 느려지지 않습니다.",
-        checked: settings.enabled,
-        onChange: (v) => void save({ enabled: v }),
+          "최근 글에서 AI가 되풀이한 표현을 세어, 다음 생성 때 다르게 써 달라고 AI에게 알려 줍니다. " +
+          "직접 쓴 문장은 세지 않고, AI를 따로 부르지 않으니 생성이 느려지지 않습니다.",
       });
 
       renderNumberRow({

@@ -22,10 +22,24 @@ assert.deepEqual(moved, [
   "row:stella:lorebook-gen::lorebookPlus.autoGenInterval",
   "row:stella:lorebook-plus::lorebookPlus.aiMatching",
   "panel:stella:lorebook-plus",
-  "row:stella:lorebook-gen::lorebookPlus.autoGen",
-]);
+], "없어진 켜기 줄은 옛 자리에 있던 것도 내린다");
 assert.equal(migrateRemoteItemIds(moved), moved, "옮긴 뒤에는 그대로");
 assert.deepEqual(migrateRemoteItemIds([old[1], moved[1]]), [moved[1]], "이미 있으면 겹치지 않는다");
+
+// ─── 확장 스위치로 합쳐져 없어진 줄("○○ 사용")의 별은 내린다 ──────────────
+const withSwitches = [
+  "row:stella:translation::translation.enabled",
+  "preset",
+  "row:stella:illustration::illustration.enabled",
+  "row:stella:translation::translation.auto",
+  "row:stella:summary::summarize.enabled",
+  "row:stella:lorebook-gen::lorebookPlus.autoGen",
+  "row:stella:repetition::반복 표현 알려주기",
+  "row:stella:repetition::최소 반복 횟수",
+];
+const cleaned = migrateRemoteItemIds(withSwitches);
+assert.deepEqual(cleaned, ["preset", "row:stella:translation::translation.auto", "row:stella:repetition::최소 반복 횟수"]);
+assert.equal(migrateRemoteItemIds(cleaned), cleaned);
 
 // ─── 이름 기억 ─────────────────────────────────────────────
 const labels = mergeRemoteItemLabels(undefined, ["a", "b"], [{ id: "a", label: "가" }, { id: "x", label: "안 올린 것" }]);

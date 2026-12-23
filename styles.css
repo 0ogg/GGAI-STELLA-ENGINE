@@ -11453,6 +11453,13 @@ button.ggai-bar-editor-chip {
   display: inline-flex;
   --icon-size: var(--ggai-remote-pin-size, 12px);
 }
+/* 설정 화면(기본 묶음·확장 설정)의 이름 앞 핀 — 이름 글자는 그대로 두고 핀만 강조색. */
+.ggai-basic-pane .ggai-remote-pin,
+.ggai-media-body .ggai-remote-pin {
+  vertical-align: middle;
+  margin-right: 3px;
+  color: var(--text-accent);
+}
 .ggai-remote-foot {
   display: flex;
   gap: 8px;

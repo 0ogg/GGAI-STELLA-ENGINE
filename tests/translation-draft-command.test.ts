@@ -117,14 +117,14 @@ async function main() {
     assert.equal(pendingEl.textContent, wanted, "accepted draft reaches DOM before render flush rereads it");
     assert.equal(translations.proDraft ?? "", wanted, "accepted prefix never overwrites remote suffix or loses local edits");
   }
-  // 번역 사용을 끄거나 번역 확장을 끄면: 원문 보기로 돌아가고, 대기분은 변환 없이 그대로 남으며, 이어쓰기를 막지 않는다.
-  for (const how of ["setting", "extension"]) for (const output of ["replace", "split-h"]) {
+  // 번역 확장을 끄면: 원문 보기로 돌아가고, 대기분은 변환 없이 그대로 남으며, 이어쓰기를 막지 않는다.
+  for (const output of ["replace", "split-h"]) {
     const doc = createEmptySessionTranslations();
     doc.displayMode = "translation"; doc.proDraft = "쓰던 초고";
     doc.pendingReflections = { key: { en: "en", ko: "고친 문단", createdAt: 1, updatedAt: 1 } };
     const queued = JSON.stringify(doc.pendingReflections);
     store.translationFiles.set(doc, file); store.translationsBySessionFile.set(file, doc);
-    const translation = { enabled: true, bidirectional: true, output };
+    const translation = { enabled: false, bidirectional: true, output };
     let extension = true, applied = 0, converted = 0;
     const v = new scope.exports.ViewProbe();
     Object.assign(v, { store, sessionFile: file, translations: doc, session: { meta: { translation } },
@@ -135,11 +135,11 @@ async function main() {
       currentAnchor: () => null, applyDisplayMode() { applied++; v.flushTranslationEdits(); }, renderTranslationBlocks() {},
       ensureTranslationPlan() {}, collectProOps: () => ({ ops: [{}], blockEls: [], tailPrefix: "" }),
       performProConvert: async () => { converted++; return true; } });
-    const turn = (on: boolean) => { if (how === "setting") translation.enabled = on; else extension = on; v.applySettingsOnlyChange(); };
+    const turn = (on: boolean) => { extension = on; v.applySettingsOnlyChange(); };
 
     turn(false);
-    assert.equal(v.translationViewActive, false, `${how}: 번역 보기에 갇히지 않는다`);
-    assert.equal(v.outputMode, "replace", `${how}: 나란히 보기도 접는다`);
+    assert.equal(v.translationViewActive, false, `${output}: 번역 보기에 갇히지 않는다`);
+    assert.equal(v.outputMode, "replace", `${output}: 나란히 보기도 접는다`);
     assert.equal(applied, 1, "보기 전환은 기존 경로 한 번");
     assert.equal(doc.displayMode, "translation", "저장된 보기는 바꾸지 않는다");
     assert.equal(doc.proDraft, "쓰던 초고 + 방금 친 글", "화면의 초고를 대기함에 남기고 끈다");

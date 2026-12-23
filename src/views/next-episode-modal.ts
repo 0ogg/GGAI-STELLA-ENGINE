@@ -60,8 +60,7 @@ export class NextEpisodeModal extends Modal {
       .getSessions(scenarioFolder)
       .catch((): Awaited<ReturnType<typeof this.plugin.store.getSessions>> => []);
     const plan = resolveSeriesPlan(session, siblings);
-    const settings = await this.plugin.resolveActiveSettings(this.sessionFile);
-    const summaryOn = isSummaryActive(this.plugin, settings);
+    const summaryOn = isSummaryActive(this.plugin);
 
     const { body, footerAux, footerMain } = createModalShell(this, "l");
     body.addClass("ggai-next-ep-body");
@@ -121,7 +120,7 @@ export class NextEpisodeModal extends Modal {
     list.createEl("li", {
       text: summaryOn
         ? "그 앞의 이전 내용 — 누적 요약으로 압축되어 이어집니다 (필요하면 만들기 전에 요약을 먼저 정리합니다)."
-        : "그 앞의 이전 내용 — 지금은 [요약 사용]이 꺼져 있어 요약 없이 위의 최근 본문만 이어갑니다.",
+        : "그 앞의 이전 내용 — 지금은 요약이 꺼져 있어 위의 최근 본문만 이어갑니다. 요약도 넘기려면 설정 > 확장 기능에서 자동 요약을 켜세요.",
     });
     list.createEl("li", { text: "모델 · 파라미터 · 프롬프트 세트" });
     list.createEl("li", { text: "번역 · 삽화 · 요약 설정" });

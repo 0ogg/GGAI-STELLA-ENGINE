@@ -2,7 +2,7 @@
  * 요약 확장 — 스텔라 내장 확장 1호이자 외부 확장의 표본.
  *
  * "요약"은 본체 생성 로직에 하드코딩돼 있지 않고, 확장 API 위에서만 동작한다:
- *  - `contributeContext` : 요약 사용 중일 때 누적 요약을 `summary` 슬롯에 채운다
+ *  - `contributeContext` : 누적 요약을 `summary` 슬롯에 채운다
  *    (엔진이 작가노트 바로 위 자동 삽입 / `{{summary}}` 매크로 / chatSummary 마커로 배치).
  *  - `onGenerationComplete` : 생성 직후 주기 도달 시 자동 요약(SummaryService 위임).
  *  - 설정 UI 는 확장 탭 패널(`createSummarySettingsPanel`)로, 같은 확장 모듈이 함께 등록한다.
@@ -69,8 +69,8 @@ function createSummaryExtension(): StellaExtension {
     async contributeContext(
       input: ExtensionContextInput
     ): Promise<ContextContribution[]> {
-      // 요약 사용이 꺼져 있으면 아무것도 기여하지 않는다 → {{summary}} 도 빈 값.
-      if (!isSummaryActive(input.plugin, input.settings)) return [];
+      // 요약이 꺼져 있으면 아무것도 기여하지 않는다 → {{summary}} 도 빈 값.
+      if (!isSummaryActive(input.plugin)) return [];
       const summaries = await promptSummaries(input);
 
       return summaryContributions(
@@ -88,7 +88,7 @@ function createSummaryExtension(): StellaExtension {
       input: ExtensionReviseInput
     ): Promise<ContextContribution[] | null> {
       const summarize = input.settings.summarize;
-      if (!isSummaryActive(input.plugin, input.settings)) return null;
+      if (!isSummaryActive(input.plugin)) return null;
       if (summarize?.skipVisibleBody !== true) return null;
 
       // 살아남은 본문 구간의 시작 위치. 여유(10%)를 둬 경계에 걸친 앵커는 남긴다 —

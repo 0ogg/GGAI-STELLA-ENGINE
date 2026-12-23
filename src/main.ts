@@ -54,6 +54,8 @@ import { StellaStore } from "./state/store";
 import { StellaSettingTab, type StellaSettingsTarget } from "./settings/settings-tab";
 import { REMOTE_CHANGED } from "./views/detail/remote-config";
 import { migrateRemoteItemIds } from "./util/remote-item-ids";
+import { readExtensionSwitch, writeExtensionSwitch } from "./util/extension-gates";
+import { mergeExtensionSwitches } from "./util/extension-switch-migration";
 import { syncRemoteStars } from "./views/detail/remote-star";
 import { createRegexSettingsPanel } from "./views/detail/panels/regex-panel";
 import { createLorebookPlusSettingsPanel } from "./views/detail/panels/lorebook-plus-panel";
@@ -102,7 +104,9 @@ import { installGlobalImeTracker } from "./views/edit-guard";
 import { IllustrationOutputView } from "./views/illustration-output-view";
 import { ChatSessionView } from "./views/chat-session-view";
 import {
+  OPEN_SESSIONS_CHANGED,
   canRetargetSessionView,
+  getOpenSessionFiles,
   getSessionHostLeaves,
   isSessionHostView,
   isSessionGenerating,
@@ -253,11 +257,14 @@ export interface StellaPluginData {
    */
   repetition?: RepetitionSettings;
   /**
-   * 기본 제공 확장 켜짐/꺼짐 — 확장 id → enabled. 항목이 없으면 기본 켜짐(true).
+   * 기본 제공 확장 켜짐/꺼짐 — 확장 id → enabled. 확장을 켜고 끄는 스위치는 이것 하나다.
+   * 항목이 없으면 그 확장의 기본값(`util/extension-gates.ts`)이다.
    * false 인 확장은 등록 자체를 하지 않아 자동 동작·설정 패널·세션 UI 가 전부 사라진다.
    * 설정 '확장' 탭에서 조작. 게이트는 `plugin.isExtensionEnabled(id)`.
    */
   extensionsEnabled?: Record<string, boolean>;
+  /** 옛 안쪽 스위치("○○ 사용")를 `extensionsEnabled` 로 합쳤다는 표식 — 다시 합치지 않는다. */
+  extensionSwitchesMerged?: boolean;
   settings?: StellaPluginSettings;
   /** 최초 설치 온보딩(좌우 사이드바 배치 + 대시보드 자동 오픈)을 이미 보여줬는지. */
   installOnboardingShown?: boolean;
@@ -386,7 +393,8 @@ export default class StellaEnginePlugin extends Plugin {
       this.data.settingsPinBaseline = pickActiveSettings(this.data.current);
       migrated = true;
     }
-    // 설정 패널이 나뉘어 자리가 바뀐 줄 — 올려 둔 별이 이어지게 항목 id 를 옮긴다.
+    if (mergeExtensionSwitches(this.data)) migrated = true;
+    // 자리가 바뀌거나 없어진 설정 줄 — 올려 둔 별의 항목 id 를 옮기거나 내린다.
     const remoteItems = this.data.remote?.items;
     if (Array.isArray(remoteItems)) {
       const items = migrateRemoteItemIds(remoteItems);
@@ -756,6 +764,7 @@ export default class StellaEnginePlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("layout-change", () => {
         this.updateStellaPanelActiveClass(this.app.workspace.activeLeaf);
+        this.store.trigger(OPEN_SESSIONS_CHANGED);
       })
     );
     this.registerEvent(
@@ -800,6 +809,7 @@ export default class StellaEnginePlugin extends Plugin {
           if (isSessionHostView(leaf.view)) leaf.view.retargetSessionFile?.(oldFile, newFile);
         }
         if (this.data.lastActiveSessionFile === oldFile) this.rememberActiveSessionFile(newFile);
+        else this.store.trigger(OPEN_SESSIONS_CHANGED);
         const patch: Partial<StellaPluginData> = {};
         const prevAnchor = this.data.sessionAnchor?.[oldFile];
         if (prevAnchor !== undefined) {
@@ -1328,12 +1338,9 @@ export default class StellaEnginePlugin extends Plugin {
     },
   ];
 
-  /** 확장이 켜져 있는지. 캐릭터 에셋은 명시적으로 사용 체크한 경우에만 켜진다. */
+  /** 확장이 켜져 있는지. */
   isExtensionEnabled(id: string): boolean {
-    if (id === "stella:character-assets" || id === "stella:helper-runtime") {
-      return this.data.extensionsEnabled?.[id] === true;
-    }
-    return this.data.extensionsEnabled?.[id] !== false;
+    return readExtensionSwitch(this.data.extensionsEnabled, id);
   }
 
   /**
@@ -1341,13 +1348,18 @@ export default class StellaEnginePlugin extends Plugin {
    * 열려 있는 세션창/디테일 뷰가 관련 UI 를 갱신하도록 신호를 보낸다.
    */
   async setExtensionEnabled(id: string, enabled: boolean): Promise<void> {
-    const map = { ...(this.data.extensionsEnabled ?? {}) };
-    const defaultEnabled = id !== "stella:character-assets" && id !== "stella:helper-runtime";
-    if (enabled === defaultEnabled) delete map[id];
-    else map[id] = enabled;
-    await this.savePluginData({ extensionsEnabled: map });
+    await this.savePluginData({
+      extensionsEnabled: writeExtensionSwitch(this.data.extensionsEnabled, id, enabled),
+    });
     this.applyExtensions();
     this.store.trigger("extensions-changed", id);
+    // 로어북 자동 기록은 켜는 순간 세션 전용 로어북(세션명 + 시나리오 표지)을 바로 만든다.
+    const sessionFile = id === "stella:lorebook-gen" && enabled ? this.getSettingsSessionFile() : null;
+    if (sessionFile) {
+      void this.lorebookGen.ensureSessionLorebook(sessionFile).catch((err) => {
+        console.warn("[GGAI Stella] 세션 로어북 만들기 실패:", err);
+      });
+    }
   }
 
   /**
@@ -1629,7 +1641,11 @@ export default class StellaEnginePlugin extends Plugin {
   }
 
   rememberActiveSessionFile(sessionFile: string | null): void {
-    if (!sessionFile) return;
+    if (sessionFile) this.noteActiveSession(sessionFile);
+    this.store.trigger(OPEN_SESSIONS_CHANGED);
+  }
+
+  private noteActiveSession(sessionFile: string): void {
     // 세션이 활성화됐다 = 사용자가 보기 시작했다 → 안 읽음 해제 + 복귀 독촉 부재 시계 리셋.
     void this.clearSessionUnread(sessionFile);
     void this.proactive?.noteSessionSeen(sessionFile);
@@ -1766,6 +1782,20 @@ export default class StellaEnginePlugin extends Plugin {
       }
     }
     return null;
+  }
+
+  /**
+   * 설정 화면(설정 창·우측 패널의 기본 탭과 리모컨·확장 설정)이 보여 주고 고칠 세션.
+   * 세션창(소설·챗)이 하나도 열려 있지 않으면 null = 공통값이다. 열린 세션이 여럿이면 지금 보는 것,
+   * 그다음 마지막으로 본 것. 다른 탭·창에 가려졌거나 아직 불러오지 않은 탭도 열려 있는 것으로 센다.
+   * 달라졌을 수 있는 순간마다 `OPEN_SESSIONS_CHANGED` 가 온다 — 화면은 그려 둔 대상과 비교해 다시 그린다.
+   */
+  getSettingsSessionFile(): string | null {
+    const open = getOpenSessionFiles(this.app.workspace).filter(
+      (file) => this.app.vault.getAbstractFileByPath(file) != null
+    );
+    const recent = this.getActiveOrLastSessionFile();
+    return recent && open.includes(recent) ? recent : open[0] ?? null;
   }
 
   /** 지금 활성 탭이 소설 세션창이면 그 뷰 (세션 커맨드 checkCallback 대상). */

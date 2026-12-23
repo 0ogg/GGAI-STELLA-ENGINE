@@ -1,7 +1,7 @@
 /**
  * 삽화 확장 — 요약 확장과 같은 확장 API 위에서만 동작한다 (본체 생성 경로에 하드코딩 없음).
  *
- *  - `onGenerationComplete` : 삽화 사용 + 자동 삽화가 켜져 있으면, 밀도 게이트
+ *  - `onGenerationComplete` : 자동 삽화가 켜져 있으면, 밀도 게이트
  *    (마지막 삽화 이후 완성 문단 수 ≥ 주기)를 통과할 때만 새 원문 노드의 삽화를
  *    생성한다. 카운터를 저장하지 않고 매번 현재 브랜치 기준으로 계산하므로 분기
  *    이동/편집으로 어긋나지 않는다. 결과는 store 이벤트로 각 뷰/출력 뷰에 반영된다.
@@ -41,7 +41,7 @@ function createIllustrationExtension(): StellaExtension {
       const session = await plugin.store.getSession(sessionFile);
       if (!session) return;
       const i = session.meta.illustration;
-      if (!isIllustrationActive(plugin, session.meta) || i?.auto !== true) return;
+      if (!isIllustrationActive(plugin) || i?.auto !== true) return;
 
       // 자동 생성 주기 — 0 = 매 생성마다(게이트 없음). 수동(툴바 탭)은 이 게이트를 안 탄다.
       const threshold =

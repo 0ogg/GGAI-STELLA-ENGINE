@@ -28,6 +28,14 @@ const PARAM_LEAVES: Record<keyof PromptPresetParams, true> = {
   temperature: true, topP: true, topK: true, minP: true, maxContext: true, maxOutputTokens: true,
 };
 
+/**
+ * 확장 목록의 스위치 하나로 합쳐져 더는 쓰지 않는 항목. 저장된 값과 핀은 그대로 보존하지만
+ * 화면의 고정 목록에는 내지 않는다.
+ */
+const RETIRED_SETTING_PATHS: ReadonlySet<string> = new Set([
+  "translation.enabled", "illustration.enabled", "summarize.enabled", "lorebookPlus.autoGen",
+]);
+
 const isGroupKey = (key: string): boolean => SETTING_GROUP_KEYS.includes(key);
 const isBag = (v: unknown): v is Bag => !!v && typeof v === "object" && !Array.isArray(v);
 const sameValue = (a: unknown, b: unknown): boolean =>
@@ -99,6 +107,11 @@ export function isSettingPinned(pins: readonly string[] | undefined, path: strin
 export function normalizeSettingPins(pins: unknown): string[] {
   if (!Array.isArray(pins)) return [];
   return [...new Set(pins.filter((p): p is string => typeof p === "string" && p.length > 0))];
+}
+
+/** 화면에 보여 줄 핀 목록 — 더는 쓰지 않는 항목은 뺀다. */
+export function visibleSettingPins(pins: unknown): string[] {
+  return normalizeSettingPins(pins).filter((pin) => !RETIRED_SETTING_PATHS.has(pin));
 }
 
 /**

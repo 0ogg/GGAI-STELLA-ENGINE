@@ -24,7 +24,7 @@ export interface BasicPaneUiState {
  * 어떤 이벤트에 다시 읽을지는 띄우는 쪽이 정한다(`refresh*` 를 부른다). 띄우는 쪽은 프리셋·프롬프트·
  * 활성 설정·Core 프로필 이벤트와 `BASIC_OPTIONS_CHANGED` 를 이어 줘야 두 화면이 서로 따라온다.
  *
- * 세션이 있으면 그 세션의 활성 설정을, 없으면 공통값을 고친다.
+ * 세션이 있으면 그 세션의 활성 설정을, 없으면 공통값을 고친다. 세션에 고정된 항목에는 핀을 표시한다.
  */
 export class BasicPane {
   private root: HTMLElement;
@@ -119,22 +119,19 @@ export class BasicPane {
       settings.continueAnchor,
       settings.trimIncomplete
     );
-    void this.syncChatSessionClass(file, seq);
+    void this.syncSessionMarks(file, seq);
   }
 
-  /** 챗 세션이면 루트 클래스를 붙인다 — 소설 전용 항목(이음새 보정)을 CSS 가 숨긴다. */
-  private async syncChatSessionClass(file: string | null, seq: number): Promise<void> {
-    let isChat = false;
-    if (file) {
-      try {
-        const session = await this.plugin.store.getSession(file);
-        isChat = session?.meta.mode === "chat";
-      } catch {
-        isChat = false;
-      }
-    }
+  /**
+   * 세션에서 읽는 표시 — 이 세션에 고정된 항목의 핀, 그리고 챗 세션이면 루트 클래스
+   * (소설 전용 항목인 이음새 보정을 CSS 가 숨긴다).
+   */
+  private async syncSessionMarks(file: string | null, seq: number): Promise<void> {
+    const session = file ? await this.plugin.store.getSession(file).catch(() => null) : null;
     if (seq !== this.seq) return;
-    this.root.toggleClass("ggai-detail-chat-session", isChat);
+    this.root.toggleClass("ggai-detail-chat-session", session?.meta.mode === "chat");
+    const pins = session?.meta.pinnedSettings ?? [];
+    for (const section of [this.preset, this.model, this.params, this.prompts]) section.setPins(pins);
   }
 
   /** 아직 저장하지 않은 조작(끄는 중인 슬라이더, 프롬프트 편집)을 내보낸다. */

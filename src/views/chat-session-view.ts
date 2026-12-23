@@ -1399,23 +1399,16 @@ export class ChatSessionView extends ItemView {
 
   /**
    * 상단 버튼의 보임·켜짐 표시 — 소설 세션창과 같은 규칙.
-   * 전환 버튼은 번역을 쓰는 세션에서만, 갤러리는 삽화를 쓰거나 이미 만든 그림이 있을 때만 보인다.
-   * 확장이 꺼져 있으면 무조건 숨긴다.
+   * 전환 버튼은 번역 확장이, 갤러리는 삽화 확장이 켜져 있을 때만 보인다.
    */
   private updateViewToggleBtn(): void {
-    const translationOn = isTranslationActive(this.plugin, this.session?.meta);
+    const translationOn = !!this.session && isTranslationActive(this.plugin);
     if (this.viewToggleBtn) {
       this.viewToggleBtn.toggleClass("is-hidden", !translationOn);
       this.viewToggleBtn.toggleClass("is-active", this.translationViewActive);
     }
     if (this.galleryToolBtn) {
-      const illustrationOn = isIllustrationActive(this.plugin, this.session?.meta);
-      const hasImages = Object.keys(this.illustrations?.nodes ?? {}).length > 0;
-      this.galleryToolBtn.toggleClass(
-        "is-hidden",
-        !this.plugin.isExtensionEnabled("stella:illustration") ||
-          (!illustrationOn && !hasImages)
-      );
+      this.galleryToolBtn.toggleClass("is-hidden", !this.session || !isIllustrationActive(this.plugin));
     }
   }
 
@@ -2041,7 +2034,7 @@ export class ChatSessionView extends ItemView {
         sync: (btn) => {
           const t = this.session?.meta.translation;
           btn.disabled =
-            this.generation != null || this.translating || !isTranslationActive(this.plugin, this.session?.meta);
+            this.generation != null || this.translating || !this.session;
           btn.toggleClass("is-auto-on", t?.auto === true);
           btn.toggleClass("is-busy", this.translating);
           btn.setAttr(
@@ -2062,7 +2055,7 @@ export class ChatSessionView extends ItemView {
         sync: (btn) => {
           const i = this.session?.meta.illustration;
           btn.disabled =
-            this.generation != null || this.illustrating || !isIllustrationActive(this.plugin, this.session?.meta);
+            this.generation != null || this.illustrating || !this.session;
           btn.toggleClass("is-auto-on", i?.auto === true);
           btn.toggleClass("is-busy", this.illustrating);
           btn.setAttr("aria-label", "삽화 (꾹: 자동 삽화 on/off)");
@@ -2187,7 +2180,7 @@ export class ChatSessionView extends ItemView {
   private async handleAutoTranslateToggle(): Promise<void> {
     if (!this.session || !this.sessionFile) return;
     const current = this.session.meta.translation ?? {};
-    if (!isTranslationActive(this.plugin, this.session.meta)) return;
+    if (!isTranslationActive(this.plugin)) return;
     const translation = { ...current, auto: current.auto !== true };
     this.store.patchSessionControls(this.session, { translation });
     this.updateToolbar();
@@ -2235,7 +2228,7 @@ export class ChatSessionView extends ItemView {
   private async handleAutoIllustrateToggle(): Promise<void> {
     if (!this.session || !this.sessionFile) return;
     const current = this.session.meta.illustration ?? {};
-    if (!isIllustrationActive(this.plugin, this.session.meta)) return;
+    if (!isIllustrationActive(this.plugin)) return;
     const illustration = { ...current, auto: current.auto !== true };
     this.store.patchSessionControls(this.session, { illustration });
     this.updateToolbar();
@@ -2520,12 +2513,12 @@ export class ChatSessionView extends ItemView {
    */
   private resolveTranslationView(): boolean {
     return (
-      isTranslationActive(this.plugin, this.session?.meta) &&
+      isTranslationActive(this.plugin) &&
       this.translations?.displayMode === "translation"
     );
   }
 
-  /** 번역 사용/확장 켜짐이 바뀌었을 때 보기를 맞춘다 (바뀐 게 없으면 아무것도 하지 않는다). */
+  /** 번역 확장을 켜고 껐을 때 보기를 맞춘다 (바뀐 게 없으면 아무것도 하지 않는다). */
   private async syncTranslationView(): Promise<void> {
     if (this.resolveTranslationView() === this.translationViewActive) return;
     try {

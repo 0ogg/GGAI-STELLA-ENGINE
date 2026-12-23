@@ -11,7 +11,7 @@ export async function runQrIllustration(
 ): Promise<string> {
   if (!sessionFile) throw new Error("삽화를 생성할 세션을 열어 주세요.");
   if (!plugin.ai.isAvailable()) throw new Error("GGAI Core 가 설치/활성화되어 있지 않습니다.");
-  if (!plugin.isExtensionEnabled("stella:illustration")) throw new Error("삽화 확장을 켜 주세요.");
+  if (!plugin.isExtensionEnabled("stella:illustration")) throw new Error("설정 > 확장 기능에서 삽화를 켜세요.");
   if (input.instruction !== undefined && !input.instruction.trim()) {
     throw new Error("삽화 생성 지침이 비어 있습니다.");
   }

@@ -12,6 +12,7 @@
 
 import { Notice } from "obsidian";
 import type StellaEnginePlugin from "../main";
+import { isLorebookGenActive } from "../util/extension-gates";
 import type { StellaLorebook } from "../types/lorebook";
 import type { StellaScenario } from "../types/scenario";
 import type { StellaSession } from "../types/session";
@@ -53,7 +54,7 @@ export class LorebookGenService {
   /**
    * 세션 전용 로어북을 보장한다 — 있으면 그대로, 없으면 세션명으로 만들고
    * 시나리오 표지를 입힌 뒤 meta.autoLorebookId + extraLorebookIds 에 등록.
-   * 켜는 순간(패널 토글)과 첫 스캔에서 호출된다.
+   * 확장을 켜는 순간과 첫 스캔에서 호출된다.
    */
   async ensureSessionLorebook(
     sessionFile: string
@@ -97,7 +98,7 @@ export class LorebookGenService {
   }
 
   /**
-   * 자동 트리거 — 로어북 자동 생성이 켜져 있고 마지막 스캔 앵커 이후 AI 생성이
+   * 자동 트리거 — 로어북 자동 기록 확장이 켜져 있고 마지막 스캔 앵커 이후 AI 생성이
    * 주기만큼 쌓였을 때만 scan() 을 실행한다. 조건 미달이면 조용히 skip.
    * 방금 생성된 마지막 턴은 재생성으로 버려질 수 있으니 직전 확정 턴까지만 스캔한다.
    */
@@ -105,9 +106,9 @@ export class LorebookGenService {
     sessionFile: string,
     leafId?: string
   ): Promise<LorebookGenResult> {
+    if (!isLorebookGenActive(this.plugin)) return skip();
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
     const lp = settings.lorebookPlus ?? {};
-    if (lp.autoGen !== true) return skip();
     const session = await this.plugin.store.getSession(sessionFile);
     if (!session) return fail("세션을 불러올 수 없습니다.");
 

@@ -3,19 +3,29 @@
  * id 규칙과 저장은 `views/detail/remote-config.ts` 가 맡는다.
  */
 
+/** 확장 목록의 스위치 하나로 합쳐져 없어진 줄("○○ 사용")의 id. */
+const REMOVED_ROW_IDS: ReadonlySet<string> = new Set([
+  "row:stella:translation::translation.enabled",
+  "row:stella:illustration::illustration.enabled",
+  "row:stella:summary::summarize.enabled",
+  "row:stella:lorebook-gen::lorebookPlus.autoGen",
+  "row:stella:repetition::반복 표현 알려주기",
+]);
+
 /**
- * "로어북 자동 기록"의 줄이 제 패널(`stella:lorebook-gen`)로 나뉘기 전에 올린 별을 새 id 로 옮긴다.
- * 순서는 그대로이고, 옮길 것이 없으면 받은 목록을 그대로 돌려준다(그래서 여러 번 불러도 한 번만 바뀐다).
+ * 올려 둔 별을 지금 화면에 맞춘다 — "로어북 자동 기록"의 줄이 제 패널(`stella:lorebook-gen`)로 나뉘기 전의
+ * id 를 새 id 로 옮기고, 없어진 줄의 별은 내린다.
+ * 순서는 그대로이고, 바뀔 것이 없으면 받은 목록을 그대로 돌려준다(그래서 여러 번 불러도 한 번만 바뀐다).
  */
 export function migrateRemoteItemIds(ids: string[]): string[] {
   const from = "row:stella:lorebook-plus::lorebookPlus.autoGen";
   const to = "row:stella:lorebook-gen::lorebookPlus.autoGen";
-  if (!ids.some((id) => typeof id === "string" && id.startsWith(from))) return ids;
-  return [
-    ...new Set(
-      ids.map((id) => (typeof id === "string" && id.startsWith(from) ? to + id.slice(from.length) : id))
-    ),
-  ];
+  const moved = ids.map((id) =>
+    typeof id === "string" && id.startsWith(from) ? to + id.slice(from.length) : id
+  );
+  const next = moved.filter((id) => !REMOVED_ROW_IDS.has(id));
+  if (next.length === ids.length && next.every((id, index) => id === ids[index])) return ids;
+  return [...new Set(next)];
 }
 
 export type RemoteItemLabels = Record<string, string>;

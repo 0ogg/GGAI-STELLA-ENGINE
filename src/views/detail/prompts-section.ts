@@ -18,7 +18,9 @@ import {
 import type { PromptListItem } from "../../util/scan-prompts";
 import { uuidv4 } from "../../util/uuid";
 import { exportPromptPreset } from "../entity-actions";
+import { isSettingPinned } from "../../util/settings-pins";
 import { EditGuard } from "../edit-guard";
+import { syncHeadPin, syncPinMark } from "./pin-mark";
 import { ConfirmModal } from "../modals";
 import { renderSectionHead, renderSwitchRow } from "./setting-controls";
 
@@ -149,6 +151,19 @@ export class PromptsSection {
 
   setActiveSessionFile(file: string | null): void {
     this.activeSessionFile = file;
+  }
+
+  /** 이 세션에 고정된 설정 경로 — 고정된 스위치 줄과, 프롬프트 세트가 고정됐으면 머리에 핀을 표시한다. */
+  setPins(pins: readonly string[]): void {
+    if (this.headerEl) syncHeadPin(this.headerEl, isSettingPinned(pins, "promptSetId"));
+    const switches: Array<[string, SwitchHandle | null]> = [
+      ["trimIncomplete", this.trimIncompleteSwitch],
+      ["naiFormat", this.naiSwitch],
+      ["continueAnchor", this.continueAnchorSwitch],
+    ];
+    for (const [path, handle] of switches) {
+      if (handle) syncPinMark(handle.row, handle.labelEl, isSettingPinned(pins, path));
+    }
   }
 
   async refresh(): Promise<void> {

@@ -208,8 +208,8 @@ async function main() {
     assert.equal(notices.length, 1, "repeated rejection is announced once");
   }
   // 양방향 번역 — 번역이 유효할 때만 변환한다. 꺼져 있으면 대기분이 있어도 친 글 그대로 보낸다.
-  for (const [extension, enabled] of [[true, true], [false, true], [true, false]]) {
-    const active = extension && enabled;
+  // 저장된 옛 '번역 사용' 값은 판정에 끼지 않는다.
+  for (const [active, enabled] of [[true, true], [false, true], [true, false]]) {
     const s = fixture("chat"), calls: string[] = [];
     (s.meta as any).translation = { enabled, bidirectional: true };
     const pendingReflections = { queued: { en: "a", ko: "b" } };
@@ -220,7 +220,7 @@ async function main() {
       collectBidiOps: () => active ? [] : [{}],
       store: { ownsSessionWork: () => true, getSessionText: () => "원문",
         appendSessionMessage: (session: StellaSession, c: AppendSessionMessage) => appendSessionMessage(session, c) },
-      plugin: { isExtensionEnabled: () => extension, extensions: { runUserText: () => {} },
+      plugin: { isExtensionEnabled: () => active, extensions: { runUserText: () => {} },
         pro: { convertChatMessage: async () => { calls.push("convert"); return { ok: true, text: "converted" }; } } },
       flushPendingEdits: async () => {}, cancelAutoChain: () => {}, autosizeInput: () => {}, persistSession: async () => true,
       renderMessages: () => {}, updateToolbar: () => {}, isGroupChat: () => false, chooseSpeakerForNext: () => undefined,

@@ -9,6 +9,7 @@ import { PARAM_SPECS, ParamsSection, isParamAllowed } from "./params-section";
 import { PresetSection } from "./preset-section";
 import {
   MODEL_REMOTE_ITEM_ID,
+  PRESET_PIN_PATHS,
   PRESET_REMOTE_ITEM_ID,
   panelRemoteItemId,
   paramRemoteItemId,
@@ -113,7 +114,7 @@ function presetItem(): RemoteItem {
     group: "기본",
     layout: "pills",
     // 프리셋 알약이 바꾸는 것 전부 — 고정하면 이 세션에만 적용된다.
-    pinPaths: ["modelProfileId", "naiFormat", "params", "promptSetId", "continueAnchor", "trimIncomplete"],
+    pinPaths: PRESET_PIN_PATHS,
     render(el, ctx) {
       const section = new PresetSection(el, ctx.plugin, ctx.sessionFile, undefined, false, { bare: true });
       void section.load();

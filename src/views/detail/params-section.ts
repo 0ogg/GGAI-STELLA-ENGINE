@@ -2,7 +2,9 @@ import { Notice } from "obsidian";
 import type StellaEnginePlugin from "../../main";
 import type { AllowedParams } from "../../services/ai-service";
 import type { PromptPresetParams } from "../../types/prompt";
+import { isSettingPinned } from "../../util/settings-pins";
 import { EditGuard } from "../edit-guard";
+import { syncPinMark } from "./pin-mark";
 import { paramRemoteItemId } from "./remote-config";
 import { renderRemoteStar } from "./remote-star";
 import { renderCollapsibleShell, renderSliderRow } from "./setting-controls";
@@ -75,6 +77,10 @@ export class ParamsSection {
   /** 같은 프로필의 max output tokens 상한이 Core 쪽에서 바뀐 것도 감지하기 위한 이전값. */
   private lastProfileMaxOutputTokens: number | undefined;
 
+  private pins: readonly string[] = [];
+  /** 지금 그려진 슬라이더의 이름(항목 → 이름 요소) — 핀 표시를 맞출 대상. */
+  private labelEls = new Map<string, HTMLElement>();
+
   /** 누적된 슬라이더 변경(undefined = 미설정으로 되돌리기). flush 시 한 번에 patch. */
   private pendingPatch: PromptPresetParams = {};
   private saveHandle: number | null = null;
@@ -141,6 +147,14 @@ export class ParamsSection {
     else this.render();
   }
 
+  /** 이 세션에 고정된 설정 경로 — 고정된 슬라이더의 이름 옆에 핀을 표시한다. */
+  setPins(pins: readonly string[]): void {
+    this.pins = pins;
+    for (const [key, labelEl] of this.labelEls) {
+      syncPinMark(labelEl.parentElement ?? labelEl, labelEl, isSettingPinned(pins, `params.${key}`));
+    }
+  }
+
   /** 미적용 debounce 가 있으면 즉시 저장. */
   flush(): void {
     if (this.saveHandle == null) return;
@@ -172,6 +186,7 @@ export class ParamsSection {
 
   private render(): void {
     this.bodyEl.empty();
+    this.labelEls.clear();
     const allowed = this.activeAllowedParams();
     const keys = this.opts.keys;
     const visible = SPECS.filter(
@@ -197,6 +212,7 @@ export class ParamsSection {
             : undefined;
       this.renderRow(spec, override);
     }
+    if (!this.opts.bare) this.setPins(this.pins);
   }
 
   /** 활성 모델 프로필의 allowedParams. 모델 미지정 또는 legacy 면 undefined (=모두 허용). */
@@ -249,6 +265,7 @@ export class ParamsSection {
       onCommit: () => this.flush(),
     });
     this.opts.onLabel?.(row.labelEl);
+    this.labelEls.set(spec.key, row.labelEl);
     // 설정하는 자리(기본 탭)에서는 이름 옆에 별 — 누르면 이 슬라이더가 리모컨에 올라간다.
     if (!this.opts.bare && row.labelEl.parentElement) {
       const star = renderRemoteStar(

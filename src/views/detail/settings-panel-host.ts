@@ -1,7 +1,9 @@
 import type StellaEnginePlugin from "../../main";
 import type { ActiveSettings } from "../../types/preset";
+import { isSettingPinned } from "../../util/settings-pins";
 import { EditGuard } from "../edit-guard";
 import { createPanelContext, listPanelRows, needsSettingsRepaint, settingsPaintKey } from "./panel-rows";
+import { syncPinMark } from "./pin-mark";
 import { rowRemoteItemId } from "./remote-config";
 import { panelRowLabel } from "./remote-items";
 import { renderRemoteStar } from "./remote-star";
@@ -15,7 +17,7 @@ import { renderRemoteStar } from "./remote-star";
  * (내장 패널 예시: `panels/summary-panel.ts`). 외부 플러그인도 같은 방식으로 자기 패널을 꽂는다
  * — `확장 패널 스펙.md` 참고.
  *
- * 세션이 있으면 그 세션의 활성 설정을, 없으면 공통값을 고친다.
+ * 세션이 있으면 그 세션의 활성 설정을, 없으면 공통값을 고친다. 세션에 고정된 줄에는 핀을 표시한다.
  *
  * 패널이 공용 컨트롤 킷으로 그린 줄마다 이름 옆에 별을 붙인다 — 누르면 그 줄이 리모컨에 올라간다.
  * 패널은 별을 모른다(킷이 남긴 줄 표식만 본다 — `panel-rows.ts`).
@@ -25,6 +27,8 @@ import { renderRemoteStar } from "./remote-star";
 export class SettingsPanelHost {
   private body: HTMLElement;
   private settings: ActiveSettings = {};
+  /** 이 세션에 고정된 설정 경로 — 줄 이름 옆 핀 표시에 쓴다. */
+  private pins: readonly string[] = [];
   /** 지금 화면을 그릴 때 패널에 넘긴 컨텍스트. */
   private ctx: unknown = null;
   private guard = new EditGuard();
@@ -55,15 +59,25 @@ export class SettingsPanelHost {
   /** 활성 설정이 바뀌었다 — 그려 둔 값과 다를 때만 다시 그린다. */
   async refreshSettings(): Promise<ActiveSettings> {
     const seq = ++this.seq;
-    const settings = await this.plugin.resolveActiveSettings(this.activeSessionFile);
+    const file = this.activeSessionFile;
+    const settings = await this.plugin.resolveActiveSettings(file);
+    const session = file ? await this.plugin.store.getSession(file) : null;
     if (seq !== this.seq) return settings;
     this.settings = settings;
+    this.pins = session?.meta.pinnedSettings ?? [];
     this.guard.repaint(() => this.paint());
     return settings;
   }
 
   private paint(): void {
     if (needsSettingsRepaint(this.drawnKey, this.settings, this.stale)) this.render();
+    else this.syncPins();
+  }
+
+  private syncPins(): void {
+    for (const row of listPanelRows(this.body)) {
+      if (row.labelEl && row.setting) syncPinMark(row.el, row.labelEl, isSettingPinned(this.pins, row.setting));
+    }
   }
 
   private rerender(): void {
@@ -105,5 +119,6 @@ export class SettingsPanelHost {
         panelRowLabel(panel.title, row.label)
       );
     }
+    this.syncPins();
   }
 }

@@ -742,13 +742,13 @@ export class ScenarioSection {
       {
         key: "translationLorebookIds",
         label: "번역 로어북",
-        enabled: isTranslationActive(this.plugin, session.meta),
+        enabled: isTranslationActive(this.plugin),
         ids: stella?.translationLorebookIds ?? [],
       },
       {
         key: "illustrationLorebookIds",
         label: "삽화 로어북",
-        enabled: isIllustrationActive(this.plugin, session.meta),
+        enabled: isIllustrationActive(this.plugin),
         ids: stella?.illustrationLorebookIds ?? [],
       },
     ];

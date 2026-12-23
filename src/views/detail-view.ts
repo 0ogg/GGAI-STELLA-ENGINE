@@ -13,7 +13,7 @@ import {
   ScenarioSection,
   type ScenarioSectionUiState,
 } from "./detail/scenario-section";
-import { isSessionHostView } from "./session-host";
+import { OPEN_SESSIONS_CHANGED, isSessionHostView } from "./session-host";
 
 /**
  * DetailView — 우측 사이드바 편집기.
@@ -29,7 +29,10 @@ import { isSessionHostView } from "./session-host";
 type DetailTab = "basic" | "scenario" | "branch" | "expand";
 
 export class DetailView extends ItemView {
+  /** 시나리오·분기 탭이 보여 주는 세션 — 세션창이 모두 닫혀도 마지막 세션을 유지한다. */
   private activeSessionFile: string | null = null;
+  /** 기본·리모컨 탭이 보여 주고 고치는 세션. null = 공통값(열린 세션창이 없다). 설정 창과 같은 규칙이다. */
+  private settingsSessionFile: string | null = null;
   private activeTab: DetailTab = "basic";
   private reloadSeq = 0;
 
@@ -99,6 +102,7 @@ export class DetailView extends ItemView {
       (this.plugin.data.detailUi?.scenario as Partial<ScenarioSectionUiState>) ??
       {};
     this.activeSessionFile = this.captureActiveSessionFile();
+    this.settingsSessionFile = this.plugin.getSettingsSessionFile();
 
     this.renderShell(root as HTMLElement);
 
@@ -114,7 +118,7 @@ export class DetailView extends ItemView {
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
         // detail view 자신이나 사이드바 등 세션 뷰가 아닌 leaf 가 active 되어도
-        // 마지막 세션 뷰를 유지한다. 단, 모든 세션 뷰 leaf 가 닫혔으면 null.
+        // 마지막 세션을 유지한다(세션 뷰가 모두 닫혀도 — 설정 대상은 아래 OPEN_SESSIONS_CHANGED).
         let next: string | null = this.activeSessionFile;
         if (isSessionHostView(leaf?.view)) {
           next = leaf.view.getSessionFile();
@@ -133,6 +137,11 @@ export class DetailView extends ItemView {
       })
     );
 
+    // 세션창이 열리거나 닫혀 기본·리모컨 탭이 고칠 대상이 달라졌다.
+    this.registerEvent(
+      this.plugin.store.on(OPEN_SESSIONS_CHANGED, () => this.syncSettingsSessionFile())
+    );
+
     // 프리셋 변경(다른 곳에서 저장 / 외부 편집기) 구독
     this.registerEvent(
       this.plugin.store.on("presets-changed", () => {
@@ -149,7 +158,7 @@ export class DetailView extends ItemView {
       })
     );
     // 활성 세션이 바뀐 경우 (같은 세션 뷰 leaf 안의 setState 전환 포함 — active-leaf-change 가
-    // 안 터지는 경로를 보강). 모든 탭이 새 세션으로 실시간 전환된다.
+    // 안 터지는 경로를 보강). 시나리오·분기 탭이 새 세션으로 실시간 전환된다.
     this.registerEvent(
       this.plugin.store.on("active-session-changed", (file: string) => {
         this.reloadActiveSessionFile(file);
@@ -188,7 +197,7 @@ export class DetailView extends ItemView {
     // 세션 없이 공통값을 보고 있을 때의 공통값 변경(세션이 있으면 아래 session-changed 가 온다).
     this.registerEvent(
       this.plugin.store.on("common-settings-changed", () => {
-        if (this.activeSessionFile) return;
+        if (this.settingsSessionFile) return;
         void this.refreshActiveSettings();
         void this.remoteSection?.refreshSettings();
       })
@@ -198,16 +207,16 @@ export class DetailView extends ItemView {
       this.plugin.store.on(
         "session-changed",
         (file: string, detail?: SessionChangeDetail) => {
-          if (file !== this.activeSessionFile) return;
-          this.plugin.rememberActiveSessionFile(file);
-          if (detail?.kinds?.every((k) => k === "settings")) {
+          const settingsOnly = detail?.kinds?.every((k) => k === "settings") === true;
+          const active = file === this.activeSessionFile;
+          if (active) this.plugin.rememberActiveSessionFile(file);
+          if (file === this.settingsSessionFile && (settingsOnly || !active)) {
             // 활성 설정만 바뀜 — 섹션 DOM 을 부수지 않고 값만 제자리 동기화.
             // (구 동작: 현재 탭 전체 refresh → 설정 하나에 모든 섹션이 깔짝거림)
             void this.refreshActiveSettings();
             void this.remoteSection?.refreshSettings();
-            return;
           }
-          this.reloadActiveSessionFile(file, true);
+          if (active && !settingsOnly) this.reloadActiveSessionFile(file, true);
         }
       )
     );
@@ -321,7 +330,7 @@ export class DetailView extends ItemView {
       this.basicPane = new BasicPane(
         this.tabContentEl,
         this.plugin,
-        this.activeSessionFile,
+        this.settingsSessionFile,
         this.basicUiState,
         () => void this.refreshActiveSettings()
       );
@@ -351,7 +360,7 @@ export class DetailView extends ItemView {
       this.remoteSection = new RemoteSection(
         this.tabContentEl,
         this.plugin,
-        this.activeSessionFile
+        this.settingsSessionFile
       );
       const seq = this.reloadSeq;
       void this.remoteSection
@@ -453,16 +462,43 @@ export class DetailView extends ItemView {
 
   private async refreshVisibleSectionsFromDisk(): Promise<void> {
     this.captureVisibleUiState();
-    if (this.activeSessionFile) {
-      await this.plugin.store.refreshSession(this.activeSessionFile);
+    for (const file of new Set([this.activeSessionFile, this.settingsSessionFile])) {
+      if (file) await this.plugin.store.refreshSession(file);
     }
     await this.refreshVisibleSections();
   }
 
-  /** activeSessionFile 변경을 현재 탭 전체 reload 로 반영한다. */
+  /** 기본·리모컨 탭 — 값의 대상이 activeSessionFile 이 아니라 settingsSessionFile 이다. */
+  private showsSettings(): boolean {
+    return this.activeTab === "basic" || this.activeTab === "expand";
+  }
+
+  /** 설정 대상 세션이 달라졌으면 기본·리모컨 탭을 새 대상으로 다시 그린다. */
+  private syncSettingsSessionFile(): void {
+    const next = this.plugin.getSettingsSessionFile();
+    if (next === this.settingsSessionFile) return;
+    if (!this.showsSettings()) {
+      this.settingsSessionFile = next;
+      return;
+    }
+    this.captureVisibleUiState();
+    // 저장 대기 중인 값은 그 값을 보고 고친 대상에 먼저 저장한다.
+    void this.basicPane?.flush();
+    this.remoteSection?.flush();
+    this.settingsSessionFile = next;
+    this.reloadSeq++;
+    this.renderTabContent();
+  }
+
+  /** activeSessionFile 변경을 현재 탭 전체 reload 로 반영한다(기본·리모컨 탭은 대상이 따로라 그대로 둔다). */
   private reloadActiveSessionFile(next: string | null, force = false): void {
     const sameSession = next === this.activeSessionFile;
     if (!force && sameSession) return;
+    if (!sameSession && this.showsSettings()) {
+      this.activeSessionFile = next;
+      this.renderTabHeaders();
+      return;
+    }
     this.captureVisibleUiState();
     void this.basicPane?.flush();
     this.remoteSection?.flush();
@@ -508,7 +544,7 @@ export class DetailView extends ItemView {
   private async refreshVisibleSections(): Promise<void> {
     const seq = this.reloadSeq;
     if (this.activeTab === "basic") {
-      this.basicPane?.setSessionFile(this.activeSessionFile);
+      this.basicPane?.setSessionFile(this.settingsSessionFile);
       await Promise.all([
         this.basicPane?.refreshLists() ?? Promise.resolve(),
         this.refreshActiveSettings(),

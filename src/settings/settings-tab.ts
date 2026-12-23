@@ -25,7 +25,7 @@ import type { SessionChangeDetail } from "../state/store";
 import type { DashboardNsfwProtection } from "../util/dashboard-content-safety";
 import { nearestScroller, placeDropLine, renderDragGrip, trackGripDrag } from "../util/grip-drag";
 import { unavailableRemoteItemLabel } from "../util/remote-item-ids";
-import { normalizeSettingPins } from "../util/settings-pins";
+import { visibleSettingPins } from "../util/settings-pins";
 import { DashboardView } from "../views/dashboard-view";
 import { BASIC_OPTIONS_CHANGED } from "../views/detail/basic-options";
 import { BasicPane, type BasicPaneUiState } from "../views/detail/basic-pane";
@@ -44,6 +44,7 @@ import { resolveRemoteItems, type RemoteItem } from "../views/detail/remote-item
 import { renderRemoteStar } from "../views/detail/remote-star";
 import { withSaveNotice } from "../views/detail/save-notice";
 import { SessionBarEditor } from "../views/session-bar-editor";
+import { OPEN_SESSIONS_CHANGED } from "../views/session-host";
 import { SESSION_BAR_CHANGED, activeBarButtonSpecs } from "../views/session-bottom-bar";
 
 export type StellaSettingsTabId =
@@ -100,6 +101,8 @@ export class StellaSettingTab extends PluginSettingTab {
   private barEditor: SessionBarEditor | null = null;
   private eventRefs: EventRef[] = [];
   private bodyEl: HTMLElement | null = null;
+  /** 지금 화면이 보여 주고 고치는 세션. null = 공통값(열린 세션창이 없다). 그릴 때 정하고, 달라지면 다시 그린다. */
+  private sessionFile: string | null = null;
   /** 리모컨 탭의 목록을 다시 그리는 함수(탭이 떠 있을 때만). */
   private refreshRemoteLists: (() => void) | null = null;
   private remoteDragging = false;
@@ -123,6 +126,7 @@ export class StellaSettingTab extends PluginSettingTab {
 
   display(): void {
     this.teardown();
+    this.sessionFile = this.plugin.getSettingsSessionFile();
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("ggai-settings");
@@ -163,10 +167,6 @@ export class StellaSettingTab extends PluginSettingTab {
     this.containerEl.scrollTop = top;
   }
 
-  private sessionFile(): string | null {
-    return this.plugin.getActiveOrLastSessionFile();
-  }
-
   private subscribe(): void {
     const store = this.plugin.store;
     const on = (name: string, fn: (...args: any[]) => void) =>
@@ -178,13 +178,13 @@ export class StellaSettingTab extends PluginSettingTab {
       this.refreshRemoteLists?.();
     };
     on("session-changed", (file: string, detail?: SessionChangeDetail) => {
-      if (file !== this.sessionFile()) return;
+      if (file !== this.sessionFile) return;
       if (!detail?.kinds?.every((k) => k === "settings")) return;
       refreshSettings();
     });
     // 세션 없이 공통값을 고치는 중이면 session-changed 가 오지 않는다.
     on("common-settings-changed", () => {
-      if (!this.sessionFile()) refreshSettings();
+      if (!this.sessionFile) refreshSettings();
     });
     // 확장 설정이 플러그인 데이터에 바로 저장하는 값(반복 표현)을 리모컨에서 바꿨다.
     on(PANEL_DATA_CHANGED, (panelId: string, origin: unknown) => {
@@ -194,9 +194,12 @@ export class StellaSettingTab extends PluginSettingTab {
     on(MEDIA_PROMPTS_CHANGED, () => {
       for (const host of this.panelHosts.values()) void host.refresh();
     });
-    on("active-session-changed", () => {
-      if (this.activeTab !== "extensions" && this.activeTab !== "remote" && this.activeTab !== "basic") return;
-      this.rerender();
+    // 설정 창이 떠 있는 동안 세션이 열리거나 닫혔다 — 값과 저장할 곳을 함께 바꾼다.
+    on(OPEN_SESSIONS_CHANGED, () => {
+      const next = this.plugin.getSettingsSessionFile();
+      if (next === this.sessionFile) return;
+      if (this.activeTab === "extensions" || this.activeTab === "remote" || this.activeTab === "basic") this.rerender();
+      else this.sessionFile = next;
     });
     on("presets-changed", () => void this.basicPane?.refreshPresets());
     on(BASIC_OPTIONS_CHANGED, () => this.basicPane?.refreshOptions());
@@ -209,7 +212,7 @@ export class StellaSettingTab extends PluginSettingTab {
       this.refreshRemoteLists?.();
     });
     on("session-summaries-changed", (file: string) => {
-      if (file !== this.sessionFile()) return;
+      if (file !== this.sessionFile) return;
       void this.panelHosts.get("stella:summary")?.refresh();
     });
     // Core 프로필 목록 변경 — 모델 알약이 든 패널을 다시 그린다.
@@ -307,7 +310,7 @@ export class StellaSettingTab extends PluginSettingTab {
   /** 우측 패널의 기본 탭과 같은 묶음. 접힘은 우측 패널에서 해 둔 대로 시작한다(여기서 바꾼 접힘은 저장하지 않는다). */
   private renderBasicTab(el: HTMLElement): void {
     const uiState = (this.plugin.data.detailUi?.basic as BasicPaneUiState | undefined) ?? {};
-    this.basicPane = new BasicPane(el, this.plugin, this.sessionFile(), uiState);
+    this.basicPane = new BasicPane(el, this.plugin, this.sessionFile, uiState);
     void this.basicPane.load();
   }
 
@@ -398,7 +401,7 @@ export class StellaSettingTab extends PluginSettingTab {
           const box = el.createDiv({ cls: "ggai-settings-ext-body" });
           box.dataset.panelId = ext.id;
           if (ext.id === "stella:notification") this.renderNotificationSettings(box);
-          if (panel) this.mountPanel(box, ext.id, this.sessionFile());
+          if (panel) this.mountPanel(box, ext.id, this.sessionFile);
         },
       };
     });
@@ -426,7 +429,7 @@ export class StellaSettingTab extends PluginSettingTab {
           if (!open) return;
           const box = el.createDiv({ cls: "ggai-settings-ext-body" });
           box.dataset.panelId = panel.id;
-          this.mountPanel(box, panel.id, this.sessionFile());
+          this.mountPanel(box, panel.id, this.sessionFile);
         },
       });
     }
@@ -582,7 +585,7 @@ export class StellaSettingTab extends PluginSettingTab {
     let seq = 0;
     const refresh = async () => {
       const mine = ++seq;
-      const sessionFile = this.sessionFile();
+      const sessionFile = this.sessionFile;
       const settings = await this.plugin.resolveActiveSettings(sessionFile);
       // 이름을 읽으려고만 확장 설정을 화면 밖에서 그린다 — 여기서 그린 줄은 화면에 쓰지 않는다.
       const rows = new PanelRowSource({
@@ -597,7 +600,7 @@ export class StellaSettingTab extends PluginSettingTab {
       if (mine !== seq || !starredEl.isConnected) return;
       rememberRemoteItemLabels(this.plugin, items.values());
       this.renderStarredList(starredEl, items);
-      this.renderPinnedList(pinsEl, sessionFile, normalizeSettingPins(session?.meta.pinnedSettings));
+      this.renderPinnedList(pinsEl, sessionFile, visibleSettingPins(session?.meta.pinnedSettings));
     };
     this.refreshRemoteLists = () => void refresh();
     void refresh();
@@ -833,7 +836,6 @@ export class StellaSettingTab extends PluginSettingTab {
 /** 이름이 바뀐 뒤에도 옛 이름을 열쇠로 쓰는 줄(`rowKey`)의 지금 이름 — 확장이 꺼져 있으면 패널에서 읽을 수 없다. */
 const ROW_KEY_LABELS: Record<string, Record<string, string>> = {
   "stella:repetition": {
-    "반복 표현 알려주기": "반복 표현 피하기",
     "감시 범위 (최근 노드)": "살펴볼 범위",
     "집계 단위": "세는 단위",
     "목록 최대 개수": "알릴 표현 수",
@@ -862,7 +864,6 @@ const TOP_LABELS: Record<string, string> = {
 /** 묶음 안 항목의 이름 — 각 확장 설정 화면에 보이는 이름과 맞춘다. */
 const LEAF_LABELS: Record<string, Record<string, string>> = {
   translation: {
-    enabled: "번역 사용",
     auto: "자동 번역",
     output: "보여 주는 방식",
     modelProfileId: "번역 모델",
@@ -873,7 +874,6 @@ const LEAF_LABELS: Record<string, Record<string, string>> = {
     bidirectional: "양방향 번역",
   },
   illustration: {
-    enabled: "삽화 사용",
     auto: "자동 삽화",
     output: "그림 위치",
     imageProfileId: "그림 모델",
@@ -885,7 +885,6 @@ const LEAF_LABELS: Record<string, Record<string, string>> = {
     autoMinParagraphs: "자동 삽화 간격",
   },
   summarize: {
-    enabled: "요약 사용",
     modelProfileId: "요약 모델",
     promptId: "요약 프롬프트",
     threshold: "요약 주기",
@@ -903,7 +902,6 @@ const LEAF_LABELS: Record<string, Record<string, string>> = {
     reuseOnRegen: "고르는 때",
     applyToExtensions: "번역·삽화에도 쓰기",
     taskPromptId: "번역·삽화용 고르는 프롬프트",
-    autoGen: "로어북 자동 기록",
     autoGenInterval: "기록 주기",
     autoGenModelProfileId: "기록 모델",
     autoGenPromptId: "기록 프롬프트",

@@ -333,10 +333,9 @@ export async function startNextEpisode(
       ? { boundaryNodeId: chatPlan.boundaryNodeId, tail: "" }
       : planEpisodeTail(prev, count);
 
-    // 최근 노드 앞까지 요약 정리 (요약 사용 중일 때만) — 빈틈없이 물려주기 위해.
-    step = "설정 읽기";
-    const settings = await plugin.resolveActiveSettings(sessionFile);
-    if (boundaryNodeId && isSummaryActive(plugin, settings)) {
+    // 최근 노드 앞까지 요약 정리 (요약이 켜져 있을 때만) — 빈틈없이 물려주기 위해.
+    step = "요약 정리";
+    if (boundaryNodeId && isSummaryActive(plugin)) {
       // 진행 안내는 Core 가 label + 모델명으로 띄운다 (CLAUDE.md 7).
       try {
         await plugin.summary.summarize(sessionFile, boundaryNodeId);

@@ -1,7 +1,7 @@
 /**
  * 번역 확장 — 요약 확장과 같은 확장 API 위에서만 동작한다 (본체 생성 경로에 하드코딩 없음).
  *
- *  - `onGenerationComplete` : 번역 사용 + 자동 번역이 켜져 있으면, 이번 생성으로
+ *  - `onGenerationComplete` : 자동 번역이 켜져 있으면, 이번 생성으로
  *    새로 생긴/바뀐 구간의 문단만 자동 번역한다 (과거의 미번역 본문 전체를 보내지 않음).
  *    소설/챗 세션 공통 — 결과는 store 이벤트(`session-translations-changed`)로 각 뷰에
  *    실시간 반영된다.
@@ -33,7 +33,7 @@ function createTranslationExtension(): StellaExtension {
       const session = await plugin.store.getSession(sessionFile);
       if (!session) return;
       const t = session.meta.translation;
-      if (!isTranslationActive(plugin, session.meta) || t?.auto !== true) return;
+      if (!isTranslationActive(plugin) || t?.auto !== true) return;
 
       // 생성 시작 지점이 속한 문단부터 (직전 문단 경계로 한 칸 양보).
       const fromOffset = Math.max(0, parentText.length - 1);

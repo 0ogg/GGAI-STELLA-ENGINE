@@ -322,7 +322,7 @@ export async function planSessionRequest(
       ? spansExcludingNodes(session, leafId, hiddenIds)
       : plugin.store.getSessionSpans(session, leafId);
 
-  // 확장 컨텍스트 기여 — 요약 등은 확장이 슬롯을 채운다(요약 사용 off 면 빈 값).
+  // 확장 컨텍스트 기여 — 요약 등은 확장이 슬롯을 채운다(요약이 꺼져 있으면 빈 값).
   // 미리보기(dry-run)도 이 경로를 그대로 쓰므로 확장 기여가 함께 보인다.
   const extInput = {
     sessionFile,

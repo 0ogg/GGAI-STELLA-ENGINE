@@ -43,6 +43,13 @@ export const DEFAULT_REMOTE_ITEM_IDS: readonly string[] = [
   rowRemoteItemId(ILLUSTRATION_PANEL_ID, "illustration.size"),
 ];
 
+// ─── 고정(핀) ─────────────────────────────────────────────
+
+/** 프리셋 알약이 바꾸는 설정 전부 — 모두 고정돼 있어야 프리셋이 고정된 것이다. */
+export const PRESET_PIN_PATHS: readonly string[] = [
+  "modelProfileId", "naiFormat", "params", "promptSetId", "continueAnchor", "trimIncomplete",
+];
+
 // ─── 저장 ────────────────────────────────────────────────
 
 /** 리모컨에 올린 항목 id — 순서 = 표시 순서. */

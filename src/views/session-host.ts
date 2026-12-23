@@ -186,3 +186,18 @@ export function getSessionHostLeaves(workspace: Workspace): WorkspaceLeaf[] {
   }
   return leaves;
 }
+
+/** 세션창이 열리거나 닫히거나 다른 세션으로 바뀌었을 수 있다(store 이벤트). 인자는 없다 — 받는 쪽이 다시 읽어 비교한다. */
+export const OPEN_SESSIONS_CHANGED = "open-sessions-changed";
+
+/** 열려 있는 세션창들의 세션 파일. 아직 불러오지 않은 탭은 탭에 저장된 상태에서 읽는다. */
+export function getOpenSessionFiles(workspace: Workspace): string[] {
+  const files: string[] = [];
+  for (const leaf of getSessionHostLeaves(workspace)) {
+    const file = isSessionHostView(leaf.view)
+      ? leaf.view.getSessionFile()
+      : leaf.getViewState().state?.sessionFile;
+    if (typeof file === "string" && file) files.push(file);
+  }
+  return files;
+}

@@ -2,7 +2,6 @@ import { type EventRef, Notice, setIcon } from "obsidian";
 import type { SettingsPanel, SettingsPanelContext } from "../../../services/settings-panel-registry";
 import type { StellaStore } from "../../../state/store";
 import type { SummaryActiveSettings } from "../../../types/preset";
-import { getDefaultPrompts } from "../../../util/default-media-prompts";
 import {
   DEFAULT_SUMMARY_KEEP_RECENT,
   DEFAULT_SUMMARY_THRESHOLD,
@@ -43,14 +42,6 @@ export function createSummarySettingsPanel(): SettingsPanel {
     order: 2, // 번역(0)/삽화(1) 다음 — 구 미디어 영역과 같은 순서.
     render(body, ctx) {
       const { plugin, settings } = ctx;
-
-      renderEnableToggle({
-        parent: body,
-        label: "요약 사용",
-        setting: "summarize.enabled",
-        checked: settings.summarize?.enabled === true,
-        onChange: (enabled) => void patchSummarize(ctx, { enabled }),
-      });
 
       renderMediaModelPicker({
         plugin,
@@ -251,13 +242,5 @@ async function patchSummarize(
   ctx: SettingsPanelContext,
   patch: Partial<SummaryActiveSettings>
 ): Promise<void> {
-  await ctx.patchSettings(
-    (current) => {
-      // 요약 사용 시 기본 프롬프트 자동 지정 (사용자가 아직 아무 것도 선택하지 않은 경우)
-      const next = { ...current.summarize, ...patch };
-      const def = next.enabled && !next.promptId ? getDefaultPrompts("summary")[0] : undefined;
-      return { summarize: def ? { ...patch, promptId: def.id } : patch };
-    },
-    { mergeGroups: true }
-  );
+  await ctx.patchSettings({ summarize: patch }, { mergeGroups: true });
 }

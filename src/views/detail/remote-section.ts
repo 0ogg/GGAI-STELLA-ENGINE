@@ -4,6 +4,7 @@ import type { ActiveSettings } from "../../types/preset";
 import { attachLongPress } from "../../util/long-press";
 import { isSettingPinned } from "../../util/settings-pins";
 import { EditGuard } from "../edit-guard";
+import { syncPinMark } from "./pin-mark";
 import { PanelRowSource, needsSettingsRepaint, settingsPaintKey } from "./panel-rows";
 import { readRemoteItemIds, rememberRemoteItemLabels } from "./remote-config";
 import {
@@ -244,12 +245,7 @@ export class RemoteSection {
     const pinned = this.isPinned(entry);
     entry.el.toggleClass("is-pinned", pinned);
     for (const tag of entry.tags) {
-      const existing = tag.querySelector(":scope > .ggai-remote-pin");
-      if (pinned && !existing) {
-        const icon = createSpan({ cls: "ggai-remote-pin" });
-        setIcon(icon, "pin");
-        tag.prepend(icon);
-      } else if (!pinned && existing) existing.remove();
+      syncPinMark(entry.el, tag, pinned);
       if (this.pinPathsOf(entry).length) {
         tag.setAttr(
           "aria-label",

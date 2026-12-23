@@ -1,10 +1,12 @@
 import { saveBasicOption } from "./basic-options";
 import { Menu, Notice, setIcon } from "obsidian";
-import { PRESET_REMOTE_ITEM_ID } from "./remote-config";
+import { syncHeadPin } from "./pin-mark";
+import { PRESET_PIN_PATHS, PRESET_REMOTE_ITEM_ID } from "./remote-config";
 import { renderRemoteStar } from "./remote-star";
 import type StellaEnginePlugin from "../../main";
 import type { StellaStore } from "../../state/store";
 import type { ActiveSettings, StellaPreset } from "../../types/preset";
+import { isSettingPinned } from "../../util/settings-pins";
 import { uuidv4 } from "../../util/uuid";
 import type { PresetListItem } from "../../util/scan-presets";
 import { EditGuard } from "../edit-guard";
@@ -73,6 +75,11 @@ export class PresetSection {
 
   setActiveSessionFile(file: string | null): void {
     this.activeSessionFile = file;
+  }
+
+  /** 이 세션에 고정된 설정 경로 — 프리셋이 바꾸는 것이 모두 고정돼 있으면 머리에 핀을 표시한다. */
+  setPins(pins: readonly string[]): void {
+    syncHeadPin(this.headerEl, PRESET_PIN_PATHS.every((path) => isSettingPinned(pins, path)));
   }
 
   async refresh(): Promise<void> {

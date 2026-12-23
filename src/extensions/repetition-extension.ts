@@ -13,6 +13,7 @@ import type StellaEnginePlugin from "../main";
 import type { StellaSession } from "../types/session";
 import type { ContextContribution } from "../services/extension-registry";
 import { scenarioFileOfSessionFile } from "../util/build-session-context";
+import { isRepetitionActive } from "../util/extension-gates";
 import {
   collectRecentAiText,
   composeRepetitionNote,
@@ -40,9 +41,8 @@ export function registerRepetitionExtension(plugin: StellaEnginePlugin): () => v
       leafId,
       hiddenNodeIds: hidden,
     }): Promise<ContextContribution[]> {
+      if (!isRepetitionActive(plugin)) return [];
       const settings = normalizeRepetitionSettings(plugin.data.repetition);
-      // 패널의 켜기/끄기 — 꺼 두면 기여 자체가 없어 전송본이 예전과 byte 단위로 같다.
-      if (!settings.enabled) return [];
       // 숨김 노드도 키에 넣는다 — 눈감기기/풀기만 해도 집계가 달라진다.
       const hiddenKey = [...hidden].sort().join(",");
       const key = `${sessionFile}|${leafId}|${Object.keys(session.nodes).length}|${hiddenKey}|${JSON.stringify(settings)}`;

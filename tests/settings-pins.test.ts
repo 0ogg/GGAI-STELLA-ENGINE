@@ -10,6 +10,7 @@ import {
   pickActiveSettings,
   readSettingLeaf,
   releaseSettingPins,
+  visibleSettingPins,
   writeSettingLeaf,
 } from "../src/util/settings-pins";
 import { createBlankSession } from "../src/util/new-session";
@@ -49,6 +50,8 @@ assert.deepEqual(overlayCommonSettings({ params: { temperature: 1, minP: 0.1 } }
 const baseline: ActiveSettings = { modelProfileId: "glm", params: { temperature: 0.9 }, translation: { enabled: true } };
 const legacy: ActiveSettings = { modelProfileId: "glm", params: { temperature: 0.4 }, illustration: { enabled: true } };
 const legacyPins = classifyLegacyPins(legacy, baseline);
+assert.deepEqual(visibleSettingPins([...legacyPins, "summarize.enabled", "lorebookPlus.autoGen"]), ["params.temperature"],
+  "확장 스위치로 합쳐진 항목의 핀은 저장된 채로 두고 고정 목록에만 내지 않는다");
 assert.deepEqual([...legacyPins].sort(), ["illustration.enabled", "params.temperature", "translation.enabled"]);
 assert.deepEqual(overlayCommonSettings(legacy, baseline, legacyPins), legacy, "분류 직후에는 세션이 쓰는 값이 그대로다");
 // 그 뒤 공통 글 모델이 바뀌면 — 기준값과 같던 항목만 따라간다.

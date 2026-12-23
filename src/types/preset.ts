@@ -63,7 +63,7 @@ export interface MediaPromptLibrary {
 export type TranslationOutputMode = "replace" | "split-h";
 
 export interface TranslationActiveSettings {
-  /** 번역 사용 on/off — 마스터 스위치. off 면 세션 번역 버튼이 비활성화된다. */
+  /** 옛 스위치 — 읽지도 쓰지도 않는다(번역 확장의 스위치 하나로 합쳤다). 저장된 파일과의 호환으로 남긴다. */
   enabled?: boolean;
   /** 자동 번역 on/off — 새 본문 생성 후 자동 실행. 세션 번역 버튼 꾹 누르기로 토글. */
   auto?: boolean;
@@ -90,7 +90,7 @@ export interface TranslationActiveSettings {
  * 요약은 생성 완료 후 자동 실행이 기본이라 별도 auto 플래그가 없다.
  */
 export interface SummaryActiveSettings {
-  /** 요약 사용 on/off — 마스터 스위치. off 면 자동 요약이 돌지 않는다. */
+  /** 옛 스위치 — 읽지도 쓰지도 않는다(요약 확장의 스위치 하나로 합쳤다). 저장된 파일과의 호환으로 남긴다. */
   enabled?: boolean;
   modelProfileId?: string;
   promptId?: string;
@@ -134,7 +134,7 @@ export type IllustrationOutputPosition = "panel" | "inline";
 export type IllustrationSize = "profile" | "portrait" | "landscape" | "square";
 
 export interface IllustrationActiveSettings {
-  /** 삽화 사용 on/off — 마스터 스위치. off 면 세션 삽화 버튼이 비활성화된다. */
+  /** 옛 스위치 — 읽지도 쓰지도 않는다(삽화 확장의 스위치 하나로 합쳤다). 저장된 파일과의 호환으로 남긴다. */
   enabled?: boolean;
   /** 자동 생성 on/off — 새 원문 노드 생성 후 자동 실행. 삽화 버튼 꾹 누르기로 토글. */
   auto?: boolean;
@@ -177,7 +177,7 @@ export interface LorebookPlusActiveSettings {
   applyToExtensions?: boolean;
   /** 확장용 선별 프롬프트 id (mediaPrompts.lorebookSelect). 없으면 확장 작업 기본 프롬프트. */
   taskPromptId?: string;
-  /** 로어북 자동 생성 사용 — 세션 전용 로어북에 새 인물/사건/고유명사를 자동 기록. 생략 시 false. */
+  /** 옛 스위치 — 읽지도 쓰지도 않는다(로어북 자동 기록 확장의 스위치 하나로 합쳤다). 저장된 파일과의 호환으로 남긴다. */
   autoGen?: boolean;
   /** 자동 생성 주기 — 마지막 스캔 이후 AI 생성 횟수. 생략 시 5. */
   autoGenInterval?: number;

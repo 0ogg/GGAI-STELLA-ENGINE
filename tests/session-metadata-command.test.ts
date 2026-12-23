@@ -108,13 +108,13 @@ async function main() {
   next.meta.variables.score = "9";
   assert.equal(previous.meta.variables!.score, "1");
   assert.deepEqual(Array.from(next.meta.personaIds), ["old"]);
-  // 다음 화의 요약 정리는 요약 확장이 켜져 있고 요약 사용도 켜져 있을 때만 AI 를 부른다.
+  // 다음 화의 요약 정리는 요약 확장이 켜져 있을 때만 AI 를 부른다(저장된 옛 '요약 사용' 값은 보지 않는다).
   for (let i = 1; i <= 4; i++) {
     previous.nodes["n" + i] = { id: "n" + i, parent: i === 1 ? previous.meta.rootId : "n" + (i - 1), kind: "ai-continue", createdAt: i,
       patches: [{ op: "append", spans: [{ author: "ai", text: " part" + i }] }] };
     previous.meta.activeLeafId = "n" + i;
   }
-  for (const [extension, enabled, wanted] of [[true, true, 1], [false, true, 0], [true, false, 0]] as const) {
+  for (const [extension, enabled, wanted] of [[true, true, 1], [false, true, 0], [true, false, 1]] as const) {
     let summarized = 0;
     plugin.isExtensionEnabled = (id: string) => id !== "stella:summary" || extension;
     plugin.resolveActiveSettings = async () => ({ summarize: { enabled } });
