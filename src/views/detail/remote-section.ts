@@ -3,8 +3,9 @@ import type StellaEnginePlugin from "../../main";
 import type { ActiveSettings } from "../../types/preset";
 import { attachLongPress } from "../../util/long-press";
 import { isSettingPinned } from "../../util/settings-pins";
-import { PanelRowSource } from "./panel-rows";
-import { readRemoteItemIds } from "./remote-config";
+import { EditGuard } from "../edit-guard";
+import { PanelRowSource, needsSettingsRepaint, settingsPaintKey } from "./panel-rows";
+import { readRemoteItemIds, rememberRemoteItemLabels } from "./remote-config";
 import {
   resolveRemoteItems,
   type RemoteItem,
@@ -31,6 +32,7 @@ interface RemoteEntry {
  *
  * 값이 바뀌었을 때는 항목을 부수지 않고 제자리에서 맞춘다(슬라이더를 끄는 중에 다시 그리지 않는다).
  * 올린 항목·순서·이름이 달라졌을 때만 목록을 다시 만든다.
+ * 리모컨에서 쓰는 중·누르는 중이면 `EditGuard.repaint` 가 끝난 뒤로 미룬다.
  */
 export class RemoteSection {
   private root: HTMLElement;
@@ -41,8 +43,12 @@ export class RemoteSection {
   /** 지금 목록을 만든 재료 — 같으면 다시 만들지 않고 값만 맞춘다. */
   private builtKey = "";
   private seq = 0;
-  /** 이번에 화면을 맞추는 동안 쓰는 확장 설정 줄 공급원 — 맞출 때마다 새로 만든다. */
-  private rows!: PanelRowSource;
+  private guard = new EditGuard();
+  private drawnKey: string | null = null;
+  /** 설정 말고 다른 재료(프롬프트·모델 목록, 올린 항목 등)가 바뀌어 다시 그려야 한다. */
+  private stale = true;
+  /** 지금 화면의 줄을 그린 공급원 — 화면을 맞출 때마다 새 것으로 바꾼다. */
+  private rows: PanelRowSource | null = null;
 
   constructor(
     container: HTMLElement,
@@ -52,6 +58,7 @@ export class RemoteSection {
     this.root = container.createDiv({ cls: "ggai-remote" });
     this.listEl = this.root.createDiv({ cls: "ggai-remote-list" });
     this.renderFooter();
+    this.guard.attachRepaint(this.root);
   }
 
   async load(): Promise<void> {
@@ -69,11 +76,42 @@ export class RemoteSection {
    * (슬라이더는 부수지 않는다), 달라졌으면 목록을 다시 만든다.
    */
   async refresh(): Promise<void> {
+    this.stale = true;
+    await this.refreshSettings();
+  }
+
+  /** 활성 설정·고정만 바뀌었을 수 있다 — 값이 그려 둔 것과 같으면 고정 표시만 맞춘다. */
+  async refreshSettings(): Promise<void> {
     const seq = ++this.seq;
-    await this.reload();
+    const sessionFile = this.activeSessionFile;
+    const settings = await this.plugin.resolveActiveSettings(sessionFile);
+    const session = sessionFile ? await this.plugin.store.getSession(sessionFile) : null;
     if (seq !== this.seq) return;
-    const items = await this.visibleItems();
+    this.pins = session?.meta.pinnedSettings ? [...session.meta.pinnedSettings] : [];
+    if (!needsSettingsRepaint(this.drawnKey, settings, this.stale)) {
+      this.guard.repaint(() => this.entries.forEach((entry) => this.syncPin(entry)));
+      return;
+    }
+    const rows = this.createRowSource(settings);
+    const ids = readRemoteItemIds(this.plugin);
+    const byId = await resolveRemoteItems(this.plugin, settings, ids, rows);
     if (seq !== this.seq) return;
+    const items = ids.map((id) => byId.get(id)).filter((item): item is RemoteItem => !!item);
+    rememberRemoteItemLabels(this.plugin, items);
+    const apply = (): void => {
+      // 미뤄진 사이 더 새로운 갱신이 시작됐으면 그쪽이 그린다.
+      if (seq === this.seq) this.apply(settings, rows, items);
+    };
+    // 세션이 바뀌면 기다리지 않는다 — 옛 세션의 줄을 남겨 두지 않는다.
+    if (this.rows?.sessionFile === sessionFile) this.guard.repaint(apply);
+    else apply();
+  }
+
+  private apply(settings: ActiveSettings, rows: PanelRowSource, items: RemoteItem[]): void {
+    this.settings = settings;
+    this.rows = rows;
+    this.stale = false;
+    this.drawnKey = settingsPaintKey(settings);
     if (this.keyOf(items) !== this.builtKey) {
       this.build(items);
       return;
@@ -88,36 +126,29 @@ export class RemoteSection {
     });
   }
 
+  /** 확장 설정 패널이 플러그인 데이터를 바꿨다 — 이 리모컨에서 바꾼 것이면 이미 맞으므로 다시 그리지 않는다. */
+  onPanelDataChanged(origin: unknown): void {
+    if (!this.rows?.drew(origin)) void this.refresh();
+  }
+
   flush(): void {
     for (const entry of this.entries) entry.handle?.flush?.();
   }
 
   // ─── 내부 ────────────────────────────────────────────────
 
-  private async reload(): Promise<void> {
-    this.settings = await this.plugin.resolveActiveSettings(this.activeSessionFile);
-    const session = this.activeSessionFile
-      ? await this.plugin.store.getSession(this.activeSessionFile)
-      : null;
-    this.pins = session?.meta.pinnedSettings ? [...session.meta.pinnedSettings] : [];
-  }
-
-  /** 별을 찍은 것 중 지금 쓸 수 있는 항목, 사용자가 정한 순서대로. */
-  private async visibleItems(): Promise<RemoteItem[]> {
+  private createRowSource(settings: ActiveSettings): PanelRowSource {
     const sessionFile = this.activeSessionFile;
-    this.rows = new PanelRowSource({
+    return new PanelRowSource({
       plugin: this.plugin,
       sessionFile,
-      settings: this.settings,
-      afterPatch: async () => {
-        await this.refresh();
-        return this.settings;
+      settings,
+      afterPatch: async (saved) => {
+        await (saved ? this.refreshSettings() : this.refresh());
+        return this.plugin.resolveActiveSettings(sessionFile);
       },
       rerender: () => void this.refresh(),
     });
-    const ids = readRemoteItemIds(this.plugin);
-    const byId = await resolveRemoteItems(this.plugin, this.settings, ids, this.rows);
-    return ids.map((id) => byId.get(id)).filter((item): item is RemoteItem => !!item);
   }
 
   private keyOf(items: RemoteItem[]): string {
@@ -140,7 +171,7 @@ export class RemoteSection {
       plugin: this.plugin,
       sessionFile,
       settings: this.settings,
-      rows: this.rows,
+      rows: this.rows!,
       openSettings: (panelId) =>
         this.plugin.openStellaSettings(panelId ? { tab: "extensions", panelId } : undefined),
     };
@@ -241,7 +272,7 @@ export class RemoteSection {
     // 저장 대기 중인 값(슬라이더 등)을 먼저 확정한 뒤 고정 상태를 바꾼다.
     this.flush();
     try {
-      await this.plugin.setSettingPinned(this.activeSessionFile, paths, !pinned);
+      if (!(await this.plugin.setSettingPinned(this.activeSessionFile, paths, !pinned))) return;
     } catch (err) {
       console.warn("[GGAI Stella] 설정 고정 저장 실패:", err);
       new Notice("고정 상태를 저장하지 못했습니다.");
@@ -252,7 +283,7 @@ export class RemoteSection {
         ? `${entry.item.label}: 고정을 풀었습니다. 공통 설정을 따라갑니다.`
         : `${entry.item.label}: 이 세션에 고정했습니다. 이제 이 세션에서만 바뀝니다.`
     );
-    await this.refresh();
+    await this.refreshSettings();
   }
 
   private renderFooter(): void {

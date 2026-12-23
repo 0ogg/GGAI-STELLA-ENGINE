@@ -62,7 +62,7 @@ export class LorebookSelectModal extends Modal {
     );
     listEl.empty();
     if (list.length === 0) {
-      listEl.createDiv({ cls: "ggai-detail-empty", text: "임포트된 로어북이 없습니다." });
+      listEl.createDiv({ cls: "ggai-detail-empty", text: "가져온 로어북이 없습니다." });
       this.loaded = true;
       return;
     }

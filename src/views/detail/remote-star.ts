@@ -1,6 +1,6 @@
 import { Notice, setIcon } from "obsidian";
 import type StellaEnginePlugin from "../../main";
-import { readRemoteItemIds, setRemoteItemStarred } from "./remote-config";
+import { panelRemoteItemId, readRemoteItemIds, setRemoteItemStarred } from "./remote-config";
 
 /**
  * 별 — 설정하는 그 자리에서 누르면 그 설정이 리모컨에 올라간다. 다시 누르면 내려간다 (설정 스펙.md).
@@ -15,6 +15,10 @@ function applyStar(btn: HTMLElement, starred: boolean): void {
   btn.toggleClass("is-active", starred);
   btn.setAttr("aria-label", starred ? "리모컨에서 빼기" : "리모컨에 올리기");
   btn.setAttr("aria-pressed", String(starred));
+  // 확장 이름 줄의 별은 설정 하나가 아니라 그 확장의 설정을 여는 바로가기를 올린다.
+  if (btn.dataset.remoteId?.startsWith(panelRemoteItemId(""))) {
+    btn.setAttr("title", `이 설정을 여는 바로가기를 리모컨${starred ? "에서 빼기" : "에 올리기"}`);
+  }
 }
 
 /**
@@ -38,7 +42,8 @@ export function renderRemoteStar(
     e.preventDefault();
     e.stopPropagation();
     const starred = !readRemoteItemIds(plugin).includes(id);
-    void setRemoteItemStarred(plugin, id, starred).then(() => {
+    void setRemoteItemStarred(plugin, id, starred, name).then((saved) => {
+      if (!saved) return;
       new Notice(starred ? `${name}: 리모컨에 올렸습니다.` : `${name}: 리모컨에서 뺐습니다.`);
     });
   });

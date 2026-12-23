@@ -2,6 +2,7 @@ import { Notice } from "obsidian";
 import type StellaEnginePlugin from "../../main";
 import type { AllowedParams } from "../../services/ai-service";
 import type { PromptPresetParams } from "../../types/prompt";
+import { EditGuard } from "../edit-guard";
 import { paramRemoteItemId } from "./remote-config";
 import { renderRemoteStar } from "./remote-star";
 import { renderCollapsibleShell, renderSliderRow } from "./setting-controls";
@@ -21,6 +22,12 @@ interface ParamSpec {
    * 없으면 항상 노출 (temperature / maxContext / maxOutputTokens 등).
    */
   gate?: keyof AllowedParams;
+}
+
+/** 활성 모델이 이 파라미터를 쓰는가. 리모컨이 쓸 수 없는 슬라이더를 거를 때도 쓴다. */
+export function isParamAllowed(key: string, allowed: AllowedParams | undefined): boolean {
+  const spec = SPECS.find((s) => s.key === key);
+  return !!spec && isSpecAllowed(spec, allowed);
 }
 
 /** 파라미터 슬라이더 목록 — 리모컨에 올릴 수 있는 항목을 만들 때도 쓴다. */
@@ -47,7 +54,8 @@ const SPECS: ParamSpec[] = [
  *
  *  - 슬라이더 변경 → debounced (200ms) 로 patchActiveSettings.
  *  - 활성 세션 있으면 그 세션 메타에, 없으면 PluginData.current 에 저장.
- *  - 미설정(undefined) 값은 fallback 위치 + 라벨/슬라이더 흐릿. 만지면 값이 박힘.
+ *  - 미설정(undefined) 값은 fallback 위치 + 라벨/슬라이더 흐릿. 만지면 값이 박힘. 숫자 칸을 비우면 다시 미설정.
+ *  - 저장은 사용자가 만진 항목만 보낸다. 그리는 것만으로는 저장하지 않는다.
  *
  * 호스트:
  *  - `setActive(params, sessionFile)` — 활성값 갱신.
@@ -67,9 +75,10 @@ export class ParamsSection {
   /** 같은 프로필의 max output tokens 상한이 Core 쪽에서 바뀐 것도 감지하기 위한 이전값. */
   private lastProfileMaxOutputTokens: number | undefined;
 
-  /** 누적된 슬라이더 변경. flush 시 한 번에 patch. */
+  /** 누적된 슬라이더 변경(undefined = 미설정으로 되돌리기). flush 시 한 번에 patch. */
   private pendingPatch: PromptPresetParams = {};
   private saveHandle: number | null = null;
+  private guard = new EditGuard();
 
   constructor(
     container: HTMLElement,
@@ -88,6 +97,7 @@ export class ParamsSection {
     });
     this.collapsed = opts.bare ? false : collapsed;
     this.renderShell();
+    this.guard.attachRepaint(this.bodyEl);
   }
 
   isCollapsed(): boolean {
@@ -108,6 +118,8 @@ export class ParamsSection {
     // 같은 세션이면 그 항목은 내 값을 지킨다 — 안 그러면 끄는 중인 슬라이더가 옛 값으로 다시 그려진다.
     const unsaved = sameSession ? { ...this.pendingPatch } : {};
     this.flush();
+    // 저장에 실패해 남아 있던 값은 그 값을 만든 세션에만 한 번 더 시도한다(다음 세션으로 넘기지 않는다).
+    if (!sameSession) void this.persistNow();
     const next = { ...(params ?? {}), ...unsaved };
     const sameValues = paramsEqual(this.params, next);
     const sameModel = this.activeModelProfileId === modelProfileId;
@@ -123,7 +135,10 @@ export class ParamsSection {
     const sameOutputLimit = this.lastProfileMaxOutputTokens === profileMaxOutputTokens;
     this.lastProfileMaxOutputTokens = profileMaxOutputTokens;
     // 자기 저장으로 돌아온 setActive 는 슬라이더 DOM 을 파괴하지 않는다 (드래그 중 mouseup 손실 방지).
-    if (!(sameValues && sameSession && sameModel && sameContextLimit && sameOutputLimit)) this.render();
+    if (sameValues && sameSession && sameModel && sameContextLimit && sameOutputLimit) return;
+    // 같은 세션이면 숫자 칸에 쓰는 동안에는 미룬다. 세션이 바뀌면 옛 세션의 값을 남기지 않는다.
+    if (sameSession) this.guard.repaint(() => this.render());
+    else this.render();
   }
 
   /** 미적용 debounce 가 있으면 즉시 저장. */
@@ -162,7 +177,7 @@ export class ParamsSection {
     const visible = SPECS.filter(
       (s) => isSpecAllowed(s, allowed) && (!keys || keys.includes(s.key))
     );
-    // 고른 슬라이더가 이 모델에 없으면 빈 채로 둔다(리모컨이 그 줄을 숨긴다).
+    // 고른 슬라이더가 이 모델에 없으면 빈 채로 둔다(리모컨은 `resolveRemoteItems` 에서 그 줄을 뺀다).
     if (visible.length === 0 && keys) return;
     if (visible.length === 0) {
       this.bodyEl.createDiv({
@@ -203,16 +218,14 @@ export class ParamsSection {
   }
 
   private renderRow(spec: ParamSpec, maxOverride?: number): void {
-    // Core 가 외부 입력보다 프로필의 max tokens(=Stella Max Context)를 우선하므로,
-    // 슬라이더 상한 자체를 프로필 값으로 낮춰 실제 전송 시 에러/무음 클램프를 방지한다.
+    // 슬라이더 상한을 프로필 값으로 낮춰 이 모델에서 실제로 쓰일 값을 보여 준다. 저장값은 그대로 둔다 —
+    // 전송할 때 자르는 일은 planSessionRequest 가 한다(여기서 저장하면 공통값이 이 모델의 상한으로 깎인다).
     const effSpec: ParamSpec =
       maxOverride != null ? { ...spec, max: Math.min(spec.max, maxOverride) } : spec;
     const stored = this.params[spec.key];
     const isSet = stored != null;
     // fallback(미설정 표시값)도 프로필 상한을 넘으면 안 되므로 항상 effSpec 으로 클램프한다.
     const display = normalizeParamValue(isSet ? (stored as number) : spec.fallback, effSpec);
-    // 프로필 제한으로 저장값이 잘렸으면 조용히 재저장해 다음 전송부터 반영한다.
-    if (isSet && display !== stored) this.scheduleSave(spec.key, display);
 
     const row = renderSliderRow({
       parent: this.bodyEl,
@@ -222,11 +235,15 @@ export class ParamsSection {
       step: effSpec.step,
       value: display,
       unset: !isSet,
+      unsetValue: normalizeParamValue(spec.fallback, effSpec),
       format: (v) => formatValue(v, effSpec),
       normalize: (raw) => normalizeParamValue(raw, effSpec),
       onChange: (v) => {
         this.scheduleSave(spec.key, v);
-        // 슬라이더를 직접 움직인 경우에만 — 프로필 상한 보정(위 재저장)은 제외.
+        void this.plugin.noteManualSettingChange();
+      },
+      onUnset: () => {
+        this.scheduleSave(spec.key, undefined);
         void this.plugin.noteManualSettingChange();
       },
       onCommit: () => this.flush(),
@@ -244,9 +261,9 @@ export class ParamsSection {
     }
   }
 
-  private scheduleSave(key: keyof PromptPresetParams, value: number): void {
-    (this.params as any)[key] = value;
-    (this.pendingPatch as any)[key] = value;
+  private scheduleSave(key: keyof PromptPresetParams, value: number | undefined): void {
+    this.params[key] = value;
+    this.pendingPatch[key] = value;
     if (this.saveHandle != null) window.clearTimeout(this.saveHandle);
     this.saveHandle = window.setTimeout(() => {
       this.saveHandle = null;
@@ -258,25 +275,26 @@ export class ParamsSection {
     if (Object.keys(this.pendingPatch).length === 0) return;
     const patch = { ...this.pendingPatch };
     this.pendingPatch = {};
-    const snapshot = { ...this.params };
+    const sessionFile = this.activeSessionFile;
     console.log("[GGAI Stella] params persist", {
-      target: this.activeSessionFile ?? "PluginData.current",
+      target: sessionFile ?? "PluginData.current",
       patch,
-      paramsAtSave: snapshot,
     });
     try {
-      // 누적 patch 만 받아서, 활성 컨테이너의 기존 params 위에 머지하여 저장.
-      await this.plugin.patchActiveSettings(
-        { params: snapshot },
-        this.activeSessionFile
-      );
+      // 이번에 만진 항목만 보낸다 — 같은 파라미터를 그리는 다른 화면(리모컨 줄·설정 창)의 변경을 덮지 않는다.
+      await this.plugin.patchActiveSettings({ params: patch }, sessionFile, {
+        mergeGroups: true,
+      });
     } catch (err) {
       console.error("[GGAI Stella] 파라미터 저장 실패:", err);
       new Notice(
         `파라미터 저장 실패: ${err instanceof Error ? err.message : String(err)}`
       );
-      // 저장 실패한 patch 는 다음 차례에 재시도하도록 복원.
-      Object.assign(this.pendingPatch, patch);
+      // 저장 실패한 patch 는 다음 차례에 재시도하도록 복원. 그 사이에 새로 만진 항목은 새 값이 이긴다.
+      // 그 사이 세션이 바뀌었으면 버린다 — 복원하면 바뀐 세션에 저장된다.
+      if (sessionFile === this.activeSessionFile) {
+        this.pendingPatch = { ...patch, ...this.pendingPatch };
+      }
     }
   }
 }

@@ -46,7 +46,7 @@ export async function writeLorebook(
       ok: false,
       conflicted: "legacy-markdown",
       folder: baseFolder,
-      reason: "기존 마크다운 분해 폴더(_lorebook.md)가 존재합니다. 폴더를 옮기거나 이름을 바꾼 뒤 다시 임포트하세요.",
+      reason: "기존 마크다운 분해 폴더(_lorebook.md)가 존재합니다. 폴더를 옮기거나 이름을 바꾼 뒤 다시 가져오세요.",
     };
   }
 

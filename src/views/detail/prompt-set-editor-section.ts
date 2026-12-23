@@ -13,6 +13,7 @@ import { EditGuard } from "../edit-guard";
 import { renderEditableTitle, renderIconActionButton } from "../editor-cover";
 import { exportPromptPreset } from "../entity-actions";
 import { ConfirmModal } from "../modals";
+import { dropDeletedPromptItem, dropDeletedPromptItems } from "./remote-config";
 
 const SAVE_DEBOUNCE_MS = 400;
 
@@ -240,7 +241,7 @@ export class PromptSetEditorSection {
 
     if (item.kind === "marker") {
       const info = panel.createDiv({ cls: "ggai-prompt-edit-info" });
-      info.createSpan({ text: "marker 항목 — identifier: " });
+      info.createSpan({ text: "자동으로 채워지는 자리 — " });
       info.createEl("code", { text: item.identifier });
       if (item.identifier === "chatHistory") {
         this.appendHistoryRoleField(panel, item, idx);
@@ -307,7 +308,7 @@ export class PromptSetEditorSection {
     const row = panel.createDiv({ cls: "ggai-prompt-edit-row" });
     row.createSpan({
       cls: "ggai-prompt-edit-label",
-      text: "소설 본문 롤",
+      text: "본문을 보낼 역할",
     });
     const sel = row.createEl("select", { cls: "ggai-prompt-edit-select" });
     const current = item.historyRole ?? "assistant";
@@ -323,7 +324,7 @@ export class PromptSetEditorSection {
     );
     panel.createDiv({
       cls: "ggai-prompt-wrap-hint",
-      text: "소설모드에서만 적용 — 지금까지의 본문을 어느 역할로 보낼지. 챗 모드는 각 메시지가 제 역할대로 나가므로 영향 없습니다.",
+      text: "소설 세션에서 지금까지의 본문을 어느 역할로 보낼지 정합니다. 챗 세션에는 영향이 없습니다.",
     });
   }
 
@@ -339,7 +340,7 @@ export class PromptSetEditorSection {
     const head = row.createEl("label", { cls: "ggai-prompt-wrap-head" });
     const cb = head.createEl("input", { attr: { type: "checkbox" } });
     cb.checked = item.wrap !== undefined;
-    head.createSpan({ text: "본문 가공" });
+    head.createSpan({ text: "앞뒤에 글 덧붙이기" });
 
     const taWrap = row.createDiv({ cls: "ggai-prompt-wrap-body" });
     if (item.wrap === undefined) taWrap.addClass("is-hidden");
@@ -351,7 +352,7 @@ export class PromptSetEditorSection {
     ta.addEventListener("blur", () => void this.flushNow());
     taWrap.createDiv({
       cls: "ggai-prompt-wrap-hint",
-      text: `${macro} 자리에 이 항목 내용이 들어갑니다. 매크로를 지우면 내용이 맨 뒤에 붙습니다. 앞뒤 줄바꿈은 자동으로 넣지 않습니다.`,
+      text: `${macro} 자리에 이 항목의 내용이 들어가고, 지우면 맨 뒤에 붙습니다. 줄바꿈은 적은 대로만 들어갑니다.`,
     });
 
     cb.addEventListener("change", () => {
@@ -530,9 +531,10 @@ export class PromptSetEditorSection {
     arr.splice(idx, 1);
     this.expandedItemIds.delete(item.id);
     this.preset = { ...this.preset, prompts: arr };
-    await this.save();
+    const saved = await this.save();
     this.renderBody();
     this.refreshFoldBtn();
+    if (saved) await dropDeletedPromptItem(this.plugin, item.identifier);
   }
 
   private handleDeleteSet(): void {
@@ -551,6 +553,7 @@ export class PromptSetEditorSection {
             await this.plugin.store.deletePromptPreset(this.presetFile);
             new Notice(`프롬프트 세트 삭제: ${name}`);
             this.opts.onClose();
+            await dropDeletedPromptItems(this.plugin, preset.prompts.map((prompt) => prompt.identifier));
           } catch (err) {
             new Notice(
               `삭제 실패: ${err instanceof Error ? err.message : String(err)}`
@@ -582,18 +585,20 @@ export class PromptSetEditorSection {
     await this.save();
   }
 
-  /** 이 세트 파일에만 저장한다 — 활성 설정/세션에는 손대지 않는다. */
-  private async save(): Promise<void> {
-    if (!this.preset) return;
+  /** 이 세트 파일에만 저장한다 — 활성 설정/세션에는 손대지 않는다. 저장하지 못했으면 알리고 false. */
+  private async save(): Promise<boolean> {
+    if (!this.preset) return false;
     const preset = this.preset;
     try {
       await this.guard.runSave(() =>
         this.plugin.store.savePromptPreset(this.presetFile, preset)
       );
+      return true;
     } catch (err) {
       new Notice(
         `프롬프트 저장 실패: ${err instanceof Error ? err.message : String(err)}`
       );
+      return false;
     }
   }
 }

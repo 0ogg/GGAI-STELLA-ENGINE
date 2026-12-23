@@ -20,6 +20,7 @@ import type {
   StellaExtension,
 } from "../services/extension-registry";
 import { createSummarySettingsPanel } from "../views/detail/panels/summary-panel";
+import { isSummaryActive } from "../util/extension-gates";
 import {
   composeSummaryParts,
   composeSummaryPartsExcludingVisible,
@@ -69,12 +70,12 @@ function createSummaryExtension(): StellaExtension {
       input: ExtensionContextInput
     ): Promise<ContextContribution[]> {
       // 요약 사용이 꺼져 있으면 아무것도 기여하지 않는다 → {{summary}} 도 빈 값.
-      if (input.settings.summarize?.enabled !== true) return [];
+      if (!isSummaryActive(input.plugin, input.settings)) return [];
       const summaries = await promptSummaries(input);
 
       return summaryContributions(
         composeSummaryParts(input.session, summaries, input.leafId),
-        input.settings.summarize.splitPlacement === true
+        input.settings.summarize?.splitPlacement === true
       );
     },
 
@@ -87,8 +88,8 @@ function createSummaryExtension(): StellaExtension {
       input: ExtensionReviseInput
     ): Promise<ContextContribution[] | null> {
       const summarize = input.settings.summarize;
-      if (summarize?.enabled !== true) return null;
-      if (summarize.skipVisibleBody !== true) return null;
+      if (!isSummaryActive(input.plugin, input.settings)) return null;
+      if (summarize?.skipVisibleBody !== true) return null;
 
       // 살아남은 본문 구간의 시작 위치. 여유(10%)를 둬 경계에 걸친 앵커는 남긴다 —
       // 글자 수는 근사치라, 덜 빼는 쪽으로 틀리는 게 맞다.

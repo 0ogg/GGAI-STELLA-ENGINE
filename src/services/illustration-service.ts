@@ -68,7 +68,7 @@ export class IllustrationService {
       this.plugin.ai.getProfileById(ill.promptGenModelProfileId) ??
       this.plugin.ai.getDefaultGenerationProfile();
     if (!genProfile) {
-      return fail("삽화 프롬프트 생성 모델이 선택되어 있지 않습니다.");
+      return fail("지시문 작성 모델이 선택되어 있지 않습니다.");
     }
 
     const genPrompt = resolveMediaPrompt(
@@ -196,7 +196,7 @@ export class IllustrationService {
       this.plugin.ai.getProfileById(ill.promptGenModelProfileId) ??
       this.plugin.ai.getDefaultGenerationProfile();
     if (!genProfile) {
-      return { ok: false, error: "삽화 프롬프트 생성 모델이 없습니다." };
+      return { ok: false, error: "지시문 작성 모델이 없습니다." };
     }
     const genPrompt = resolveMediaPrompt(
       "illustrationPromptGen",

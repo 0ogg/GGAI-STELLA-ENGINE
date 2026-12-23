@@ -2,6 +2,7 @@ import { App, Modal, setIcon } from "obsidian";
 import type StellaEnginePlugin from "../main";
 import type { StellaSession } from "../types/session";
 import type { SessionListItem } from "../util/scan-sessions";
+import { isSummaryActive } from "../util/extension-gates";
 import { planChatEpisodeTail } from "../util/new-session";
 import {
   planEpisodeTail,
@@ -60,7 +61,7 @@ export class NextEpisodeModal extends Modal {
       .catch((): Awaited<ReturnType<typeof this.plugin.store.getSessions>> => []);
     const plan = resolveSeriesPlan(session, siblings);
     const settings = await this.plugin.resolveActiveSettings(this.sessionFile);
-    const summaryOn = settings.summarize?.enabled === true;
+    const summaryOn = isSummaryActive(this.plugin, settings);
 
     const { body, footerAux, footerMain } = createModalShell(this, "l");
     body.addClass("ggai-next-ep-body");

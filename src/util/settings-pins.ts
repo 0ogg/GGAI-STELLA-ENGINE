@@ -11,6 +11,7 @@
  */
 
 import { ACTIVE_SETTINGS_KEYS, type ActiveSettings } from "../types/preset";
+import type { PromptPresetParams } from "../types/prompt";
 
 type Bag = Record<string, unknown>;
 
@@ -18,6 +19,14 @@ type Bag = Record<string, unknown>;
 export const SETTING_GROUP_KEYS: readonly string[] = [
   "params", "translation", "illustration", "summarize", "lorebookPlus", "quickReply", "pro",
 ];
+
+/**
+ * 파라미터 묶음의 모든 항목. 프리셋째 고정은 "모델 기본값"(미설정)인 항목도 고정하는데,
+ * 미설정 항목은 어느 설정에도 나오지 않아 `settingLeafPaths` 만으로는 찾을 수 없다.
+ */
+const PARAM_LEAVES: Record<keyof PromptPresetParams, true> = {
+  temperature: true, topP: true, topK: true, minP: true, maxContext: true, maxOutputTokens: true,
+};
 
 const isGroupKey = (key: string): boolean => SETTING_GROUP_KEYS.includes(key);
 const isBag = (v: unknown): v is Bag => !!v && typeof v === "object" && !Array.isArray(v);
@@ -92,6 +101,31 @@ export function normalizeSettingPins(pins: unknown): string[] {
   return [...new Set(pins.filter((p): p is string => typeof p === "string" && p.length > 0))];
 }
 
+/**
+ * 핀을 푼 뒤의 핀 목록. 묶음 이름만 적은 경로를 풀면 그 묶음 전체(항목별 핀 포함)가 풀린다.
+ * 묶음 핀이 걸린 채 그 안의 항목 하나를 풀면, 묶음 핀을 항목별 핀으로 풀어 쓰고 그 항목만 뺀다 —
+ * 나머지 항목은 지금 세션 값 그대로 고정으로 남는다.
+ */
+export function releaseSettingPins(
+  pins: readonly string[],
+  release: readonly string[],
+  own: ActiveSettings,
+  common: ActiveSettings
+): string[] {
+  const out = new Set<string>();
+  for (const pin of pins) {
+    if (isGroupKey(pin) && release.some((path) => path.startsWith(`${pin}.`))) {
+      for (const path of settingLeafPaths(own, common)) {
+        if (path.startsWith(`${pin}.`)) out.add(path);
+      }
+      if (pin === "params") for (const key of Object.keys(PARAM_LEAVES)) out.add(`params.${key}`);
+    } else {
+      out.add(pin);
+    }
+  }
+  return [...out].filter((pin) => !isSettingPinned(release, pin));
+}
+
 /** 세션이 실제로 쓰는 값 — 핀이 꽂힌 항목은 세션 값, 나머지는 공통값. */
 export function overlayCommonSettings(
   own: ActiveSettings,
@@ -119,10 +153,12 @@ export function classifyLegacyPins(own: ActiveSettings, baseline: ActiveSettings
 /**
  * patch 가 실제로 바꾸는 항목들(경로 → 새 값).
  * patch 의 낱개 키는 undefined 면 건드리지 않고, 묶음 키는 통째 교체다(빠진 항목 = 지우기).
+ * `mergeGroups` 면 묶음 키도 적힌 항목만 바꾼다 — 빠진 항목은 그대로 두고, undefined 를 적은 항목은 지운다.
  */
 export function changedSettingLeaves(
   base: ActiveSettings,
-  patch: Partial<ActiveSettings>
+  patch: Partial<ActiveSettings>,
+  opts: { mergeGroups?: boolean } = {}
 ): Map<string, unknown> {
   const out = new Map<string, unknown>();
   const bag = patch as Bag;
@@ -135,7 +171,7 @@ export function changedSettingLeaves(
     }
     const before = (base as Bag)[key];
     const subs = new Set<string>([
-      ...(isBag(before) ? Object.keys(before) : []),
+      ...(isBag(before) && !opts.mergeGroups ? Object.keys(before) : []),
       ...(isBag(next) ? Object.keys(next) : []),
     ]);
     for (const sub of subs) {

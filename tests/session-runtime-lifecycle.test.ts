@@ -436,6 +436,18 @@ async function main() {
     assert.equal(loaded.meta.params.temperature, 0.7);
     assert.equal(JSON.parse(legacy.vault.texts.get(path)!).meta.modelProfileId, "own-model", `${via}: following never writes the file`);
   }
+  // 세션이 하나도 없어도 공통값 변경은 구독자에게 닿는다.
+  {
+    const empty = await fixture();
+    empty.store.setSessionSettingsSource(() => ({ common: { modelProfileId: "a" } }));
+    notifications.length = 0;
+    empty.store.syncCommonSettings({ origin: "me" });
+    assert.equal(notifications.length, 1);
+    const [name, detail] = notifications[0] as [string, any];
+    assert.equal(name, "common-settings-changed");
+    assert.equal(detail.origin, "me");
+    assert.deepEqual([...detail.kinds], ["settings"]);
+  }
   console.log("session-runtime-lifecycle: load/refresh races, identity, rename/move failures, retries, copy and terminal deletion passed");
 }
 void main().catch((error) => { console.error(error); process.exitCode = 1; });

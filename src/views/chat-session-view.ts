@@ -85,6 +85,7 @@ import { applyMacros, type MacroContext } from "../util/macros";
 import { REGEX_PLACEMENT, type RegexScript } from "../types/regex";
 import { getRegexedString } from "../util/regex-engine";
 import { readScenarioRegexScripts } from "../util/regex-scripts";
+import { isBidirectionalActive, isIllustrationActive, isRegexActive, isTranslationActive } from "../util/extension-gates";
 import { listParagraphRanges } from "../util/paragraph-regen";
 import { attachLongPress } from "../util/long-press";
 import { SessionTopBar, type TopBarButtonSpec } from "./session-top-bar";
@@ -501,13 +502,14 @@ export class ChatSessionView extends ItemView {
           if (file !== this.sessionFile) return;
           if (detail?.origin === this.storeOrigin) return; // 자기 저장 에코
           if (this.guard.isSavingSelf) return;
-          if (this.generation) return; // 생성 중 외부 변경은 생성 종료 후 재로드
           if (detail?.kinds?.every((k) => k === "settings")) {
-            // 활성 설정만 바뀜 (프리셋/모델/미디어 토글 등) — 말풍선 불변.
-            // 세션 객체는 store 캐시 공유라 이미 최신, 하단 막대 상태만 동기화.
+            // 활성 설정만 바뀜 (프리셋/모델/미디어 토글 등) — 본문을 다시 읽지 않는다.
+            // 세션 객체는 store 캐시 공유라 이미 최신, 하단 막대 상태와 번역 보기만 동기화.
             this.updateToolbar();
+            runWhenImeIdle(() => void this.syncTranslationView());
             return;
           }
+          if (this.generation) return; // 생성 중 외부 변경은 생성 종료 후 재로드
           runWhenImeIdle(() => void this.reloadFromStore());
         }
       )
@@ -533,6 +535,7 @@ export class ChatSessionView extends ItemView {
         // 꺼진 확장의 버튼은 줄에서 빠지고, 켜면 원래 자리로 돌아온다.
         this.bottomBar?.render();
         this.updateToolbar();
+        if (id === "stella:translation") runWhenImeIdle(() => void this.syncTranslationView());
         if (id === "stella:helper-runtime") {
           this.helperRuntime.dispose(); this.helperRuntime = new HelperRuntime();
         }
@@ -580,7 +583,7 @@ export class ChatSessionView extends ItemView {
           if (detail?.origin === this.storeOrigin) return; // 자기 저장 에코
           void this.store.getSessionTranslations(file).then((t) => {
             this.translations = t;
-            this.translationViewActive = t.displayMode === "translation";
+            this.translationViewActive = this.resolveTranslationView();
             runWhenImeIdle(() => {
               this.renderMessages();
               this.updateViewToggleBtn();
@@ -678,7 +681,7 @@ export class ChatSessionView extends ItemView {
     this.illustrations = addons.illustrations;
     this.setNotes(addons.notes);
     this.nodeMeta = addons.nodeMeta;
-    this.translationViewActive = this.translations?.displayMode === "translation";
+    this.translationViewActive = this.resolveTranslationView();
     this.viewStyle = this.plugin.getViewStyle();
     await this.refreshMacroContext();
   }
@@ -809,7 +812,7 @@ export class ChatSessionView extends ItemView {
    */
   private displayRegexText(text: string, index: number): string {
     // 정규식 후처리 확장이 꺼져 있으면 표시 치환도 하지 않는다(완전 비활성화).
-    if (!this.plugin.isExtensionEnabled("stella:regex")) return text;
+    if (!isRegexActive(this.plugin)) return text;
     const scripts = this.displayRegexScripts();
     const msg = this.messages[index];
     if (scripts.length === 0 || !msg || !text) return text;
@@ -1400,15 +1403,13 @@ export class ChatSessionView extends ItemView {
    * 확장이 꺼져 있으면 무조건 숨긴다.
    */
   private updateViewToggleBtn(): void {
-    const translationOn =
-      this.plugin.isExtensionEnabled("stella:translation") &&
-      this.session?.meta.translation?.enabled === true;
+    const translationOn = isTranslationActive(this.plugin, this.session?.meta);
     if (this.viewToggleBtn) {
       this.viewToggleBtn.toggleClass("is-hidden", !translationOn);
       this.viewToggleBtn.toggleClass("is-active", this.translationViewActive);
     }
     if (this.galleryToolBtn) {
-      const illustrationOn = this.session?.meta.illustration?.enabled === true;
+      const illustrationOn = isIllustrationActive(this.plugin, this.session?.meta);
       const hasImages = Object.keys(this.illustrations?.nodes ?? {}).length > 0;
       this.galleryToolBtn.toggleClass(
         "is-hidden",
@@ -2040,7 +2041,7 @@ export class ChatSessionView extends ItemView {
         sync: (btn) => {
           const t = this.session?.meta.translation;
           btn.disabled =
-            this.generation != null || this.translating || t?.enabled !== true;
+            this.generation != null || this.translating || !isTranslationActive(this.plugin, this.session?.meta);
           btn.toggleClass("is-auto-on", t?.auto === true);
           btn.toggleClass("is-busy", this.translating);
           btn.setAttr(
@@ -2061,7 +2062,7 @@ export class ChatSessionView extends ItemView {
         sync: (btn) => {
           const i = this.session?.meta.illustration;
           btn.disabled =
-            this.generation != null || this.illustrating || i?.enabled !== true;
+            this.generation != null || this.illustrating || !isIllustrationActive(this.plugin, this.session?.meta);
           btn.toggleClass("is-auto-on", i?.auto === true);
           btn.toggleClass("is-busy", this.illustrating);
           btn.setAttr("aria-label", "삽화 (꾹: 자동 삽화 on/off)");
@@ -2186,7 +2187,7 @@ export class ChatSessionView extends ItemView {
   private async handleAutoTranslateToggle(): Promise<void> {
     if (!this.session || !this.sessionFile) return;
     const current = this.session.meta.translation ?? {};
-    if (current.enabled !== true) return;
+    if (!isTranslationActive(this.plugin, this.session.meta)) return;
     const translation = { ...current, auto: current.auto !== true };
     this.store.patchSessionControls(this.session, { translation });
     this.updateToolbar();
@@ -2234,7 +2235,7 @@ export class ChatSessionView extends ItemView {
   private async handleAutoIllustrateToggle(): Promise<void> {
     if (!this.session || !this.sessionFile) return;
     const current = this.session.meta.illustration ?? {};
-    if (current.enabled !== true) return;
+    if (!isIllustrationActive(this.plugin, this.session.meta)) return;
     const illustration = { ...current, auto: current.auto !== true };
     this.store.patchSessionControls(this.session, { illustration });
     this.updateToolbar();
@@ -2513,6 +2514,33 @@ export class ChatSessionView extends ItemView {
     }
   }
 
+  /**
+   * 지금 보여 줄 보기 — 저장된 보기(displayMode)가 번역이어도 번역이 꺼져 있으면 원문이다.
+   * 저장값은 건드리지 않아, 번역을 다시 켜면 보던 보기로 돌아온다.
+   */
+  private resolveTranslationView(): boolean {
+    return (
+      isTranslationActive(this.plugin, this.session?.meta) &&
+      this.translations?.displayMode === "translation"
+    );
+  }
+
+  /** 번역 사용/확장 켜짐이 바뀌었을 때 보기를 맞춘다 (바뀐 게 없으면 아무것도 하지 않는다). */
+  private async syncTranslationView(): Promise<void> {
+    if (this.resolveTranslationView() === this.translationViewActive) return;
+    try {
+      // 열려 있던 수정칸은 보기 전환 버튼과 같이 확정하고 닫는다. 설정을 바꾼 것뿐이라 AI 는 부르지 않는다.
+      await this.flushPendingEdits({ convert: false });
+    } catch (err) {
+      new Notice("번역 보기 전환 실패: " + (err instanceof Error ? err.message : String(err)));
+      return;
+    }
+    if (this.closed) return;
+    this.translationViewActive = this.resolveTranslationView();
+    this.updateViewToggleBtn();
+    this.renderMessages();
+  }
+
   /** 원문↔번역 보기 토글 — displayMode 는 translations.json 에 세션별 영속. */
   private async setTranslationView(active: boolean): Promise<void> {
     if (!this.sessionFile) return;
@@ -2523,7 +2551,7 @@ export class ChatSessionView extends ItemView {
       const translations = await this.store.getSessionTranslations(this.sessionFile);
       this.store.requireTranslationCommand(this.sessionFile, translations, { operations: [{ type: "display", mode: active ? "translation" : "source" }] });
       this.translations = translations;
-      this.translationViewActive = active;
+      this.translationViewActive = this.resolveTranslationView();
       await this.store.saveSessionTranslations(this.sessionFile, translations, {
         origin: this.storeOrigin,
       });
@@ -3356,7 +3384,7 @@ export class ChatSessionView extends ItemView {
   // (convertAndSplice, replace op)를 그대로 쓴다. 상세는 `양방향 번역 스펙.md` §2.5.
 
   private bidirectional(): boolean {
-    return this.session?.meta.translation?.bidirectional === true;
+    return isBidirectionalActive(this.plugin, this.session?.meta);
   }
 
   private scheduleBidiReflect(): void {
@@ -3758,7 +3786,7 @@ export class ChatSessionView extends ItemView {
     // 양방향 번역 — 내 언어로 친 메시지를 스토리 원문 언어로 변환해 저장한다.
     // 실패/취소 시 전송하지 않고 입력창의 원문을 그대로 남긴다 (조용한 유실 금지).
     let messageText = text;
-    if (text && this.session.meta.translation?.bidirectional === true) {
+    if (text && this.bidirectional()) {
       if (this.bidiSending) return; // 변환 대기 중 재전송 방지 (더블 클릭/Enter)
       this.bidiSending = true;
       let conv;

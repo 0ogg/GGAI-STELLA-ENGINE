@@ -53,10 +53,16 @@ import { registerNotificationExtension } from "./extensions/notification-extensi
 import { StellaStore } from "./state/store";
 import { StellaSettingTab, type StellaSettingsTarget } from "./settings/settings-tab";
 import { REMOTE_CHANGED } from "./views/detail/remote-config";
+import { migrateRemoteItemIds } from "./util/remote-item-ids";
 import { syncRemoteStars } from "./views/detail/remote-star";
 import { createRegexSettingsPanel } from "./views/detail/panels/regex-panel";
 import { createLorebookPlusSettingsPanel } from "./views/detail/panels/lorebook-plus-panel";
-import type { ActiveSettings, MediaPromptLibrary, StellaPreset } from "./types/preset";
+import type {
+  ActiveSettings,
+  ActiveSettingsPatch,
+  MediaPromptLibrary,
+  StellaPreset,
+} from "./types/preset";
 import type { RegexExtensionTarget, RegexScript } from "./types/regex";
 import type { StellaUserProfile } from "./types/user";
 import { ACTIVE_SETTINGS_KEYS, copyActiveSettingValue, presetToActiveSettings } from "./types/preset";
@@ -67,6 +73,7 @@ import {
   normalizeSettingPins,
   pickActiveSettings,
   readSettingLeaf,
+  releaseSettingPins,
   writeSettingLeaf,
 } from "./util/settings-pins";
 import {
@@ -142,8 +149,11 @@ export interface StellaPluginData {
    * 이 값과 다른 항목만 고정된 것으로 분류된다. 한 번 적고 바꾸지 않는다.
    */
   settingsPinBaseline?: ActiveSettings;
-  /** 설정 리모컨 — 별을 찍어 올린 항목 id(순서 = 표시 순서). 없으면 기본 구성. */
-  remote?: { items?: string[] };
+  /**
+   * 설정 리모컨 — items 는 별을 찍어 올린 항목 id(순서 = 표시 순서, 없으면 기본 구성),
+   * labels 는 올린 항목의 보이는 이름(항목 id → 이름) — 지금 쓸 수 없는 항목을 그 이름으로 보여 준다.
+   */
+  remote?: { items?: string[]; labels?: Record<string, string> };
   mediaPrompts?: MediaPromptLibrary;
   /** 챗 첨부 이미지 반응 프롬프트. 미지정이면 내장 영어 기본값. */
   chatImageReactionPromptId?: string;
@@ -367,13 +377,25 @@ export default class StellaEnginePlugin extends Plugin {
   async onload(): Promise<void> {
     // 0. 영속 데이터
     this.data = ((await this.loadData()) as StellaPluginData) ?? {};
+    // 저장된 데이터가 전혀 없으면 처음 설치한 상태 — 최초 1회 온보딩(대시보드 자동 오픈) 트리거.
+    // 아래 데이터 옮기기가 값을 채우기 전에 판정해야 한다.
+    const isFreshInstall = Object.keys(this.data).length === 0;
     // 공통값·세션 고정(설정 스펙.md) — 넘어온 시점의 공통값을 한 번 적어 둔다.
+    let migrated = false;
     if (this.data.settingsPinBaseline === undefined) {
       this.data.settingsPinBaseline = pickActiveSettings(this.data.current);
-      await this.saveData(this.data);
+      migrated = true;
     }
-    // 저장된 데이터가 전혀 없으면 처음 설치한 상태 — 최초 1회 온보딩(대시보드 자동 오픈) 트리거.
-    const isFreshInstall = Object.keys(this.data).length === 0;
+    // 설정 패널이 나뉘어 자리가 바뀐 줄 — 올려 둔 별이 이어지게 항목 id 를 옮긴다.
+    const remoteItems = this.data.remote?.items;
+    if (Array.isArray(remoteItems)) {
+      const items = migrateRemoteItemIds(remoteItems);
+      if (items !== remoteItems) {
+        this.data.remote = { ...this.data.remote, items };
+        migrated = true;
+      }
+    }
+    if (migrated) await this.saveData(this.data);
     this.applyToolbarBottomGap();
 
     // 1. 기본 폴더
@@ -1066,29 +1088,39 @@ export default class StellaEnginePlugin extends Plugin {
   /**
    * 활성 설정 부분 갱신 (낱개 키는 undefined 면 건드리지 않고, 묶음 키는 통째 교체).
    *
+   * 설정 화면처럼 항목 하나를 바꾸는 쪽은 opts.mergeGroups 로 바꾼 항목만 넘긴다(적지 않은 항목은 그대로,
+   * undefined 를 적은 항목은 지우기). 그릴 때 받은 묶음 사본을 통째로 넘기면 그 사이의 다른 변경을 되돌린다.
+   * 지금 값을 보고 정해야 하면 patch 를 함수로 넘긴다 — 저장하는 순간의 최신 값을 받는다.
+   *
    * 값은 공통 하나(`PluginData.current`)다 — 바뀐 항목은 공통값에 쓰고, 메모리에 올라온 모든
    * 세션이 따라온다. 대상 세션에 고정(핀)된 항목만 그 세션에만 쓴다 (설정 스펙.md).
    * 값이 실제로 바뀔 때만 저장·방송한다 (no-op 저장이 전 뷰 재렌더를 유발하던 문제).
    * opts.origin 은 발신 뷰 토큰 — session-changed 에 실려 자기 에코 구분에 쓰인다.
+   * 세션 파일을 읽지 못해 값을 버렸으면 사용자에게 알리고 false 를 돌려준다.
    */
   async patchActiveSettings(
-    patch: Partial<ActiveSettings>,
+    patchOrPlan: ActiveSettingsPatch,
     sessionFile: string | null,
-    opts?: { origin?: string }
-  ): Promise<void> {
+    opts?: { origin?: string; mergeGroups?: boolean }
+  ): Promise<boolean> {
     const session = sessionFile ? await this.store.getSession(sessionFile) : null;
-    if (sessionFile && !session) return;
+    if (sessionFile && !session) {
+      new Notice("세션 파일을 읽지 못해 방금 바꾼 설정이 저장되지 않았습니다.");
+      return false;
+    }
     // 여기부터 파일 저장 전까지는 기다림 없이 한 번에 한다 — 메모리의 공통값과 세션을 같은 순간에 바꾼다.
     // 사이에 기다림이 끼면, 저장이 겹칠 때(슬라이더를 끄는 중) 늦게 도착한 옛 공통값이 세션의 새 값을 되돌린다.
     const common = this.data.current ?? {};
-    const commonChanges = changedSettingLeaves(common, patch);
+    const own = session ? pickActiveSettings(session.meta) : common;
+    const patch = typeof patchOrPlan === "function" ? patchOrPlan(own) : patchOrPlan;
+    const commonChanges = changedSettingLeaves(common, patch, opts);
     let sessionChanged = false;
     if (session) {
       const pins = session.meta.pinnedSettings;
       for (const path of [...commonChanges.keys()]) {
         if (isSettingPinned(pins, path)) commonChanges.delete(path);
       }
-      const sessionChanges = changedSettingLeaves(pickActiveSettings(session.meta), patch);
+      const sessionChanges = changedSettingLeaves(own, patch, opts);
       if (sessionChanges.size > 0) {
         this.store.writeSessionSettingLeaves(session, sessionChanges);
         sessionChanged = true;
@@ -1109,6 +1141,7 @@ export default class StellaEnginePlugin extends Plugin {
       });
     }
     if (commonChanges.size > 0) await this.savePluginData({});
+    return true;
   }
 
   /** 이 세션에서 주어진 설정 항목이 모두 고정(핀)돼 있는가. */
@@ -1121,27 +1154,27 @@ export default class StellaEnginePlugin extends Plugin {
 
   /**
    * 설정 항목을 이 세션에 고정하거나(지금 값 그대로) 고정을 푼다(공통값으로 돌아간다).
-   * 묶음 이름만 적은 경로(`params`)는 그 묶음 전체다.
+   * 묶음 이름만 적은 경로(`params`)는 그 묶음 전체다. 묶음째 고정한 뒤 항목 하나를 풀면 그 항목만 풀린다.
+   * 세션 파일을 읽지 못했으면 사용자에게 알리고 false 를 돌려준다.
    */
   async setSettingPinned(
     sessionFile: string,
     paths: readonly string[],
     pinned: boolean
-  ): Promise<void> {
+  ): Promise<boolean> {
     const session = await this.store.getSession(sessionFile);
-    if (!session) return;
-    const before = normalizeSettingPins(session.meta.pinnedSettings);
-    let next: string[];
-    if (pinned) {
-      next = [...new Set([...before, ...paths])];
-    } else {
-      // 묶음 전체 핀이 걸려 있으면 그 묶음 안의 항목 하나만 풀 수 없다 — 묶음 핀을 함께 푼다.
-      const groups = new Set(paths.map((path) => path.split(".")[0]));
-      next = before.filter((pin) => !paths.includes(pin) && !(groups.has(pin) && !pin.includes(".")));
+    if (!session) {
+      new Notice("세션 파일을 읽지 못해 고정 상태가 저장되지 않았습니다.");
+      return false;
     }
-    if (next.length === before.length && next.every((pin) => before.includes(pin))) return;
+    const before = normalizeSettingPins(session.meta.pinnedSettings);
+    const next = pinned
+      ? [...new Set([...before, ...paths])]
+      : releaseSettingPins(before, paths, pickActiveSettings(session.meta), this.data.current ?? {});
+    if (next.length === before.length && next.every((pin) => before.includes(pin))) return true;
     this.store.setSessionSettingPins(session, next);
     await this.store.saveSession(sessionFile, session, { kinds: ["settings"] });
+    return true;
   }
 
   /**
@@ -1166,7 +1199,7 @@ export default class StellaEnginePlugin extends Plugin {
     if (dead.length === 0) return;
     // 글 모델을 풀 때는 그 모델에 딸린 전송 형식도 함께 공통값으로 돌린다.
     const release = dead.includes("modelProfileId") ? [...dead, "naiFormat"] : dead;
-    await this.setSettingPinned(sessionFile, release, false);
+    if (!(await this.setSettingPinned(sessionFile, release, false))) return;
     new Notice("이 세션에 고정해 둔 모델이 없어져서 공통 설정으로 돌아갑니다.");
   }
 
@@ -1213,25 +1246,25 @@ export default class StellaEnginePlugin extends Plugin {
       id: "stella:translation",
       name: "번역",
       icon: "languages",
-      desc: "AI 응답을 번역해 보여줍니다.",
+      desc: "AI 응답을 번역해 보여 줍니다.",
     },
     {
       id: "stella:illustration",
       name: "삽화",
       icon: "image",
-      desc: "장면을 이미지로 그립니다. 꺼도 이미 그린 이미지는 남습니다.",
+      desc: "장면을 그림으로 그립니다. 꺼도 이미 그린 그림은 남습니다.",
     },
     {
       id: "stella:summary",
       name: "자동 요약",
       icon: "file-text",
-      desc: "길어진 세션을 자동으로 요약해 문맥에 넣습니다.",
+      desc: "길어진 이야기를 요약해 AI가 앞 내용을 잊지 않게 합니다.",
     },
     {
       id: "stella:notification",
       name: "응답 알림",
       icon: "bell",
-      desc: "보고 있지 않은 세션에 응답이 도착하면 소리·진동·푸시로 알립니다.",
+      desc: "보고 있지 않은 세션에 응답이 오면 소리·진동·푸시로 알립니다.",
     },
     {
       id: "stella:phone",
@@ -1241,57 +1274,57 @@ export default class StellaEnginePlugin extends Plugin {
     },
     {
       id: "stella:lorebook-gen",
-      name: "로어북 자동 생성",
+      name: "로어북 자동 기록",
       icon: "book-plus",
-      desc: "진행하며 새로 나온 설정을 로어북에 자동으로 기록합니다.",
+      desc: "새로 나온 인물·사건을 로어북에 자동으로 적어 둡니다.",
     },
     {
       id: "stella:regex",
-      name: "정규식 후처리",
+      name: "정규식 치환",
       icon: "regex",
-      desc: "전송 직전 본문을 정규식으로 치환합니다.",
+      desc: "주고받는 글과 번역문·삽화 지시문을 정규식 규칙으로 바꿉니다.",
     },
     {
       id: "stella:lorebook-plus",
-      name: "로어북 확장 매칭",
+      name: "로어북 AI 선택",
       icon: "book-open-check",
-      desc: "AI가 상황에 맞는 로어북 항목을 골라 넣습니다.",
+      desc: "AI가 지금 상황에 맞는 로어북 항목을 골라 넣습니다.",
     },
     {
       id: "stella:variables",
       name: "변수",
       icon: "variable",
-      desc: "게임형 카드가 기억하는 값(애정도·소지금·시스템 토글)을 관리합니다. 끄면 가지별 되돌리기도 멈춥니다.",
+      desc: "게임형 카드가 기억하는 값(애정도·소지금 등)을 보고 고칩니다. 끄면 가지별 되돌리기도 멈춥니다.",
     },
     {
       id: "stella:lorebook-template",
       name: "로어북 조건",
       icon: "split",
-      desc: "값에 따라 로어북 항목의 일부만 프롬프트에 넣습니다(성장 단계별 설명, 시스템 on/off 등). 끄면 항목 내용이 조건 없이 통째로 들어갑니다.",
+      desc: "값에 따라 로어북 항목의 일부만 넣습니다(성장 단계별 설명 등). 끄면 항목 내용이 통째로 들어갑니다.",
     },
     {
       id: "stella:repetition",
       name: "반복 표현",
       icon: "repeat",
-      desc: "최근 진행분에서 AI가 되풀이한 표현을 세어 다음 생성 때 피하라고 알려줍니다(AI를 따로 부르지 않습니다).",
+      desc: "AI가 되풀이한 표현을 세어 다음 생성 때 피하게 합니다.",
     },
     {
       id: "stella:card-display",
       name: "카드 화면 표시",
       icon: "layout-dashboard",
-      desc: "카드가 낸 상태창·표를 채팅 말풍선에 화면으로 그립니다(스크립트는 실행하지 않습니다). 캐릭터 이미지 에셋은 별도 기능에서 켭니다.",
+      desc: "카드가 만든 상태창·표를 말풍선에 그립니다. 스크립트는 실행하지 않습니다.",
     },
     {
       id: "stella:character-assets",
       name: "캐릭터 에셋",
       icon: "images",
-      desc: "실리태번 캐릭터 에셋 ZIP을 시나리오에 가져오고 {{img::파일명}} 태그를 채팅에 표시합니다. 켜면 대시보드 시나리오 상세에 에셋 임포트가 나타납니다.",
+      desc: "실리태번 캐릭터 에셋 ZIP을 가져와 {{img::파일명}} 자리에 그림을 표시합니다. 켜면 대시보드의 시나리오 상세에서 가져올 수 있습니다.",
     },
     {
       id: "stella:helper-runtime",
-      name: "Helper 실행 화면",
+      name: "카드 스크립트 실행",
       icon: "square-code",
-      desc: "채팅의 HTML 코드블록을 격리된 화면에서 실행하고 triggerSlash로 QR 명령을 연결합니다. JavaScript가 실행되며 전체 Tavern Helper API 호환은 아직 아닙니다.",
+      desc: "채팅 속 HTML·스크립트를 격리된 화면에서 실행하고, 빠른 답장 명령도 부를 수 있게 합니다. JavaScript가 실행되며, Tavern Helper 전체 호환은 아직 아닙니다.",
     },
   ];
 
@@ -1364,12 +1397,10 @@ export default class StellaEnginePlugin extends Plugin {
       this.isExtensionEnabled("stella:regex"),
       () => this.registerSettingsPanel(createRegexSettingsPanel())
     );
-    // 로어북 확장 패널은 AI 매칭 + 자동 생성 설정을 함께 담는다 — 둘 중 하나라도
-    // 켜져 있으면 설정에 접근할 수 있게 보여준다. AI 매칭 동작은 planSessionRequest 게이트.
+    // 로어북 AI 선택 설정 — AI 매칭 동작은 planSessionRequest 게이트.
     this.syncExtensionResource(
-      "stella:lorebook-plus-panel",
-      this.isExtensionEnabled("stella:lorebook-plus") ||
-        this.isExtensionEnabled("stella:lorebook-gen"),
+      "stella:lorebook-plus",
+      this.isExtensionEnabled("stella:lorebook-plus"),
       () => this.registerSettingsPanel(createLorebookPlusSettingsPanel())
     );
     // 게임형 카드 변수 — 값 반영(가지 되짚기/전역)은 planSessionRequest 가 같은 id 로 게이트.
@@ -1419,12 +1450,17 @@ export default class StellaEnginePlugin extends Plugin {
       const profile = this.ai.getProfileById(preset.modelProfileId);
       if (profile) patch.naiFormat = MODEL_KIND_DEFAULTS[profile.kind].naiFormat;
     }
-    await this.patchActiveSettings(patch, sessionFile);
+    if (!(await this.patchActiveSettings(patch, sessionFile))) return;
     // 사용자가 직접 고른 설정 — 랜덤 순환이 켜져 있어도 다음 1회 생성은 이대로.
     this.notePresetRotationManualChoice();
-    if (!opts?.silent) {
-      await this.savePluginData({ lastActivePresetId: preset.id });
-    }
+    if (!opts?.silent) await this.setActivePresetMark(preset.id);
+  }
+
+  /** 프리셋 "선택됨" 표시를 저장한 뒤, 프리셋 알약이 떠 있는 모든 화면에 알린다. */
+  async setActivePresetMark(presetId: string | undefined): Promise<void> {
+    if (this.data.lastActivePresetId === presetId) return;
+    await this.savePluginData({ lastActivePresetId: presetId });
+    this.store.trigger("presets-changed");
   }
 
   /** 사용자가 프리셋/모델을 직접 고른 직후 — 다음 1회 생성은 순환을 건너뛴다. */
@@ -1441,9 +1477,7 @@ export default class StellaEnginePlugin extends Plugin {
    */
   async noteManualSettingChange(): Promise<void> {
     this.notePresetRotationManualChoice();
-    if (this.data.lastActivePresetId === undefined) return;
-    await this.savePluginData({ lastActivePresetId: undefined });
-    this.store.trigger("presets-changed");
+    await this.setActivePresetMark(undefined);
   }
 
   /**

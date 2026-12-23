@@ -1,5 +1,6 @@
 import { type EventRef, Notice, setIcon } from "obsidian";
 import type { SettingsPanel, SettingsPanelContext } from "../../../services/settings-panel-registry";
+import type { StellaStore } from "../../../state/store";
 import type { SummaryActiveSettings } from "../../../types/preset";
 import { getDefaultPrompts } from "../../../util/default-media-prompts";
 import {
@@ -18,12 +19,27 @@ import {
  * `plugin.registerSettingsPanel(...)` 을 부르는 예시이기도 하다 (`확장 패널 스펙.md` 참고).
  */
 export function createSummarySettingsPanel(): SettingsPanel {
-  // 패널 객체는 플러그인 생애에 한 번만 만들어진다 — 렌더마다 이전 구독을 해제하고
-  // 다시 걸어 리스너가 하나만 살아 있게 한다 (summary-running-changed 실시간 반영).
-  let runningRef: EventRef | null = null;
+  // 같은 패널이 여러 화면에 그려질 수 있어, 진행 표시는 그려진 화면마다 따로 받는다. 이벤트 구독은
+  // 표시할 화면이 있는 동안 하나만 두고, 화면에서 사라진 것은 다음에 그리거나 알림이 올 때 버린다.
+  const views = new Set<RunningView>();
+  let runningRef: { store: StellaStore; ref: EventRef } | null = null;
+  const pruneViews = () => {
+    for (const view of views) if (!view.el.isConnected) views.delete(view);
+    if (views.size > 0 || !runningRef) return;
+    runningRef.store.offref(runningRef.ref);
+    runningRef = null;
+  };
+  const syncViews = () => {
+    pruneViews();
+    for (const view of views) view.sync();
+  };
+  const showProgress = (text: string) => {
+    pruneViews();
+    for (const view of views) view.showProgress(text);
+  };
   return {
     id: "stella:summary",
-    title: "요약 설정",
+    title: "요약",
     order: 2, // 번역(0)/삽화(1) 다음 — 구 미디어 영역과 같은 순서.
     render(body, ctx) {
       const { plugin, settings } = ctx;
@@ -39,18 +55,18 @@ export function createSummarySettingsPanel(): SettingsPanel {
       renderMediaModelPicker({
         plugin,
         parent: body,
-        label: "모델",
+        label: "요약 모델",
         setting: "summarize.modelProfileId",
         profiles: plugin.ai.listGenerationProfiles(),
         activeId: settings.summarize?.modelProfileId,
         onSelect: (modelProfileId) => void patchSummarize(ctx, { modelProfileId }),
-        emptyText: "Core 텍스트 모델이 없습니다.",
+        emptyText: "GGAI Core에 등록된 글 모델이 없습니다.",
       });
 
       renderMediaPromptPicker({
         plugin,
         parent: body,
-        label: "프롬프트",
+        label: "요약 프롬프트",
         setting: "summarize.promptId",
         bucket: "summary",
         activeId: settings.summarize?.promptId,
@@ -68,7 +84,8 @@ export function createSummarySettingsPanel(): SettingsPanel {
       // 요약 주기 — 마지막 요약 이후 AI 생성이 이 횟수만큼 쌓이면 자동 요약.
       renderNumberRow({
         parent: body,
-        label: "요약 주기(생성 횟수)",
+        label: "요약 주기",
+        desc: "AI가 몇 번 쓸 때마다 요약할지",
         setting: "summarize.threshold",
         value: settings.summarize?.threshold ?? DEFAULT_SUMMARY_THRESHOLD,
         fallback: DEFAULT_SUMMARY_THRESHOLD,
@@ -78,11 +95,12 @@ export function createSummarySettingsPanel(): SettingsPanel {
         onChange: (threshold) => void patchSummarize(ctx, { threshold }),
       });
 
-      // 원본 유지 개수 — 최근 이만큼의 사건 조각만 그대로 두고 그 앞은 자동 압축.
+      // 그대로 둘 요약 수 — 최근 이만큼의 사건 조각만 그대로 두고 그 앞은 자동 압축.
       // 0 = 개수 기준 압축 안 함.
       renderNumberRow({
         parent: body,
-        label: "원본 유지 개수(그 앞은 자동 압축, 0=안 함)",
+        label: "그대로 둘 요약 수",
+        desc: "최근 요약 몇 개는 그대로 두고 그보다 오래된 것은 줄입니다. 0 = 개수로는 줄이지 않음",
         setting: "summarize.keepRecent",
         value: settings.summarize?.keepRecent ?? DEFAULT_SUMMARY_KEEP_RECENT,
         fallback: DEFAULT_SUMMARY_KEEP_RECENT,
@@ -92,11 +110,12 @@ export function createSummarySettingsPanel(): SettingsPanel {
         onChange: (keepRecent) => void patchSummarize(ctx, { keepRecent }),
       });
 
-      // 요약 최대 토큰 — 누적 요약이 이 토큰을 넘으면 오래된 상위 절반을 압축.
+      // 요약 길이 상한 — 누적 요약이 이 토큰을 넘으면 오래된 상위 절반을 압축.
       // 0 = 압축 안 함.
       renderNumberRow({
         parent: body,
-        label: "요약 최대 토큰(넘으면 압축, 0=안 함)",
+        label: "요약 길이 상한",
+        desc: "요약이 이 토큰 수를 넘으면 오래된 쪽을 줄입니다. 0 = 길이로는 줄이지 않음",
         setting: "summarize.maxTokens",
         value: settings.summarize?.maxTokens ?? 0,
         fallback: 0,
@@ -109,7 +128,8 @@ export function createSummarySettingsPanel(): SettingsPanel {
       // 나눠 배치 — 지난 이야기는 본문 앞, 현재 상황만 본문 끝 근처.
       renderEnableToggle({
         parent: body,
-        label: "지난 이야기는 앞쪽에 따로 배치",
+        label: "지난 이야기를 앞쪽에 두기",
+        desc: "지난 사건은 본문 앞에, 현재 상황만 본문 끝 근처에 넣습니다",
         setting: "summarize.splitPlacement",
         checked: settings.summarize?.splitPlacement === true,
         help:
@@ -124,7 +144,8 @@ export function createSummarySettingsPanel(): SettingsPanel {
       // 본문에 그대로 남아 있는 구간은 요약에서 빼기 (중복 전송 방지).
       renderEnableToggle({
         parent: body,
-        label: "본문에 남아 있는 구간은 요약에서 빼기",
+        label: "본문과 겹치는 요약 빼기",
+        desc: "이번에 보내는 본문에 그대로 있는 대목은 요약에서 빼 토큰을 아낍니다",
         setting: "summarize.skipVisibleBody",
         checked: settings.summarize?.skipVisibleBody === true,
         help:
@@ -147,7 +168,7 @@ export function createSummarySettingsPanel(): SettingsPanel {
         if (plugin.summary.running) {
           plugin.summary.cancelAll();
         } else {
-          void runManualSummarize(ctx, () => progressEl.setText(""));
+          void runManualSummarize(ctx, showProgress, syncViews);
         }
       });
       const manageBtn = actions.createEl("button", { cls: "ggai-btn" });
@@ -164,31 +185,38 @@ export function createSummarySettingsPanel(): SettingsPanel {
 
       // 진행 상태에 따라 버튼 모양/라벨을 맞춘다. 실시간 반영은 store 이벤트로.
       const syncRunning = () => {
-        if (!summarizeNowBtn.isConnected) return;
         const running = plugin.summary.running;
         setIcon(nowIcon, running ? "square" : "zap");
         summarizeNowLabel.setText(running ? "요약 정지" : "지금 요약");
         if (!running) progressEl.setText("");
         else if (!progressEl.textContent) progressEl.setText("요약 중…");
       };
-      if (runningRef) plugin.store.offref(runningRef);
-      runningRef = plugin.store.on("summary-running-changed", syncRunning);
       syncRunning();
-
+      pruneViews();
+      // 리모컨은 이 패널을 화면 밖에서 그려 설정 줄만 가져간다 — 버튼은 화면에 나오지 않으니 받을 것이 없다.
+      if (!body.isConnected) return;
       // 수동 요약의 진행(n/m)은 이 패널이 직접 표시한다 (자동 요약은 "요약 중…"만).
-      pendingProgressSink = (text: string) => {
-        if (progressEl.isConnected) progressEl.setText(text);
+      views.add({ el: actions, sync: syncRunning, showProgress: (text) => progressEl.setText(text) });
+      runningRef ??= {
+        store: plugin.store,
+        ref: plugin.store.on("summary-running-changed", syncViews),
       };
     },
   };
 }
 
-/** 수동 요약 진행 표시를 이 패널로 흘려보내는 싱크 (렌더마다 최신 progressEl 로 교체). */
-let pendingProgressSink: ((text: string) => void) | null = null;
+/** 화면에 떠 있는 요약 패널 하나의 진행 표시. */
+interface RunningView {
+  el: HTMLElement;
+  /** 버튼 모양과 진행 글을 지금 요약 상태에 맞춘다. */
+  sync(): void;
+  showProgress(text: string): void;
+}
 
 /** "지금 요약" — 주기 판정을 건너뛰고 활성 세션을 즉시 요약한다. */
 async function runManualSummarize(
   ctx: SettingsPanelContext,
+  showProgress: (text: string) => void,
   onDone: () => void
 ): Promise<void> {
   if (!ctx.activeSessionFile) {
@@ -198,7 +226,7 @@ async function runManualSummarize(
   const result = await ctx.plugin.summary.summarize(ctx.activeSessionFile, undefined, {
     // 밀린 구간을 주기 단위로 나눠 요약할 때 진행 표시 (구간 하나씩 즉시 저장됨).
     onProgress: (done, total) => {
-      if (total > 1) pendingProgressSink?.(`요약 중… ${done}/${total}`);
+      if (total > 1) showProgress(`요약 중… ${done}/${total}`);
     },
   });
   onDone();
@@ -223,11 +251,13 @@ async function patchSummarize(
   ctx: SettingsPanelContext,
   patch: Partial<SummaryActiveSettings>
 ): Promise<void> {
-  let summarize = { ...(ctx.settings.summarize ?? {}), ...patch };
-  // 요약 사용 시 기본 프롬프트 자동 지정 (사용자가 아직 아무 것도 선택하지 않은 경우)
-  if (summarize.enabled && !summarize.promptId) {
-    const def = getDefaultPrompts("summary")[0];
-    if (def) summarize = { ...summarize, promptId: def.id };
-  }
-  await ctx.patchSettings({ summarize });
+  await ctx.patchSettings(
+    (current) => {
+      // 요약 사용 시 기본 프롬프트 자동 지정 (사용자가 아직 아무 것도 선택하지 않은 경우)
+      const next = { ...current.summarize, ...patch };
+      const def = next.enabled && !next.promptId ? getDefaultPrompts("summary")[0] : undefined;
+      return { summarize: def ? { ...patch, promptId: def.id } : patch };
+    },
+    { mergeGroups: true }
+  );
 }

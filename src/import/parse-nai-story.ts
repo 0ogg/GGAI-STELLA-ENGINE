@@ -41,7 +41,7 @@ export function parseNovelAIStory(data: any): ParsedNaiStory {
 
   if (typeof content.document !== "string" || !content.document) {
     throw new Error(
-      "이 .story 파일에는 document 본문이 없습니다 (구버전 포맷 미지원 — NAI 에서 다시 익스포트해 주세요)."
+      "이 .story 파일에는 document 본문이 없습니다 (구버전 포맷 미지원 — NAI 에서 다시 내보내 주세요)."
     );
   }
 

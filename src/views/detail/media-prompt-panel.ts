@@ -17,7 +17,9 @@ import {
 } from "../../util/phone-prompts";
 import { LorebookSelectModal } from "../lorebook-select-modal";
 import { createModalShell } from "../modal-shell";
+import { confirmDelete } from "../modals";
 import { uuidv4 } from "../../util/uuid";
+import { withSaveNotice } from "./save-notice";
 import { markSettingRow, renderModelPicker, renderRowDesc } from "./setting-controls";
 
 export type PromptBucket = keyof MediaPromptLibrary;
@@ -67,10 +69,12 @@ export function renderMediaModelPicker(opts: {
   desc?: string;
   /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
   setting?: string;
+  /** 줄 이름 대신 쓰는 고정 열쇠 — 이름이 바뀌어도 리모컨의 별이 이어지게 한다. `setting` 이 없는 줄에만 뜻이 있다. */
+  rowKey?: string;
 }): void {
   const block = opts.parent.createDiv({ cls: "ggai-media-block" });
   const labelEl = block.createDiv({ cls: "ggai-media-label", text: opts.label });
-  markSettingRow(block, labelEl, opts.label, opts.setting);
+  markSettingRow(block, labelEl, opts.label, opts.setting, opts.rowKey);
   renderRowDesc(labelEl, opts.desc);
   renderModelPicker({
     parent: block,
@@ -88,14 +92,19 @@ export function renderMediaLorebookPicker(opts: {
   plugin: StellaEnginePlugin;
   parent: HTMLElement;
   label: string;
+  /** 이름 아래 한 줄 설명. */
+  desc?: string;
   selectedIds: string[];
   onToggle: (ids: string[]) => void | Promise<void>;
   /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
   setting?: string;
+  /** 줄 이름 대신 쓰는 고정 열쇠 — 이름이 바뀌어도 리모컨의 별이 이어지게 한다. `setting` 이 없는 줄에만 뜻이 있다. */
+  rowKey?: string;
 }): void {
   const block = opts.parent.createDiv({ cls: "ggai-media-block" });
   const labelEl = block.createDiv({ cls: "ggai-media-label", text: opts.label });
-  markSettingRow(block, labelEl, opts.label, opts.setting);
+  markSettingRow(block, labelEl, opts.label, opts.setting, opts.rowKey);
+  renderRowDesc(labelEl, opts.desc);
   const btn = block.createEl("button", {
     cls: "ggai-preset-btn ggai-media-lorebook-btn",
     text: "로어북 선택",
@@ -151,23 +160,32 @@ function isMediaBuiltinOverridden(
   return getMediaUserPrompts(plugin, bucket).some((p) => p.id === promptId);
 }
 
+/** 저장 프롬프트 목록이 바뀌었다(추가·편집·삭제·되돌리기). 인자는 바뀐 목록의 bucket. */
+export const MEDIA_PROMPTS_CHANGED = "media-prompts-changed";
+
 async function saveMediaPrompts(
   plugin: StellaEnginePlugin,
   bucket: PromptBucket,
   prompts: MediaPromptItem[]
 ): Promise<void> {
-  await plugin.savePluginData({
-    mediaPrompts: {
-      ...(plugin.data.mediaPrompts ?? {}),
-      [bucket]: prompts,
-    },
-  });
+  await withSaveNotice(
+    plugin.savePluginData({
+      mediaPrompts: {
+        ...(plugin.data.mediaPrompts ?? {}),
+        [bucket]: prompts,
+      },
+    }),
+    "프롬프트를 저장하지 못했습니다."
+  );
+  plugin.store.trigger(MEDIA_PROMPTS_CHANGED, bucket);
 }
 
 export interface MediaPromptPickerOptions {
   plugin: StellaEnginePlugin;
   parent: HTMLElement;
   label: string;
+  /** 이름 아래 한 줄 설명. */
+  desc?: string;
   bucket: PromptBucket;
   activeId: string | undefined;
   /** true 면 목록 맨 앞에 "없음" 버튼을 넣고, 아무 것도 안 골랐을 때 그것을 활성으로 둔다. */
@@ -180,10 +198,12 @@ export interface MediaPromptPickerOptions {
   onSelect: (promptId: string) => void | Promise<void>;
   /** 프롬프트 라이브러리가 바뀌었을 때(추가/편집/기본값 복원) — 호출부가 자기 영역을 다시 그린다. */
   onChanged?: () => void;
-  /** 선택 중이던 프롬프트가 삭제됐을 때 — 호출부가 그 선택 참조를 지우고 다시 그린다. */
+  /** 프롬프트가 삭제됐을 때 — 호출부는 지운 id 가 고른 것일 때만 선택을 비우고, 다시 그린다. */
   onDeleted?: (promptId: string) => void;
   /** 이 줄이 바꾸는 활성 설정 경로(`묶음.항목`). 있으면 리모컨에서 이 세션에 고정할 수 있다. */
   setting?: string;
+  /** 줄 이름 대신 쓰는 고정 열쇠 — 이름이 바뀌어도 리모컨의 별이 이어지게 한다. `setting` 이 없는 줄에만 뜻이 있다. */
+  rowKey?: string;
 }
 
 /**
@@ -194,7 +214,8 @@ export interface MediaPromptPickerOptions {
 export function renderMediaPromptPicker(opts: MediaPromptPickerOptions): void {
   const block = opts.parent.createDiv({ cls: "ggai-media-block" });
   const labelEl = block.createDiv({ cls: "ggai-media-label", text: opts.label });
-  markSettingRow(block, labelEl, opts.label, opts.setting);
+  markSettingRow(block, labelEl, opts.label, opts.setting, opts.rowKey);
+  renderRowDesc(labelEl, opts.desc);
   const grid = block.createDiv({ cls: "ggai-preset-grid ggai-media-prompt-grid" });
   const prompts = getMediaPrompts(opts.plugin, opts.bucket);
 
@@ -335,6 +356,8 @@ async function deleteMediaPrompt(
     new Notice("기본 프롬프트는 삭제할 수 없습니다.");
     return;
   }
+  const name = prompt.title || "이름 없음";
+  if (!(await confirmDelete(opts.plugin.app, "프롬프트 삭제", `"${name}" 프롬프트를 삭제할까요?`))) return;
   const nextUsers = getMediaUserPrompts(opts.plugin, opts.bucket).filter(
     (p) => p.id !== prompt.id
   );

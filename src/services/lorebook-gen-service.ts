@@ -150,7 +150,7 @@ export class LorebookGenService {
       lp.autoGenPromptId,
       this.plugin.data.mediaPrompts
     );
-    if (!promptItem) return fail("로어북 생성 프롬프트가 선택되어 있지 않습니다.");
+    if (!promptItem) return fail("로어북 기록 프롬프트가 선택되어 있지 않습니다.");
     const profile =
       this.plugin.ai.getProfileById(lp.autoGenModelProfileId) ??
       this.plugin.ai.getDefaultGenerationProfile();
@@ -192,14 +192,14 @@ export class LorebookGenService {
               await this.plugin.ai.generate({
                 profileId: profile.id,
                 prompt,
-                label: "로어북 자동 생성",
+                label: "로어북 자동 기록",
               })
             ).text
           : (
               await this.plugin.ai.chat({
                 profileId: profile.id,
                 messages: [{ role: "user", content: prompt }],
-                label: "로어북 자동 생성",
+                label: "로어북 자동 기록",
               })
             ).text;
 

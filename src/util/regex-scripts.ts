@@ -9,6 +9,7 @@
 import type { StellaScenario } from "../types/scenario";
 import type { RegexScript } from "../types/regex";
 import { normalizeRegexScript, REGEX_PLACEMENT, SUBSTITUTE_FIND_REGEX } from "../types/regex";
+import { isRegexActive, type ExtensionGateHost } from "./extension-gates";
 
 /** 기본 제공 삽화 프롬프트 후가공 정규식의 고정 id. */
 export const DEFAULT_ILLUSTRATION_REGEX_ID = "builtin:regex:illustration:sceneinfo";
@@ -74,4 +75,24 @@ export function collectRegexScripts(opts: CollectRegexOptions): RegexScript[] {
   const scoped =
     opts.scenario && opts.scenarioAllowed ? readScenarioRegexScripts(opts.scenario) : [];
   return [...global, ...scoped];
+}
+
+/**
+ * 지금 이 시나리오에 적용할 스크립트 — 저장 원문·AI 전송본 공용.
+ * 정규식 치환 확장이 꺼져 있으면 빈 배열(완전 비활성화).
+ */
+export function collectActiveRegexScripts(
+  host: ExtensionGateHost & {
+    data: { regexScripts?: RegexScript[]; regexScriptsAllowedScenarios?: string[] };
+  },
+  scenario: StellaScenario | undefined
+): RegexScript[] {
+  if (!isRegexActive(host)) return [];
+  const stellaId = scenario?.data?.extensions?.stella?.id;
+  return collectRegexScripts({
+    global: host.data.regexScripts,
+    scenario,
+    scenarioAllowed:
+      !!stellaId && (host.data.regexScriptsAllowedScenarios ?? []).includes(stellaId),
+  });
 }

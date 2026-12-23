@@ -19,6 +19,7 @@
 import type StellaEnginePlugin from "../main";
 import { isCancelledError } from "./ai-service";
 import { resolveMediaPrompt } from "../util/default-media-prompts";
+import { isSummaryActive } from "../util/extension-gates";
 import { composeMediaPrompt } from "../util/media-prompt-body";
 import { hiddenNodesOf, sendablePassage } from "../util/ai-body-text";
 import {
@@ -105,7 +106,7 @@ export class SummaryService {
     const session = await this.plugin.store.getSession(sessionFile);
     if (!session) return fail("세션을 불러올 수 없습니다.");
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    if (settings.summarize?.enabled !== true) return skip();
+    if (!isSummaryActive(this.plugin, settings)) return skip();
 
     const leaf = leafId ?? session.meta.activeLeafId;
     // 방금 생성된 마지막 턴은 재생성으로 버려질 수 있으니 요약 대상에서 뺀다 —
@@ -117,7 +118,7 @@ export class SummaryService {
     const last = chain.length > 0 ? chain[chain.length - 1] : null;
     const threshold = Math.max(
       1,
-      settings.summarize.threshold ?? DEFAULT_SUMMARY_THRESHOLD
+      settings.summarize?.threshold ?? DEFAULT_SUMMARY_THRESHOLD
     );
     const gens = countGenerationsSince(session, target, last?.nodeId);
     if (gens < threshold) {

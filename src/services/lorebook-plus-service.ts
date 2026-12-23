@@ -25,6 +25,7 @@ import {
   renderLorebookCatalogText,
   type LorebookCatalogItem,
 } from "../util/lorebook-ai-select";
+import { activeLorebookPlus } from "../util/extension-gates";
 import { buildLorebookText } from "../util/media-lorebook";
 import { composeMediaPrompt } from "../util/media-prompt-body";
 
@@ -121,9 +122,10 @@ export class LorebookPlusService {
   }): Promise<string> {
     if (input.books.length === 0) return "";
 
-    const lp =
-      (await this.plugin.resolveActiveSettings(input.sessionFile || null))
-        .lorebookPlus ?? {};
+    const lp = activeLorebookPlus(
+      this.plugin,
+      await this.plugin.resolveActiveSettings(input.sessionFile || null)
+    );
     const aiSelectOn =
       lp.aiMatching === true && lp.applyToExtensions === true;
     let forcedEntryKeys: Set<string> | undefined;

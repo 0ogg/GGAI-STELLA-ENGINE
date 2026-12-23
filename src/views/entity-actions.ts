@@ -43,6 +43,7 @@ import {
   extractNewPassage,
   recordSummaryAnchor,
 } from "../util/summarize-session";
+import { isSummaryActive } from "../util/extension-gates";
 import { uuidv4 } from "../util/uuid";
 import type { LorebookListItem } from "../util/scan-lorebooks";
 import {
@@ -335,7 +336,7 @@ export async function startNextEpisode(
     // 최근 노드 앞까지 요약 정리 (요약 사용 중일 때만) — 빈틈없이 물려주기 위해.
     step = "설정 읽기";
     const settings = await plugin.resolveActiveSettings(sessionFile);
-    if (boundaryNodeId && settings.summarize?.enabled === true) {
+    if (boundaryNodeId && isSummaryActive(plugin, settings)) {
       // 진행 안내는 Core 가 label + 모델명으로 띄운다 (CLAUDE.md 7).
       try {
         await plugin.summary.summarize(sessionFile, boundaryNodeId);
@@ -1520,7 +1521,7 @@ export function runImportPicker(plugin: StellaEnginePlugin): void {
       // store 가 vault 이벤트 받아 자동 갱신함.
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      new Notice(`임포트 실패: ${msg}`);
+      new Notice(`가져오기 실패: ${msg}`);
       console.error("[GGAI Stella] import failed:", err);
     }
   });
@@ -1657,15 +1658,15 @@ function reportImportResult(
   result: ImportResult
 ): void {
   if (result.kind === "error") {
-    new Notice(`임포트 실패 (${filename}): ${result.error}`);
+    new Notice(`가져오기 실패 (${filename}): ${result.error}`);
     return;
   }
   if (result.kind === "lorebook") {
     const w = result.write;
     if (w.ok) {
-      new Notice(`로어북 임포트: ${w.folder}`);
+      new Notice(`로어북 가져오기: ${w.folder}`);
     } else {
-      new Notice(`로어북 임포트 중단 (${filename}): ${w.reason}`);
+      new Notice(`로어북 가져오기 중단 (${filename}): ${w.reason}`);
     }
     return;
   }
@@ -1678,7 +1679,7 @@ function reportImportResult(
       : "";
     new Notice(
       w.ok
-        ? `시나리오 임포트: ${w.folder}${loreTxt}`
+        ? `시나리오 가져오기: ${w.folder}${loreTxt}`
         : `시나리오 일부 실패: ${w.folder}${loreTxt}`
     );
     return;
@@ -1686,19 +1687,19 @@ function reportImportResult(
   if (result.kind === "prompt") {
     const w = result.write;
     if (w.ok) {
-      new Notice(`프롬프트 세트 임포트: ${w.file.split("/").pop()}`);
+      new Notice(`프롬프트 세트 가져오기: ${w.file.split("/").pop()}`);
     } else {
-      new Notice(`프롬프트 임포트 중단 (${filename}): ${w.reason}`);
+      new Notice(`프롬프트 가져오기 중단 (${filename}): ${w.reason}`);
     }
     return;
   }
   if (result.kind === "quick-reply") {
-    new Notice(`빠른 답장 임포트: ${result.name}`);
+    new Notice(`빠른 답장 가져오기: ${result.name}`);
     return;
   }
   if (result.kind === "regex") {
     new Notice(
-      `정규식 임포트: ${result.script.scriptName} · 설정 → 확장 기능 → 정규식 후처리 (모든 세션 공통)`
+      `정규식 가져오기: ${result.script.scriptName} · 설정 → 확장 기능 → 정규식 치환 (모든 세션 공통)`
     );
     return;
   }
@@ -1710,7 +1711,7 @@ function reportImportResult(
     }
     const parts: string[] = [];
     if (w.created.length > 0) {
-      parts.push(`페르소나 ${w.created.length}개 임포트: ${w.created.map((c) => c.name).join(", ")}`);
+      parts.push(`페르소나 ${w.created.length}개 가져오기: ${w.created.map((c) => c.name).join(", ")}`);
     }
     if (w.skipped.length > 0) {
       parts.push(`${w.skipped.length}개 건너뜀(이름 겹침): ${w.skipped.map((s) => s.name).join(", ")}`);

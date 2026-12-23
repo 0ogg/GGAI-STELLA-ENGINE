@@ -16,6 +16,9 @@
  * 사용: 뷰 생성 시 `guard.attach(rootEl)` (rootEl 은 empty() 로 비워질 뿐 교체되지
  * 않는 요소여야 리스너가 살아남는다), store 이벤트 핸들러 첫 줄에서
  * `if (guard.isSavingSelf || guard.isEditing()) return;`, 저장은 `guard.runSave(...)`.
+ *
+ * 설정 화면처럼 갱신을 건너뛰지 않고 나중에라도 그려야 하는 곳은 `guard.attachRepaint(rootEl)` 로 달고
+ * 그리기를 `guard.repaint(() => …)` 로 부른다. 쓰는 중·누르는 중이면 끝난 뒤에 한 번만 그린다.
  */
 // ─── 전역 IME 조합 추적 (2026-07-06 입력 마비 사고 대응, 회귀 금지) ───
 //
@@ -72,6 +75,21 @@ export function runWhenImeIdle(fn: () => void): void {
   imeIdleQueue.push(fn);
 }
 
+/** 손을 뗀 뒤 click 이 도착할 때까지 기다리는 시간. 터치는 pointerup 과 click 이 따로 온다. */
+const PRESS_SETTLE_MS = 50;
+
+const NON_ENTRY_INPUT_TYPES = new Set([
+  "button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit",
+]);
+
+/** 다시 그리면 쓰던 글이나 열린 목록이 사라지는 칸인가. 버튼·스위치·슬라이더는 포커스가 있어도 아니다. */
+export function isEntryField(el: Element | null | undefined): boolean {
+  if (!el) return false;
+  if (el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+  if (el.tagName === "INPUT") return !NON_ENTRY_INPUT_TYPES.has((el as HTMLInputElement).type);
+  return (el as HTMLElement).isContentEditable === true;
+}
+
 export class EditGuard {
   private composing = false;
   private savingSelf = false;
@@ -103,6 +121,112 @@ export class EditGuard {
     if (this.composing) return true;
     const active = document.activeElement;
     return !!active && this.roots.some((r) => r.contains(active));
+  }
+
+  // ─── 다시 그리기 미루기 ───────────────────────────────────
+
+  /** 진행 중인 누름의 번호. 0 = 누르고 있지 않다. */
+  private press = 0;
+  private pressSeq = 0;
+  /** 칸에서 막 빠져나왔고, 다음 칸으로 옮겨 가는 중일 수 있다. */
+  private leaving = false;
+  /** 방금 고르기를 마친 목록 칸 — 포커스는 남아 있어도 쓰는 중이 아니다. */
+  private settledSelect: EventTarget | null = null;
+  private pendingRepaint: (() => void) | null = null;
+
+  /** `attach` + `repaint` 가 기다릴 신호(누름·칸 이동·조합 끝)를 단다. */
+  attachRepaint(root: HTMLElement): void {
+    this.attach(root);
+    root.addEventListener("compositionend", () => this.flushRepaintSoon());
+    // 누르는 도중에 그 버튼을 새로 만들면 click 이 오지 않는다 — 손을 떼고 click 이 지나갈 때까지 기다린다.
+    root.addEventListener(
+      "pointerdown",
+      () => {
+        this.settledSelect = null;
+        const id = (this.press = ++this.pressSeq);
+        const doc = root.ownerDocument;
+        const release = (): void => {
+          doc.removeEventListener("pointerup", release, true);
+          doc.removeEventListener("pointercancel", release, true);
+          window.setTimeout(() => {
+            if (this.press === id) this.press = 0;
+            this.flushRepaint();
+          }, PRESS_SETTLE_MS);
+        };
+        doc.addEventListener("pointerup", release, true);
+        doc.addEventListener("pointercancel", release, true);
+      },
+      true
+    );
+    // blur 순간에는 다음 칸이 아직 포커스를 받지 않았다. 한 틱 뒤에 다시 판단한다.
+    root.addEventListener(
+      "blur",
+      () => {
+        this.leaving = true;
+        window.setTimeout(() => {
+          this.leaving = false;
+          this.flushRepaint();
+        }, 0);
+      },
+      true
+    );
+    root.addEventListener(
+      "change",
+      (e) => {
+        if ((e.target as Element | null)?.tagName !== "SELECT") return;
+        this.settledSelect = e.target;
+        // 목록이 떠 있는 동안의 pointerup 은 문서에 오지 않을 수 있다.
+        this.press = 0;
+        this.flushRepaintSoon();
+      },
+      true
+    );
+    // iOS 는 버튼을 눌러도 쓰던 칸의 포커스를 거두지 않는다 — 다른 기기처럼 쓰던 값을 먼저 확정한다.
+    root.addEventListener(
+      "click",
+      (e) => {
+        const active = root.ownerDocument.activeElement as HTMLElement | null;
+        const target = e.target as Element | null;
+        if (!target || !active || !isEntryField(active) || !root.contains(active)) return;
+        if (active.contains(target) || isEntryField(target)) return;
+        if (target.closest("label")?.contains(active)) return;
+        active.blur();
+      },
+      true
+    );
+  }
+
+  /**
+   * 화면을 다시 그린다. 이 영역에서 쓰는 중이거나 누르는 중이면 끝난 뒤로 미룬다.
+   * 미뤄 둔 것이 있으면 새 것으로 바꾼다 — fn 은 그 순간의 최신 상태를 그려야 한다.
+   */
+  repaint(fn: () => void): void {
+    this.pendingRepaint = fn;
+    this.flushRepaint();
+  }
+
+  private flushRepaintSoon(): void {
+    window.setTimeout(() => this.flushRepaint(), 0);
+  }
+
+  private flushRepaint(): void {
+    if (!this.pendingRepaint) return;
+    if (this.composing || this.press !== 0 || this.leaving || this.isEntering()) return;
+    if (isImeComposing()) {
+      runWhenImeIdle(() => this.flushRepaint());
+      return;
+    }
+    const fn = this.pendingRepaint;
+    this.pendingRepaint = null;
+    fn();
+  }
+
+  /** 글을 쓰는 칸·열린 목록 칸에 포커스가 있는가. */
+  private isEntering(): boolean {
+    return this.roots.some((root) => {
+      const active = root.ownerDocument?.activeElement;
+      return !!active && active !== this.settledSelect && isEntryField(active) && root.contains(active);
+    });
   }
 
   /**

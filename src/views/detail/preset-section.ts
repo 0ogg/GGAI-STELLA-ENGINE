@@ -7,7 +7,9 @@ import type { StellaStore } from "../../state/store";
 import type { ActiveSettings, StellaPreset } from "../../types/preset";
 import { uuidv4 } from "../../util/uuid";
 import type { PresetListItem } from "../../util/scan-presets";
+import { EditGuard } from "../edit-guard";
 import { ConfirmModal, PromptModal } from "../modals";
+import { withSaveNotice } from "./save-notice";
 import { renderSectionHead, renderSwitchRow } from "./setting-controls";
 
 const LONG_PRESS_MS = 500;
@@ -31,6 +33,7 @@ export class PresetSection {
   private list: PresetListItem[] = [];
   private activeId: string | undefined;
   private activeSessionFile: string | null;
+  private guard = new EditGuard();
 
   constructor(
     container: HTMLElement,
@@ -48,6 +51,7 @@ export class PresetSection {
     this.activeSessionFile = activeSessionFile;
     this.collapsed = opts.bare ? false : collapsed;
     this.renderShell();
+    this.guard.attachRepaint(this.root);
   }
 
   isCollapsed(): boolean {
@@ -74,7 +78,8 @@ export class PresetSection {
   async refresh(): Promise<void> {
     this.list = await this.store.getPresets();
     this.activeId = this.plugin.data.lastActivePresetId;
-    this.render();
+    // 파라미터를 고치고 바로 프리셋을 누르면, 그 저장의 알림이 누르는 도중에 온다.
+    this.guard.repaint(() => this.render());
   }
 
   // ─── render ──────────────────────────────────────────────────────────
@@ -151,10 +156,10 @@ export class PresetSection {
   private renderRotateToggle(): void {
     renderSwitchRow({
       parent: this.bodyEl,
-      label: "랜덤 순환",
-      desc: "생성할 때마다 즐겨찾기 중 하나로 바꿉니다",
+      label: "프리셋 번갈아 쓰기",
+      desc: "생성할 때마다 즐겨찾기 프리셋 중 하나를 무작위로 씁니다",
       checked: this.plugin.data.presetRotationEnabled === true,
-      onChange: (presetRotationEnabled) => void saveBasicOption(this.plugin, { presetRotationEnabled }),
+      onChange: (presetRotationEnabled) => void withSaveNotice(saveBasicOption(this.plugin, { presetRotationEnabled })),
     });
   }
 
@@ -242,7 +247,7 @@ export class PresetSection {
       );
       return;
     }
-    this.activeId = item.preset.id;
+    this.activeId = this.plugin.data.lastActivePresetId;
     this.render();
     this.onAppliedActiveChanged?.();
   }
@@ -277,7 +282,7 @@ export class PresetSection {
         trimIncomplete: active.trimIncomplete,
       };
       const result = await this.store.createPreset(trimmed, newPreset);
-      await this.plugin.savePluginData({ lastActivePresetId: newPreset.id });
+      await this.plugin.setActivePresetMark(newPreset.id);
       this.list = await this.store.getPresets();
       this.activeId = newPreset.id;
       this.render();
@@ -358,7 +363,7 @@ export class PresetSection {
     try {
       await this.store.deletePreset(item.presetFile);
       if (this.activeId === item.preset.id) {
-        await this.plugin.savePluginData({ lastActivePresetId: undefined });
+        await this.plugin.setActivePresetMark(undefined);
         this.activeId = undefined;
       }
       this.list = await this.store.getPresets();

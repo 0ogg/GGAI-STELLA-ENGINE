@@ -1,6 +1,8 @@
 import type StellaEnginePlugin from "../../main";
 import type { SettingsPanel, SettingsPanelContext } from "../../services/settings-panel-registry";
+import type { StellaPluginData } from "../../main";
 import type { ActiveSettings } from "../../types/preset";
+import { withSaveNotice } from "./save-notice";
 
 /**
  * 확장 설정 패널의 "줄" (설정 스펙.md).
@@ -11,10 +13,11 @@ import type { ActiveSettings } from "../../types/preset";
  */
 
 export interface PanelRow {
-  /** 패널 안에서 이 줄을 가리키는 열쇠 — 바꾸는 설정 경로, 없으면 줄 이름(같은 이름이 여럿이면 #2, #3 …). */
+  /** 패널 안에서 이 줄을 가리키는 열쇠 — 바꾸는 설정 경로, 없으면 고정 열쇠(`rowKey`)나 줄 이름(같은 것이 여럿이면 #2, #3 …). */
   key: string;
   el: HTMLElement;
   labelEl: HTMLElement | null;
+  /** 화면에 보이는 줄 이름. 열쇠와 다를 수 있다. */
   label: string;
   /** 이 줄이 바꾸는 활성 설정 경로. 있으면 리모컨에서 이 세션에 고정할 수 있다. */
   setting?: string;
@@ -25,16 +28,16 @@ export function listPanelRows(body: HTMLElement): PanelRow[] {
   const seen = new Map<string, number>();
   const rows: PanelRow[] = [];
   body.querySelectorAll<HTMLElement>("[data-ggai-row]").forEach((el) => {
-    const label = el.dataset.ggaiRow ?? "";
+    const rowKey = el.dataset.ggaiRow ?? "";
     const setting = el.dataset.ggaiSetting || undefined;
-    const base = setting ?? label;
+    const base = setting ?? rowKey;
     const count = (seen.get(base) ?? 0) + 1;
     seen.set(base, count);
     rows.push({
       key: count > 1 ? `${base}#${count}` : base,
       el,
       labelEl: el.querySelector<HTMLElement>(".ggai-setting-row-label"),
-      label,
+      label: el.dataset.ggaiRowLabel ?? rowKey,
       setting,
     });
   });
@@ -47,8 +50,11 @@ export function createPanelContext(opts: {
   panel: SettingsPanel;
   sessionFile: string | null;
   settings: ActiveSettings;
-  /** 활성 설정을 저장한 뒤 — 값을 다시 읽어 화면을 맞추고, 새 활성 설정을 돌려준다. */
-  afterPatch: () => Promise<ActiveSettings>;
+  /**
+   * 활성 설정을 저장한 뒤 — 화면을 맞추고 새 활성 설정을 돌려준다.
+   * saved 가 false 면 저장되지 않은 것이라, 값이 그대로여도 컨트롤을 되돌려 그려야 한다.
+   */
+  afterPatch: (saved: boolean) => Promise<ActiveSettings>;
   rerender: () => void;
 }): SettingsPanelContext {
   const { plugin, panel, sessionFile } = opts;
@@ -57,9 +63,9 @@ export function createPanelContext(opts: {
     plugin,
     activeSessionFile: sessionFile,
     settings: opts.settings,
-    patchSettings: async (patch) => {
-      await plugin.patchActiveSettings(patch, sessionFile);
-      return opts.afterPatch();
+    patchSettings: async (patch, patchOpts) => {
+      const saved = await withSaveNotice(plugin.patchActiveSettings(patch, sessionFile, patchOpts));
+      return opts.afterPatch(saved);
     },
     getPanelData: <T>() => plugin.data.extensionPanelData?.[panel.id]?.[bucketKey] as T | undefined,
     setPanelData: async (patch) => {
@@ -67,11 +73,44 @@ export function createPanelContext(opts: {
       const forPanel = { ...(root[panel.id] ?? {}) };
       forPanel[bucketKey] = { ...(forPanel[bucketKey] as any), ...patch };
       root[panel.id] = forPanel;
-      await plugin.savePluginData({ extensionPanelData: root });
+      await withSaveNotice(plugin.savePluginData({ extensionPanelData: root }));
       opts.rerender();
     },
     rerender: opts.rerender,
   };
+}
+
+/**
+ * 설정 화면을 다시 그려야 하는가. 저장 한 번에 알림이 여러 번 와도(메모리 반영, 파일 저장 뒤) 한 번만 그린다.
+ * stale = 설정 말고 다른 것(프롬프트 목록·모델 목록 등)이 바뀌었다.
+ */
+export function needsSettingsRepaint(
+  drawnKey: string | null,
+  settings: ActiveSettings,
+  stale: boolean
+): boolean {
+  return stale || drawnKey !== settingsPaintKey(settings);
+}
+
+export function settingsPaintKey(settings: ActiveSettings): string {
+  return JSON.stringify(settings);
+}
+
+/**
+ * 패널이 활성 설정이 아니라 플러그인 데이터에 바로 저장하는 값(반복 표현)이 바뀌었다.
+ * 인자는 패널 id 와, 저장한 화면이 받았던 컨텍스트 — 받는 쪽은 제가 그린 것이면 건너뛴다
+ * (저장한 화면은 이미 그 값이고, 다시 그리면 다음 칸에 옮겨 간 입력이 끊긴다).
+ */
+export const PANEL_DATA_CHANGED = "panel-data-changed";
+
+/** 패널의 값을 플러그인 데이터에 저장하고, 같은 줄을 띄운 다른 화면에 알린다. */
+export async function savePanelPluginData(
+  ctx: SettingsPanelContext,
+  panelId: string,
+  patch: Partial<StellaPluginData>
+): Promise<void> {
+  await withSaveNotice(ctx.plugin.savePluginData(patch));
+  ctx.plugin.store.trigger(PANEL_DATA_CHANGED, panelId, ctx);
 }
 
 /**
@@ -80,19 +119,29 @@ export function createPanelContext(opts: {
  */
 export class PanelRowSource {
   private byPanel = new Map<string, Map<string, PanelRow>>();
+  private contexts = new Set<unknown>();
 
   constructor(
     private opts: {
       plugin: StellaEnginePlugin;
       sessionFile: string | null;
       settings: ActiveSettings;
-      afterPatch: () => Promise<ActiveSettings>;
+      afterPatch: (saved: boolean) => Promise<ActiveSettings>;
       rerender: () => void;
     }
   ) {}
 
+  get sessionFile(): string | null {
+    return this.opts.sessionFile;
+  }
+
   find(panelId: string, key: string): PanelRow | null {
     return this.rowsOf(panelId).get(key) ?? null;
+  }
+
+  /** 이 공급원이 그린 패널의 컨텍스트인가(`PANEL_DATA_CHANGED` 의 자기 에코 구분). */
+  drew(ctx: unknown): boolean {
+    return this.contexts.has(ctx);
   }
 
   private rowsOf(panelId: string): Map<string, PanelRow> {
@@ -103,8 +152,10 @@ export class PanelRowSource {
     const panel = this.opts.plugin.settingsPanels.list().find((p) => p.id === panelId);
     if (!panel) return rows;
     const body = createDiv({ cls: "ggai-media-body" });
+    const ctx = createPanelContext({ ...this.opts, panel });
+    this.contexts.add(ctx);
     try {
-      panel.render(body, createPanelContext({ ...this.opts, panel }));
+      panel.render(body, ctx);
     } catch (err) {
       console.warn(`[GGAI Stella] 확장 설정(${panelId})을 그리지 못했습니다:`, err);
       return rows;

@@ -7,7 +7,9 @@ import { readScenarioRegexScripts, writeScenarioRegexScripts } from "../../../ut
 import { scenarioFileOfSessionFile } from "../../../util/build-session-context";
 import { uuidv4 } from "../../../util/uuid";
 import { exportRegexScript } from "../../entity-actions";
+import { confirmDelete } from "../../modals";
 import { RegexEditModal } from "../../regex-edit-modal";
+import { withSaveNotice } from "../save-notice";
 
 /** 목록 종류 — full = 본문(대상/시점 있음), post = 확장 후가공(받자마자 무조건 적용). */
 type ListMode = "full" | "post";
@@ -16,13 +18,13 @@ type ListMode = "full" | "post";
 const EXTENSION_SECTIONS: { target: RegexExtensionTarget; title: string; hint: string }[] = [
   {
     target: "translation",
-    title: "번역문 후가공",
-    hint: "받은 번역문을 저장/표시 전에 가공합니다.",
+    title: "번역문 다듬기",
+    hint: "받은 번역문을 저장하기 전에 규칙으로 바꿉니다.",
   },
   {
     target: "illustration",
-    title: "삽화 프롬프트 후가공",
-    hint: "AI가 만든 삽화 프롬프트를 이미지 생성 전에 가공합니다.",
+    title: "삽화 지시문 다듬기",
+    hint: "AI가 쓴 그림 지시문을 그리기 전에 규칙으로 바꿉니다.",
   },
 ];
 
@@ -50,7 +52,7 @@ export function createRegexSettingsPanel(): SettingsPanel {
       });
       const globalScripts = plugin.data.regexScripts ?? [];
       const saveGlobal = async (scripts: RegexScript[]) => {
-        await plugin.savePluginData({ regexScripts: scripts });
+        await withSaveNotice(plugin.savePluginData({ regexScripts: scripts }));
         ctx.rerender();
       };
       renderScriptList(globalSection, ctx, globalScripts, saveGlobal, "full");
@@ -62,9 +64,11 @@ export function createRegexSettingsPanel(): SettingsPanel {
         section.createDiv({ cls: "ggai-regex-section-hint", text: def.hint });
         const scripts = plugin.data.extensionRegex?.[def.target] ?? [];
         const savePost = async (next: RegexScript[]) => {
-          await plugin.savePluginData({
-            extensionRegex: { ...plugin.data.extensionRegex, [def.target]: next },
-          });
+          await withSaveNotice(
+            plugin.savePluginData({
+              extensionRegex: { ...plugin.data.extensionRegex, [def.target]: next },
+            })
+          );
           ctx.rerender();
         };
         renderScriptList(section, ctx, scripts, savePost, "post");
@@ -113,11 +117,11 @@ function renderScopedSection(
       const rest = (plugin.data.regexScriptsAllowedScenarios ?? []).filter(
         (id) => id !== stellaId
       );
-      void plugin
-        .savePluginData({
+      void withSaveNotice(
+        plugin.savePluginData({
           regexScriptsAllowedScenarios: cb.checked ? [...rest, stellaId] : rest,
         })
-        .then(() => ctx.rerender());
+      ).then(() => ctx.rerender());
     });
     row.createEl("span", { text: "이 시나리오의 정규식 실행 허용" });
   }
@@ -129,7 +133,7 @@ function renderScopedSection(
     const fresh = scenarios.find((i) => i.scenarioFile === scenarioFile);
     if (!fresh) return;
     writeScenarioRegexScripts(fresh.scenario, next);
-    await plugin.store.saveScenario(scenarioFile, fresh.scenario);
+    await withSaveNotice(plugin.store.saveScenario(scenarioFile, fresh.scenario));
     ctx.rerender();
   };
   renderScriptList(section, ctx, scripts, saveScoped, "full");
@@ -191,7 +195,12 @@ function renderScriptList(
     });
     setIcon(delBtn, "trash-2");
     delBtn.addEventListener("click", () => {
-      void save(scripts.filter((_, i) => i !== index));
+      const name = script.scriptName || "이름 없음";
+      void confirmDelete(ctx.plugin.app, "정규식 삭제", `"${name}" 정규식을 삭제할까요?`).then(
+        (confirmed) => {
+          if (confirmed) void save(scripts.filter((_, i) => i !== index));
+        }
+      );
     });
   });
 

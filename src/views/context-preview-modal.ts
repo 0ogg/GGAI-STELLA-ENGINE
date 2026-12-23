@@ -25,7 +25,7 @@ export class ContextPreviewModal extends Modal {
   }
 
   onOpen(): void {
-    this.titleEl.setText("현재 컨텍스트 미리보기");
+    this.titleEl.setText("AI에 보낼 내용 보기");
     const { toolbar, body, footerAux, footerMain } = createModalShell(this, "l", {
       toolbar: true,
       wide: true,
@@ -70,7 +70,7 @@ export class ContextPreviewModal extends Modal {
     const reqWrap = body.createDiv({ cls: "ggai-ctx-section" });
     if (this.dry.textPrompt !== undefined) {
       // 텍스트 컴플리션: 실제로 보내는 단일 프롬프트 문자열 그대로 (파트별 색칠).
-      reqWrap.createEl("h4", { text: "API 전송 직전 컨텍스트 (실제 전송본)" });
+      reqWrap.createEl("h4", { text: "AI에 실제로 보내는 글" });
       this.renderPartLegend(reqWrap);
       const pre = reqWrap.createEl("pre", { cls: "ggai-ctx-textprompt" });
       const segs = this.dry.textSegments;
@@ -90,7 +90,7 @@ export class ContextPreviewModal extends Modal {
       // 채팅: 실제로 chatStream() 에 보내는 메시지 배열 그대로 (normalize 적용 후 = 전송본).
       const sentMessages = this.dry.chatMessages ?? out.messages;
       reqWrap.createEl("h4", {
-        text: `API 전송 직전 메시지 (${sentMessages.length})`,
+        text: `AI에 실제로 보내는 메시지 (${sentMessages.length})`,
       });
       const msgList = reqWrap.createDiv({ cls: "ggai-ctx-msg-list" });
       const tokens = this.dry.chatMessageTokens;
@@ -141,7 +141,7 @@ export class ContextPreviewModal extends Modal {
     // 매치된 로어북 엔트리 (참고용 — 실제 내용은 위 전송본에 포함됨)
     if (out.matchedLorebookEntries.length > 0) {
       const lbWrap = body.createDiv({ cls: "ggai-ctx-section" });
-      lbWrap.createEl("h4", { text: `매치된 로어북 엔트리 (${out.matchedLorebookEntries.length})` });
+      lbWrap.createEl("h4", { text: `들어간 로어북 항목 (${out.matchedLorebookEntries.length})` });
       const list = lbWrap.createDiv({ cls: "ggai-ctx-tag-list" });
       for (const name of out.matchedLorebookEntries) {
         list.createSpan({ cls: "ggai-ctx-tag", text: name });
@@ -170,7 +170,7 @@ export class ContextPreviewModal extends Modal {
           .join("\n\n");
       void navigator.clipboard
         .writeText(text)
-        .then(() => new Notice("컨텍스트를 클립보드에 복사했습니다."))
+        .then(() => new Notice("보낼 내용을 클립보드에 복사했습니다."))
         .catch(() => new Notice("복사 실패."));
     });
     const closeBtn = footerMain.createEl("button", {

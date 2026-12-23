@@ -37,6 +37,7 @@ import {
 } from "../util/macros";
 import { planSessionRequest } from "../util/build-session-context";
 import { cardDepthPromptText } from "../util/context-builder";
+import { isBidirectionalActive, isIllustrationActive, isTranslationActive } from "../util/extension-gates";
 import { applyRawRegexToGeneration } from "../util/session-regex";
 import type { SessionWorkLease } from "../session/work-coordinator";
 import { prepareSessionGeneration } from "../session/generation-preparation";
@@ -369,6 +370,8 @@ export class SessionView extends ItemView {
   private translations: SessionTranslations | null = null;
   /** 번역 보기 활성 여부 (replace 모드의 원문↔번역 토글). translations.displayMode 와 동기. */
   private translationViewActive = false;
+  /** 화면에 반영된 번역 사용 여부 — 설정·확장이 바뀐 순간을 알아내는 기준. */
+  private translationWasOn = false;
   /** 번역 출력 방식 — session.meta.translation.output. replace=토글, split-h=좌우 2분할. */
   private outputMode: TranslationOutputMode = "replace";
   /** 번역 보기 오버레이 컨테이너 (bodyEl 형제). */
@@ -727,10 +730,7 @@ export class SessionView extends ItemView {
       case "batch-translate":
       case "auto-translate":
       case "undo-translate":
-        return (
-          this.plugin.isExtensionEnabled("stella:translation") &&
-          this.session.meta.translation?.enabled === true
-        );
+        return isTranslationActive(this.plugin, this.session.meta);
       case "illustrate":
       case "auto-illustrate":
         return this.plugin.isExtensionEnabled("stella:illustration");
@@ -839,9 +839,10 @@ export class SessionView extends ItemView {
       this.store.on("extensions-changed", () => {
         // 꺼진 확장의 버튼은 줄에서 빠지고, 켜면 원래 자리로 돌아온다.
         this.bottomBar?.render();
-        this.updateViewToggleBtn();
         void this.refreshIllustrations();
         void this.handleMacroContextChanged();
+        // 번역 확장이 꺼지면 번역 보기·양방향도 함께 멈춘다 (설정에서 끈 것과 같은 경로).
+        this.applySettingsOnlyChange();
       })
     );
     // 요약 앵커 변경 → 본문 {{summary}} 매크로 표시 갱신.
@@ -987,8 +988,9 @@ export class SessionView extends ItemView {
       : "";
     this.proSavedDraft = this.translations.proDraft ?? "";
     this.proRenderedBidirectional = this.bidirectionalWriting();
-    this.translationViewActive = this.translations.displayMode === "translation";
-    this.outputMode = this.session?.meta.translation?.output ?? "replace";
+    this.translationWasOn = this.translationOn();
+    this.translationViewActive = this.resolveTranslationView();
+    this.outputMode = this.resolveOutputMode();
     this.splitRatio = this.plugin.data.translationSplitRatio ?? 0.5;
     await this.resolveScenario();
     await this.refreshMacroContext();
@@ -1175,7 +1177,8 @@ export class SessionView extends ItemView {
       }
     }
     this.updateToolbar();
-    this.outputMode = this.session.meta.translation?.output ?? "replace";
+    this.outputMode = this.resolveOutputMode();
+    this.syncTranslationOn();
     this.applyDisplayMode();
     // 편집 중(caret 복원)이 아니면 보던 노드 위치를 이어준다 — 외부 변경으로
     // 본문이 재구성돼도 읽던 자리가 유지되게. 단 그 노드가 새 활성 경로에서
@@ -1198,13 +1201,15 @@ export class SessionView extends ItemView {
    */
   private applySettingsOnlyChange(): void {
     if (!this.session) return;
-    const nextMode = this.session.meta.translation?.output ?? "replace";
+    const nextMode = this.resolveOutputMode();
     // '양방향 번역' 토글 — 번역 보기 끝의 초고 입력란이 생기거나 사라진다.
     const bidiChanged = this.syncBidirectionalDraft();
-    if (nextMode !== this.outputMode) {
-      // 출력 방식 전환 시 보던 노드를 새 레이아웃에 이어준다.
+    // 보기가 바뀌면 보던 노드를 새 레이아웃에 이어준다 (바뀌기 전 보기에서 잡는다).
+    const translationSwitched = this.translationOn() !== this.translationWasOn;
+    if (nextMode !== this.outputMode || translationSwitched) {
       const anchor = this.currentAnchor();
       this.outputMode = nextMode;
+      this.syncTranslationOn();
       this.applyDisplayMode(); // 번역 보기 중이면 블록 재구성까지 포함
       if (anchor) this.restoreToAnchor(anchor);
     } else if (
@@ -1216,6 +1221,37 @@ export class SessionView extends ItemView {
     this.updateToolbar();
     // 삽화 사용/출력 위치 등 설정 변경 반영.
     this.renderInlineIllustrations();
+  }
+
+  /**
+   * 번역 화면을 쓸 수 있는가 — 번역이 유효하거나(확장 켜짐 + 번역 사용), 번역 화면이 곧
+   * 원고인 집필 프로 세션.
+   */
+  private translationOn(): boolean {
+    return this.proWritingMode() || isTranslationActive(this.plugin, this.session?.meta);
+  }
+
+  /**
+   * 지금 보여 줄 보기 — 저장된 보기(displayMode)가 번역이어도 번역이 꺼져 있으면 원문이다.
+   * 저장값은 건드리지 않아, 번역을 다시 켜면 보던 보기로 돌아온다.
+   */
+  private resolveTranslationView(): boolean {
+    return this.translationOn() && this.translations?.displayMode === "translation";
+  }
+
+  /** 지금 쓸 출력 방식 — 번역이 꺼져 있으면 나란히 보기도 접는다. */
+  private resolveOutputMode(): TranslationOutputMode {
+    return this.translationOn()
+      ? this.session?.meta.translation?.output ?? "replace"
+      : "replace";
+  }
+
+  /** 번역 사용 여부가 바뀐 순간에만 보기 상태를 맞춘다 (그리기는 호출부의 applyDisplayMode). */
+  private syncTranslationOn(): void {
+    const on = this.translationOn();
+    if (on === this.translationWasOn) return;
+    this.translationWasOn = on;
+    this.translationViewActive = this.resolveTranslationView();
   }
 
   /**
@@ -1272,7 +1308,7 @@ export class SessionView extends ItemView {
       // must report conflict, not silently adopt a new baseline and overwrite it.
       return;
     }
-    const nextActive = this.translations.displayMode === "translation";
+    const nextActive = this.resolveTranslationView();
     // 보기 상태가 실제로 바뀔 때만 보던 노드를 이어준다 (같은 모드 재렌더는 픽셀 보존).
     const modeChanged = nextActive !== this.translationViewActive;
     const anchor = modeChanged ? this.currentAnchor() : null;
@@ -1333,12 +1369,13 @@ export class SessionView extends ItemView {
   /**
    * 양방향 집필 게이트 — 대기 문단 모델(번역 화면 직접 쓰기/수정 → 원장 반영) 전체가
    * 이 게이트를 본다. 집필 프로 세션(뷰 오버라이드)이거나, 번역 설정의 '양방향 번역'
-   * 토글이 켜진 소설 세션이면 참. 상세는 `양방향 번역 스펙.md`.
+   * 토글이 켜진 소설 세션이면 참. 번역이 꺼져 있으면 토글이 켜져 있어도 거짓이다 — 대기분은
+   * 변환하지 않고 대기함에 그대로 둔다. 상세는 `양방향 번역 스펙.md`.
    */
   protected bidirectionalWriting(): boolean {
     return (
       this.proWritingMode() ||
-      this.session?.meta.translation?.bidirectional === true
+      isBidirectionalActive(this.plugin, this.session?.meta)
     );
   }
 
@@ -1618,7 +1655,7 @@ export class SessionView extends ItemView {
         sync: (btn) => {
           const t = this.session?.meta.translation;
           btn.disabled =
-            this.generation != null || this.translating || t?.enabled !== true;
+            this.generation != null || this.translating || !isTranslationActive(this.plugin, this.session?.meta);
           btn.toggleClass("is-auto-on", t?.auto === true);
           btn.toggleClass("is-busy", this.translating);
           btn.setAttr(
@@ -1642,7 +1679,7 @@ export class SessionView extends ItemView {
         sync: (btn) => {
           const i = this.session?.meta.illustration;
           btn.disabled =
-            this.generation != null || this.illustrating || i?.enabled !== true;
+            this.generation != null || this.illustrating || !isIllustrationActive(this.plugin, this.session?.meta);
           btn.toggleClass("is-auto-on", i?.auto === true);
           btn.toggleClass("is-busy", this.illustrating);
           btn.setAttr(
@@ -3477,13 +3514,11 @@ export class SessionView extends ItemView {
   private updateViewToggleBtn(): void {
     const splitMode = this.outputMode === "split-h";
     // 확장이 꺼져 있으면 미디어 트리거 버튼(번역/삽화)을 통째로 숨긴다(완전 비활성화).
-    const transExtOn = this.plugin.isExtensionEnabled("stella:translation");
     const illusExtOn = this.plugin.isExtensionEnabled("stella:illustration");
     // 번역 4버튼(전환/일괄/되돌리기/다시적용)은 번역 사용(enabled) 여부로만 노출을
     // 결정한다 — 원문/번역 보기 전환 같은 일시적 상태로는 뜨고 사라지지 않는다
     // (버튼 구성이 계속 바뀌는 걸 방지). 확장이 꺼져 있으면 무조건 숨긴다.
-    const enabled =
-      transExtOn && this.session?.meta.translation?.enabled === true;
+    const enabled = isTranslationActive(this.plugin, this.session?.meta);
 
     if (this.viewToggleBtn) {
       this.viewToggleBtn.toggleClass("is-hidden", !enabled);
@@ -3558,7 +3593,7 @@ export class SessionView extends ItemView {
     if (this.galleryToolBtn) {
       // 삽화가 꺼져 있어도 이미 생성된 이미지가 있으면 갤러리는 계속 보여준다.
       // 단 삽화 확장 자체가 꺼져 있으면 갤러리 버튼도 숨긴다(완전 비활성화).
-      const illustrationEnabled = this.session?.meta.illustration?.enabled === true;
+      const illustrationEnabled = isIllustrationActive(this.plugin, this.session?.meta);
       const hasImages = Object.keys(this.illustrations?.nodes ?? {}).length > 0;
       this.galleryToolBtn.toggleClass(
         "is-hidden",
@@ -5182,7 +5217,7 @@ export class SessionView extends ItemView {
 
   /** 번역 버튼 탭 — 번역 안 된 문단 일괄 번역. */
   private async handleTranslateTap(): Promise<void> {
-    if (!this.session || this.session.meta.translation?.enabled !== true) return;
+    if (!this.session || !isTranslationActive(this.plugin, this.session.meta)) return;
     await this.commitPending();
     await this.runTranslate();
   }
@@ -5243,7 +5278,7 @@ export class SessionView extends ItemView {
   private async handleAutoTranslateToggle(): Promise<void> {
     if (!this.session || !this.sessionFile) return;
     const current = this.session.meta.translation ?? {};
-    if (current.enabled !== true) return;
+    if (!isTranslationActive(this.plugin, this.session.meta)) return;
     const translation = { ...current, auto: current.auto !== true };
     // 낙관적 갱신 — 삽화 토글과 같은 이유(동기화 폴더 저장 지연으로 UI 를 막지 않는다).
     this.store.patchSessionControls(this.session, { translation });
@@ -5261,7 +5296,7 @@ export class SessionView extends ItemView {
 
   /** 삽화 버튼 탭 — 현재 활성 노드(최신)의 삽화 생성. */
   private async handleIllustrateTap(): Promise<void> {
-    if (!this.session || this.session.meta.illustration?.enabled !== true) return;
+    if (!this.session || !isIllustrationActive(this.plugin, this.session.meta)) return;
     await this.commitPending();
     await this.runIllustrate();
   }
@@ -5270,7 +5305,7 @@ export class SessionView extends ItemView {
   private async handleAutoIllustrateToggle(): Promise<void> {
     if (!this.session || !this.sessionFile) return;
     const current = this.session.meta.illustration ?? {};
-    if (current.enabled !== true) return;
+    if (!isIllustrationActive(this.plugin, this.session.meta)) return;
     const illustration = { ...current, auto: current.auto !== true };
     // 낙관적 갱신 — 버튼 스타일/알림은 즉시. 저장(session.json 전체 + 플러그인 데이터)은
     // 동기화 폴더에서 불규칙하게 느릴 수 있으므로 UI 를 막지 않고 백그라운드로 넘긴다.
@@ -5640,14 +5675,13 @@ export class SessionView extends ItemView {
     const used = new Set<string>();
     this.inlineIllusEls = [];
     const anchors = this.inlineAnchorsForDisplay();
-    const bodyVisible = !!this.session && !(this.session.meta.translation?.enabled && this.outputMode === "split-h" && this.splitRatio <= 0.5);
+    const bodyVisible = !!this.session && !(this.translationOn() && this.outputMode === "split-h" && this.splitRatio <= 0.5);
     if (!anchors.length || !bodyVisible) this.novelEditor?.setWidgets("illustrations", []);
     if (anchors.length > 0 && this.session) {
       // 2분할(split-h)로 원문·번역 두 패널이 동시에 보일 때는 넓은 쪽에만 배치한다
       // (좁은 쪽엔 안 넣음 — 분할바를 넓혀둔 쪽이 곧 주로 읽는 쪽). 폭이 같으면 번역 쪽.
       // 그 외(원문 치환/번역 미사용)는 양쪽에 배치해 토글해도 항상 보이게 한다.
-      const translationEnabled = this.session.meta.translation?.enabled === true;
-      const splitMode = translationEnabled && this.outputMode === "split-h";
+      const splitMode = this.translationOn() && this.outputMode === "split-h";
       if (splitMode) {
         // splitRatio = 좌측(원문) 너비 비율. 0.5 초과면 원문이 넓다.
         if (this.splitRatio > 0.5) this.placeInlineInBody(anchors, used);
@@ -5669,10 +5703,8 @@ export class SessionView extends ItemView {
   /** 인라인 삽화 앵커 계산 (인라인 표시 조건을 모두 만족할 때만, 아니면 빈 배열). */
   private inlineAnchorsForDisplay(): IllustrationAnchor[] {
     if (!this.session || !this.sessionFile || !this.illustrations) return [];
-    if (!this.plugin.isExtensionEnabled("stella:illustration")) return [];
-    const ill = this.session.meta.illustration;
-    if (ill?.enabled !== true) return [];
-    if (resolveIllustrationOutput(ill.output) !== "inline") return [];
+    if (!isIllustrationActive(this.plugin, this.session.meta)) return [];
+    if (resolveIllustrationOutput(this.session.meta.illustration?.output) !== "inline") return [];
     return computeIllustrationAnchors(this.session, this.illustrations);
   }
 
@@ -6022,8 +6054,8 @@ export class SessionView extends ItemView {
       if (result.updatedHashes.length > 0) {
         const anchor = this.currentAnchor();
         this.translations = await this.store.getSessionTranslations(this.sessionFile);
-        this.translationViewActive = true;
         this.store.requireTranslationCommand(this.sessionFile, this.translations, { operations: [{ type: "display", mode: "translation" }] });
+        this.translationViewActive = this.resolveTranslationView(); // 번역 도중 꺼졌으면 원문 그대로
         await this.saveTranslationsSuppressed();
         this.applyDisplayMode();
         if (anchor) this.restoreToAnchor(anchor);
@@ -6358,7 +6390,7 @@ export class SessionView extends ItemView {
       anchorIndex,
       onApply: (from, to, expected, text) =>
         this.applyParagraphRegen(from, to, expected, text, source),
-      translationEnabled: this.session?.meta.translation?.enabled === true,
+      translationEnabled: isTranslationActive(this.plugin, this.session?.meta),
       onRetranslate: (from, to, hashes) =>
         this.retranslateFromPanel(from, to, hashes),
     }).open();
@@ -6426,8 +6458,8 @@ export class SessionView extends ItemView {
         }
         const anchor = this.currentAnchor();
         this.translations = await this.store.getSessionTranslations(this.sessionFile);
-        this.translationViewActive = true;
         this.store.requireTranslationCommand(this.sessionFile, this.translations, { operations: [{ type: "display", mode: "translation" }] });
+        this.translationViewActive = this.resolveTranslationView();
         await this.saveTranslationsSuppressed();
         this.applyDisplayMode();
         if (anchor) this.restoreToAnchor(anchor);

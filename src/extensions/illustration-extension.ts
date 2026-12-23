@@ -26,6 +26,7 @@ import {
   computeIllustrationAnchors,
   DEFAULT_ILLUSTRATION_AUTO_MIN_PARAGRAPHS,
 } from "../util/illustration-anchors";
+import { isIllustrationActive } from "../util/extension-gates";
 import { getActiveIllustration } from "../util/illustrations";
 import { buildSpans, spansToText } from "../util/session-text";
 import { tokenizeParagraphs } from "../util/translate-paragraphs";
@@ -40,7 +41,7 @@ function createIllustrationExtension(): StellaExtension {
       const session = await plugin.store.getSession(sessionFile);
       if (!session) return;
       const i = session.meta.illustration;
-      if (i?.enabled !== true || i?.auto !== true) return;
+      if (!isIllustrationActive(plugin, session.meta) || i?.auto !== true) return;
 
       // 자동 생성 주기 — 0 = 매 생성마다(게이트 없음). 수동(툴바 탭)은 이 게이트를 안 탄다.
       const threshold =

@@ -57,9 +57,11 @@ export class ModelSection {
     modelProfileId: string | undefined,
     sessionFile: string | null
   ): void {
+    const same = modelProfileId === this.activeModelProfileId;
     this.activeModelProfileId = modelProfileId;
     this.activeSessionFile = sessionFile;
-    this.render();
+    // 다른 설정이 바뀔 때마다 버튼을 새로 만들면 누르던 버튼이 사라진다. 목록이 바뀐 것은 `refresh()` 로 온다.
+    if (!same) this.render();
   }
 
   refresh(): void {
@@ -91,7 +93,7 @@ export class ModelSection {
       profiles: available ? this.ai.listGenerationProfiles() : [],
       activeId: this.activeModelProfileId,
       emptyText: available
-        ? "Core 에 등록된 텍스트 생성 프로필이 없습니다."
+        ? "GGAI Core에 등록된 글 모델이 없습니다."
         : "GGAI Core 가 설치되지 않았습니다.",
       onSelect: (p) => void this.handleSelect(p as GenerationProfileLite),
       onOpenSettings: () => openCoreSettings(this.plugin),

@@ -259,6 +259,11 @@ export interface ActiveSettings {
   trimIncomplete?: boolean;
 }
 
+/** 활성 설정 갱신 — 바꿀 값, 또는 저장하는 순간의 최신 값을 받아 바꿀 값을 정하는 함수. */
+export type ActiveSettingsPatch =
+  | Partial<ActiveSettings>
+  | ((current: ActiveSettings) => Partial<ActiveSettings>);
+
 /**
  * 활성 설정 키의 단일 목록 — 세션 메타와 PluginData.current 가 같은 이름으로 담는다.
  * 저장(patch)·조회(resolve)·전역 사본(mirror)이 모두 이 목록을 쓴다. 목록이 여러 곳에 따로 있으면

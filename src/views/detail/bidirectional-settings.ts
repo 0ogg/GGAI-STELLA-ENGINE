@@ -23,18 +23,19 @@ export function renderBidirectionalConvertSettings(
   renderMediaModelPicker({
     plugin,
     parent: body,
-    label: "집필 변환 모델",
+    label: "변환 모델",
+    desc: "내가 쓴 글을 원문 언어로 바꾸는 모델",
     setting: "pro.modelProfileId",
     profiles: plugin.ai.listGenerationProfiles(),
     activeId: settings.pro?.modelProfileId,
     onSelect: (modelProfileId) => void patchPro(ctx, { modelProfileId }),
-    emptyText: "Core 텍스트 모델이 없습니다.",
+    emptyText: "GGAI Core에 등록된 글 모델이 없습니다.",
   });
 
   renderMediaPromptPicker({
     plugin,
     parent: body,
-    label: "집필 변환 프롬프트",
+    label: "변환 프롬프트",
     setting: "pro.promptId",
     bucket: "proConvert",
     activeId: settings.pro?.promptId,
@@ -49,10 +50,11 @@ export function renderBidirectionalConvertSettings(
     },
   });
 
-  // 문체 참조 첨부량 — 변환 요청에 함께 보내는 원장 꼬리 글자 수.
+  // 문체 참고 길이 — 변환 요청에 함께 보내는 원장 꼬리 글자 수.
   renderNumberRow({
     parent: body,
-    label: "문체 참조 첨부량(글자)",
+    label: "문체 참고 길이",
+    desc: "원문의 말투를 따라 하도록 보여 주는 원문 분량(글자 수). 0 = 끄기",
     setting: "pro.styleTailChars",
     value: settings.pro?.styleTailChars ?? PRO_STYLE_TAIL_CHARS_DEFAULT,
     fallback: PRO_STYLE_TAIL_CHARS_DEFAULT,
@@ -62,10 +64,11 @@ export function renderBidirectionalConvertSettings(
     onChange: (styleTailChars) => void patchPro(ctx, { styleTailChars }),
   });
 
-  // 문체 예시 쌍 — 내 초고↔원장 최근 짝을 변환·번역 프롬프트에 예시로 첨부.
+  // 문체 참고 쌍 — 내 초고↔원장 최근 짝을 변환·번역 프롬프트에 예시로 첨부.
   renderNumberRow({
     parent: body,
-    label: "문체 예시 쌍 수(0=끄기)",
+    label: "문체 참고 쌍",
+    desc: "내 글과 원문의 짝을 몇 개 예시로 보여 줄지. 0 = 끄기",
     setting: "pro.stylePairs",
     value: settings.pro?.stylePairs ?? PRO_STYLE_PAIRS_DEFAULT,
     fallback: PRO_STYLE_PAIRS_DEFAULT,
@@ -78,18 +81,20 @@ export function renderBidirectionalConvertSettings(
   // ── 번역 용어집 자동 수집 — 내 문단 쌍에서 고유명사 표기/말투 수집.
   renderEnableToggle({
     parent: body,
-    label: "번역 용어집 자동 수집",
+    label: "용어집 자동 수집",
+    desc: "고유명사 표기와 말투를 모아 번역이 일관되게 합니다",
     setting: "pro.glossaryEnabled",
     checked: settings.pro?.glossaryEnabled !== false,
     onChange: (glossaryEnabled) => void patchPro(ctx, { glossaryEnabled }),
     help:
       "내가 쓴 문장과 원문의 짝에서 고유명사 표기·말투를 모아 시나리오 전용 " +
-      "용어집 로어북에 자동으로 쌓습니다. 번역과 집필 변환이 이 용어집을 함께 참고해 " +
+      "용어집 로어북에 자동으로 쌓습니다. 번역과 변환이 이 용어집을 함께 참고해 " +
       "표기가 일관돼집니다.",
   });
   renderNumberRow({
     parent: body,
-    label: "용어집 스캔 주기(짝 수)",
+    label: "용어집 수집 주기",
+    desc: "내 글과 원문의 짝이 몇 개 쌓일 때마다 모을지",
     setting: "pro.glossaryInterval",
     value: settings.pro?.glossaryInterval ?? DEFAULT_GLOSSARY_INTERVAL,
     fallback: DEFAULT_GLOSSARY_INTERVAL,
@@ -107,7 +112,7 @@ export function renderBidirectionalConvertSettings(
     activeId: settings.pro?.glossaryModelProfileId,
     onSelect: (glossaryModelProfileId) =>
       void patchPro(ctx, { glossaryModelProfileId }),
-    emptyText: "Core 텍스트 모델이 없습니다.",
+    emptyText: "GGAI Core에 등록된 글 모델이 없습니다.",
   });
   renderMediaPromptPicker({
     plugin,
@@ -132,15 +137,15 @@ export function renderBidirectionalConvertSettings(
     const scanRow = body.createDiv({ cls: "ggai-media-block" });
     const scanBtn = scanRow.createEl("button", {
       cls: "ggai-preset-btn",
-      text: "용어집 지금 스캔",
+      text: "용어집 지금 수집",
     });
     scanBtn.addEventListener("click", () => {
       scanBtn.disabled = true;
       void plugin.pro.glossary
         .scan(activeSessionFile)
         .then((r) => {
-          if (!r.ok) new Notice("용어집 스캔 실패: " + (r.errors[0] ?? ""));
-          else if (r.skipped) new Notice("스캔할 새 문단 쌍이 없습니다.");
+          if (!r.ok) new Notice("용어집 수집 실패: " + (r.errors[0] ?? ""));
+          else if (r.skipped) new Notice("용어를 모을 새 문단이 없습니다.");
           else if (r.added === 0) new Notice("새로 기록할 용어가 없습니다.");
         })
         .finally(() => {
@@ -187,9 +192,8 @@ function renderPendingReflectionRow(
     hint.setText(
       empty
         ? "원문에 반영되지 않고 기다리는 내용이 없습니다."
-        : `수정한 문단 ${paragraphs}개 · 쓰던 초고 ${draftChars}자가 이어쓰기 때 원문에 반영됩니다. ` +
-          "반영이 계속 실패해 이어쓰기가 막히면 취소해서 풀 수 있습니다 " +
-          "(원문은 지금 그대로, 내가 쓴 문장도 번역 화면에 그대로 남습니다)."
+        : `수정한 문단 ${paragraphs}개 · 쓰던 초고 ${draftChars}자가 이어쓰기할 때 원문에 반영됩니다. ` +
+          "반영이 계속 실패해 이어쓰기가 막히면 취소하세요 — 원문도, 번역 화면에 내가 쓴 문장도 그대로 남습니다."
     );
     btn.disabled = empty;
     disarm();
@@ -220,5 +224,5 @@ async function patchPro(
   ctx: SettingsPanelContext,
   patch: Partial<ProActiveSettings>
 ): Promise<void> {
-  await ctx.patchSettings({ pro: { ...ctx.settings.pro, ...patch } });
+  await ctx.patchSettings({ pro: patch }, { mergeGroups: true });
 }

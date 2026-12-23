@@ -17,6 +17,8 @@
  *   "session-changed"    (sessionFile, detail?: SessionChangeDetail) - 특정 세션 변경.
  *       detail.kinds 로 "settings"(활성 설정만) / "content"(본문 등) 구분,
  *       detail.origin 으로 발신 뷰 토큰 전달. 없으면 전체 변경으로 취급.
+ *   "common-settings-changed" (detail?: SessionChangeDetail) - 모든 세션이 따라가는 공통값 변경.
+ *       세션을 보는 화면은 "session-changed" 로 충분하고, 세션 없이 공통값을 보는 화면이 받는다.
  *   "session-translations-changed" (sessionFile) - 특정 세션의 translations.json (문단 번역) 변경
  *   "session-summaries-changed" (sessionFile)    - 특정 세션의 summaries.json (노드 앵커 요약) 변경
  *   "session-notes-changed" (sessionFile)        - 특정 세션의 notes.json (QR /comment 노트) 변경
@@ -1412,7 +1414,7 @@ export class StellaStore extends Events {
 
   /**
    * 공통값이 바뀐 뒤 — 메모리에 올라온 모든 세션의 핀 없는 항목을 새 공통값으로 맞추고
-   * 바뀐 세션마다 설정 변경을 알린다. 디스크에는 쓰지 않는다(다음에 불러올 때 같은 계산을 한다).
+   * 바뀐 세션마다 설정 변경을 알린다. 세션 없이 공통값을 보는 화면에는 따로 알린다. 디스크에는 쓰지 않는다(다음에 불러올 때 같은 계산을 한다).
    */
   syncCommonSettings(detail?: SessionChangeDetail): void {
     const common = this.sessionSettingsSource?.().common;
@@ -1426,6 +1428,7 @@ export class StellaStore extends Events {
       );
       if (changed) this.trigger("session-changed", file, { ...detail, kinds: ["settings"] });
     }
+    this.trigger("common-settings-changed", { ...detail, kinds: ["settings"] });
   }
 
   /** Synchronous control changes preserve optimistic UI and text undo history. */

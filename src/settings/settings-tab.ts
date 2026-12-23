@@ -20,24 +20,29 @@ import {
   type OsNotificationStatus,
 } from "../extensions/notification-extension";
 import type StellaEnginePlugin from "../main";
+import type { SettingsPanel } from "../services/settings-panel-registry";
 import type { SessionChangeDetail } from "../state/store";
 import type { DashboardNsfwProtection } from "../util/dashboard-content-safety";
 import { nearestScroller, placeDropLine, renderDragGrip, trackGripDrag } from "../util/grip-drag";
+import { unavailableRemoteItemLabel } from "../util/remote-item-ids";
 import { normalizeSettingPins } from "../util/settings-pins";
 import { DashboardView } from "../views/dashboard-view";
 import { BASIC_OPTIONS_CHANGED } from "../views/detail/basic-options";
 import { BasicPane, type BasicPaneUiState } from "../views/detail/basic-pane";
 import { SettingsPanelHost } from "../views/detail/settings-panel-host";
+import { MEDIA_PROMPTS_CHANGED } from "../views/detail/media-prompt-panel";
 import { PARAM_SPECS } from "../views/detail/params-section";
-import { PanelRowSource } from "../views/detail/panel-rows";
+import { PANEL_DATA_CHANGED, PanelRowSource } from "../views/detail/panel-rows";
 import {
   REMOTE_CHANGED,
   panelRemoteItemId,
   readRemoteItemIds,
+  rememberRemoteItemLabels,
   saveRemoteItemIds,
 } from "../views/detail/remote-config";
 import { resolveRemoteItems, type RemoteItem } from "../views/detail/remote-items";
 import { renderRemoteStar } from "../views/detail/remote-star";
+import { withSaveNotice } from "../views/detail/save-notice";
 import { SessionBarEditor } from "../views/session-bar-editor";
 import { SESSION_BAR_CHANGED, activeBarButtonSpecs } from "../views/session-bottom-bar";
 
@@ -64,6 +69,14 @@ const TABS: ReadonlyArray<{ id: StellaSettingsTabId; label: string }> = [
   { id: "security", label: "보안" },
 ];
 
+/** 확장 기능 탭의 줄 하나(펼친 설정 포함). key·panel 이 그대로면 화면을 건드리지 않는다. */
+interface ExtensionRow {
+  id: string;
+  key: string;
+  panel?: SettingsPanel;
+  render(el: HTMLElement): void;
+}
+
 /**
  * 스텔라 설정 창 (설정 스펙.md).
  *
@@ -77,6 +90,11 @@ export class StellaSettingTab extends PluginSettingTab {
   /** 확장 기능 탭에서 설정을 펼쳐 둔 확장 id. */
   private openExtensions = new Set<string>();
   private panelHosts = new Map<string, SettingsPanelHost>();
+  /** 확장 기능 탭이 떠 있을 때의 목록과 줄마다 그려 둔 요소. */
+  private extensionList: {
+    el: HTMLElement;
+    drawn: Map<string, { key: string; panel?: SettingsPanel; els: Element[] }>;
+  } | null = null;
   /** 기본 탭이 떠 있을 때의 묶음. */
   private basicPane: BasicPane | null = null;
   private barEditor: SessionBarEditor | null = null;
@@ -134,6 +152,7 @@ export class StellaSettingTab extends PluginSettingTab {
     void this.basicPane?.flush();
     this.basicPane = null;
     this.panelHosts.clear();
+    this.extensionList = null;
     this.refreshRemoteLists = null;
   }
 
@@ -153,12 +172,27 @@ export class StellaSettingTab extends PluginSettingTab {
     const on = (name: string, fn: (...args: any[]) => void) =>
       this.eventRefs.push(store.on(name, fn));
     on(REMOTE_CHANGED, () => this.refreshRemoteLists?.());
+    const refreshSettings = () => {
+      for (const host of this.panelHosts.values()) void host.refreshSettings();
+      void this.basicPane?.refreshActiveSettings();
+      this.refreshRemoteLists?.();
+    };
     on("session-changed", (file: string, detail?: SessionChangeDetail) => {
       if (file !== this.sessionFile()) return;
       if (!detail?.kinds?.every((k) => k === "settings")) return;
+      refreshSettings();
+    });
+    // 세션 없이 공통값을 고치는 중이면 session-changed 가 오지 않는다.
+    on("common-settings-changed", () => {
+      if (!this.sessionFile()) refreshSettings();
+    });
+    // 확장 설정이 플러그인 데이터에 바로 저장하는 값(반복 표현)을 리모컨에서 바꿨다.
+    on(PANEL_DATA_CHANGED, (panelId: string, origin: unknown) => {
+      const host = this.panelHosts.get(panelId);
+      if (host && !host.drew(origin)) void host.refresh();
+    });
+    on(MEDIA_PROMPTS_CHANGED, () => {
       for (const host of this.panelHosts.values()) void host.refresh();
-      void this.basicPane?.refreshActiveSettings();
-      this.refreshRemoteLists?.();
     });
     on("active-session-changed", () => {
       if (this.activeTab !== "extensions" && this.activeTab !== "remote" && this.activeTab !== "basic") return;
@@ -167,7 +201,7 @@ export class StellaSettingTab extends PluginSettingTab {
     on("presets-changed", () => void this.basicPane?.refreshPresets());
     on(BASIC_OPTIONS_CHANGED, () => this.basicPane?.refreshOptions());
     on("settings-panels-changed", () => {
-      if (this.activeTab === "extensions") this.rerender();
+      if (this.activeTab === "extensions") this.syncExtensionRows();
       else this.refreshRemoteLists?.();
     });
     on("prompt-presets-changed", () => {
@@ -183,6 +217,7 @@ export class StellaSettingTab extends PluginSettingTab {
       this.plugin.ai.on("profiles-changed", () => {
         for (const host of this.panelHosts.values()) void host.refresh();
         this.basicPane?.refreshModels();
+        this.refreshRemoteLists?.();
       })
     );
     on(SESSION_BAR_CHANGED, () => this.barEditor?.refresh());
@@ -205,17 +240,19 @@ export class StellaSettingTab extends PluginSettingTab {
   private async saveSettings(
     patch: Partial<NonNullable<StellaEnginePlugin["data"]["settings"]>>
   ): Promise<void> {
-    await this.plugin.savePluginData({
-      settings: { ...(this.plugin.data.settings ?? {}), ...patch },
-    });
+    await withSaveNotice(
+      this.plugin.savePluginData({
+        settings: { ...(this.plugin.data.settings ?? {}), ...patch },
+      })
+    );
   }
 
   // ─── 일반 ────────────────────────────────────────────────
 
   private renderGeneralTab(el: HTMLElement): void {
     new Setting(el)
-      .setName("새 세션 제목 자동 생성")
-      .setDesc("첫 AI 전개가 끝나면 본문 초반부를 반영한 제목으로 세션 이름을 한 번 자동 변경합니다.")
+      .setName("세션 제목 자동 짓기")
+      .setDesc("소설 세션의 첫 응답이 끝나면 내용에 맞는 제목으로 한 번 바꿉니다.")
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.data.settings?.autoGenerateSessionTitle === true)
@@ -223,13 +260,13 @@ export class StellaSettingTab extends PluginSettingTab {
       );
 
     new Setting(el)
-      .setName("읽기 모드 내보내기 폴더")
+      .setName("내보내기 폴더")
       .setDesc(
-        "세션을 읽기 모드(.md)로 내보낼 때 저장할 폴더입니다. 비워두면 볼트 최상위에 만듭니다. 예: Exports"
+        "세션을 읽기용 문서(.md)로 내보낼 때 저장할 폴더입니다. 비우면 볼트 맨 위에 만듭니다."
       )
       .addText((text) => {
         text
-          .setPlaceholder("(볼트 최상위)")
+          .setPlaceholder("(볼트 맨 위)")
           .setValue(this.plugin.data.settings?.exportFolder ?? "")
           .onChange((value) => this.saveSettings({ exportFolder: value.trim() }));
         new FolderSuggest(this.app, text.inputEl);
@@ -239,7 +276,7 @@ export class StellaSettingTab extends PluginSettingTab {
     new Setting(el)
       .setName("선채팅 빈도")
       .setDesc(
-        "캐릭터가 먼저 말을 거는 평균 빈도입니다 (가끔 = 3~8시간, 보통 = 1~3시간, 자주 = 15~45분 간격에서 매번 랜덤). 마지막 대화 시점부터 계산합니다."
+        "마지막 대화 뒤 캐릭터가 먼저 말을 거는 간격입니다. 가끔 3~8시간 · 보통 1~3시간 · 자주 15~45분."
       )
       .addDropdown((drop) =>
         drop
@@ -252,9 +289,9 @@ export class StellaSettingTab extends PluginSettingTab {
           )
       );
     new Setting(el)
-      .setName("선채팅 미확인 누적 상한")
+      .setName("선채팅 멈춤 기준")
       .setDesc(
-        "안 읽은 선채팅이 이 개수만큼 쌓이면 그 세션은 선채팅을 멈춥니다 (세션을 열어 읽으면 다시 시작). 관심 없는 세션이 계속 생성 요청을 쓰지 않게 합니다. 0 = 제한 없음."
+        "안 읽은 응답이 이만큼 쌓이면 그 세션은 선채팅을 멈춥니다. 읽으면 다시 시작합니다. 0 = 제한 없음."
       )
       .addSlider((slider) =>
         slider
@@ -283,72 +320,10 @@ export class StellaSettingTab extends PluginSettingTab {
   private renderExtensionsTab(el: HTMLElement): void {
     el.createEl("p", {
       cls: "setting-item-description",
-      text: "끄면 그 기능의 버튼·설정·자동 동작이 함께 사라집니다. 언제든 다시 켤 수 있습니다. 화살표로 설정을 펼치고, 이름 옆 별로 리모컨에 올립니다.",
+      text: "끄면 그 기능의 버튼과 설정이 함께 사라집니다. 화살표로 설정을 펼치고, 별로 리모컨에 올립니다.",
     });
-    const sessionFile = this.sessionFile();
-    const panels = this.plugin.settingsPanels.list();
-    const builtinIds = new Set(this.plugin.builtinExtensions.map((ext) => ext.id));
-
-    for (const ext of this.plugin.builtinExtensions) {
-      const enabled = this.plugin.isExtensionEnabled(ext.id);
-      const hasPanel = panels.some((panel) => panel.id === ext.id);
-      const hasSettings = enabled && (hasPanel || ext.id === "stella:notification");
-      const open = hasSettings && this.openExtensions.has(ext.id);
-      const setting = new Setting(el).setName(ext.name).setDesc(ext.desc);
-      setting.settingEl.addClass("ggai-settings-ext");
-      setting.settingEl.toggleClass("is-off", !enabled);
-      setIcon(setting.settingEl.createSpan({ cls: "ggai-settings-ext-icon", prepend: true }), ext.icon);
-      if (enabled && hasPanel) this.renderShortcutStar(setting, ext.id, ext.name);
-      if (hasSettings) {
-        setting.addExtraButton((btn) =>
-          btn
-            .setIcon(open ? "chevron-up" : "chevron-down")
-            .setTooltip(open ? "설정 접기" : "설정 펼치기")
-            .onClick(() => {
-              if (open) this.openExtensions.delete(ext.id);
-              else this.openExtensions.add(ext.id);
-              this.rerender();
-            })
-        );
-      }
-      setting.addToggle((toggle) =>
-        toggle.setValue(enabled).onChange(async (value) => {
-          await this.plugin.setExtensionEnabled(ext.id, value);
-          this.rerender();
-        })
-      );
-      if (!open) continue;
-      const box = el.createDiv({ cls: "ggai-settings-ext-body" });
-      box.dataset.panelId = ext.id;
-      if (ext.id === "stella:notification") this.renderNotificationSettings(box);
-      if (hasPanel) this.mountPanel(box, ext.id, sessionFile);
-    }
-
-    // 목록에 없는 확장(다른 플러그인 등)이 꽂은 설정.
-    const others = panels.filter((panel) => !builtinIds.has(panel.id));
-    if (others.length > 0) {
-      new Setting(el).setName("그 밖의 설정").setHeading();
-      for (const panel of others) {
-        const open = this.openExtensions.has(panel.id);
-        const setting = new Setting(el).setName(panel.title);
-        setting.settingEl.addClass("ggai-settings-ext");
-        this.renderShortcutStar(setting, panel.id, panel.title);
-        setting.addExtraButton((btn) =>
-          btn
-            .setIcon(open ? "chevron-up" : "chevron-down")
-            .setTooltip(open ? "설정 접기" : "설정 펼치기")
-            .onClick(() => {
-              if (open) this.openExtensions.delete(panel.id);
-              else this.openExtensions.add(panel.id);
-              this.rerender();
-            })
-        );
-        if (!open) continue;
-        const box = el.createDiv({ cls: "ggai-settings-ext-body" });
-        box.dataset.panelId = panel.id;
-        this.mountPanel(box, panel.id, sessionFile);
-      }
-    }
+    this.extensionList = { el, drawn: new Map() };
+    this.syncExtensionRows();
 
     if (this.scrollToPanel) {
       const target = Array.from(el.querySelectorAll<HTMLElement>(".ggai-settings-ext-body")).find(
@@ -361,15 +336,124 @@ export class StellaSettingTab extends PluginSettingTab {
     }
   }
 
+  /**
+   * 확장 목록을 지금 상태에 맞춘다 — 켜짐·펼침·패널이 달라진 줄만 그 자리에서 바꾼다.
+   * 통째로 다시 그리면 펼친 설정이 비동기로 채워지기 전에 높이가 줄어 화면이 위로 튀고,
+   * 다른 확장에 쓰던 값도 사라진다.
+   */
+  private syncExtensionRows(): void {
+    const list = this.extensionList;
+    if (!list) return;
+    const rows = this.extensionRows();
+    const wanted = new Set(rows.map((row) => row.id));
+    for (const [id, drawn] of list.drawn) {
+      if (wanted.has(id)) continue;
+      drawn.els.forEach((el) => el.remove());
+      list.drawn.delete(id);
+      this.panelHosts.delete(id);
+    }
+    let last: Element | null = list.el.querySelector(":scope > p");
+    for (const row of rows) {
+      const before = list.drawn.get(row.id);
+      if (!before || before.key !== row.key || before.panel !== row.panel) {
+        this.panelHosts.delete(row.id);
+        const holder = createDiv();
+        row.render(holder);
+        const els = Array.from(holder.children);
+        before?.els.forEach((el) => el.remove());
+        if (last) last.after(...els);
+        else list.el.prepend(...els);
+        list.drawn.set(row.id, { key: row.key, panel: row.panel, els });
+      }
+      last = list.drawn.get(row.id)?.els.slice(-1)[0] ?? last;
+    }
+  }
+
+  private extensionRows(): ExtensionRow[] {
+    const panels = this.plugin.settingsPanels.list();
+    const builtinIds = new Set(this.plugin.builtinExtensions.map((ext) => ext.id));
+    const rows: ExtensionRow[] = this.plugin.builtinExtensions.map((ext) => {
+      const enabled = this.plugin.isExtensionEnabled(ext.id);
+      const panel = panels.find((p) => p.id === ext.id);
+      const hasSettings = enabled && (!!panel || ext.id === "stella:notification");
+      const open = hasSettings && this.openExtensions.has(ext.id);
+      return {
+        id: ext.id,
+        key: `${enabled}|${open}`,
+        panel,
+        render: (el) => {
+          const setting = new Setting(el).setName(ext.name).setDesc(ext.desc);
+          setting.settingEl.addClass("ggai-settings-ext");
+          setting.settingEl.toggleClass("is-off", !enabled);
+          setIcon(setting.settingEl.createSpan({ cls: "ggai-settings-ext-icon", prepend: true }), ext.icon);
+          if (enabled && panel) this.renderShortcutStar(setting, ext.id, ext.name);
+          if (hasSettings) this.renderOpenButton(setting, ext.id, open);
+          setting.addToggle((toggle) =>
+            toggle.setValue(enabled).onChange(async (value) => {
+              await withSaveNotice(this.plugin.setExtensionEnabled(ext.id, value));
+              this.syncExtensionRows();
+            })
+          );
+          if (!open) return;
+          const box = el.createDiv({ cls: "ggai-settings-ext-body" });
+          box.dataset.panelId = ext.id;
+          if (ext.id === "stella:notification") this.renderNotificationSettings(box);
+          if (panel) this.mountPanel(box, ext.id, this.sessionFile());
+        },
+      };
+    });
+
+    // 목록에 없는 확장(다른 플러그인 등)이 꽂은 설정.
+    const others = panels.filter((panel) => !builtinIds.has(panel.id));
+    if (others.length > 0) {
+      rows.push({
+        id: "others-heading",
+        key: "",
+        render: (el) => void new Setting(el).setName("그 밖의 설정").setHeading(),
+      });
+    }
+    for (const panel of others) {
+      const open = this.openExtensions.has(panel.id);
+      rows.push({
+        id: panel.id,
+        key: String(open),
+        panel,
+        render: (el) => {
+          const setting = new Setting(el).setName(panel.title);
+          setting.settingEl.addClass("ggai-settings-ext");
+          this.renderShortcutStar(setting, panel.id, panel.title);
+          this.renderOpenButton(setting, panel.id, open);
+          if (!open) return;
+          const box = el.createDiv({ cls: "ggai-settings-ext-body" });
+          box.dataset.panelId = panel.id;
+          this.mountPanel(box, panel.id, this.sessionFile());
+        },
+      });
+    }
+    return rows;
+  }
+
+  private renderOpenButton(setting: Setting, id: string, open: boolean): void {
+    setting.addExtraButton((btn) =>
+      btn
+        .setIcon(open ? "chevron-up" : "chevron-down")
+        .setTooltip(open ? "설정 접기" : "설정 펼치기")
+        .onClick(() => {
+          if (open) this.openExtensions.delete(id);
+          else this.openExtensions.add(id);
+          this.syncExtensionRows();
+        })
+    );
+  }
+
   /** 확장 줄의 별 — 그 확장의 설정을 여는 바로가기를 리모컨에 올린다(줄 하나하나의 별은 펼친 설정 안에 있다). */
   private renderShortcutStar(setting: Setting, panelId: string, name: string): void {
-    const star = renderRemoteStar(
+    renderRemoteStar(
       setting.controlEl,
       this.plugin,
       panelRemoteItemId(panelId),
       `${name} 설정 바로가기`
     );
-    star.setAttr("title", "이 설정을 여는 바로가기를 리모컨에 올리기");
   }
 
   private mountPanel(box: HTMLElement, panelId: string, sessionFile: string | null): void {
@@ -378,13 +462,13 @@ export class StellaSettingTab extends PluginSettingTab {
     void host.load();
   }
 
-  /** 응답 알림 확장의 설정 — 알림음·진동·데스크톱 알림·푸시 웹훅. */
+  /** 응답 알림 확장의 설정 — 알림음·진동·PC 알림·휴대폰 푸시 알림. */
   private renderNotificationSettings(el: HTMLElement): void {
     new Setting(el)
-      .setName("응답 도착 알림음")
+      .setName("알림음")
       .setDesc(
-        "안 보고 있는 세션의 AI 응답이 도착하면 짧은 알림음을 냅니다. " +
-          "OS 알림 권한과 무관하며, PC는 창이 백그라운드여도 소리가 나고 모바일은 앱 실행 중에 동작합니다. 켜는 순간 미리 들려줍니다."
+        "보고 있지 않은 세션에 응답이 오면 짧은 소리를 냅니다. 켜면 미리 들려줍니다. " +
+          "알림 권한이 없어도 되고, PC는 창이 가려져 있어도, 모바일은 앱이 실행 중일 때 울립니다."
       )
       .addToggle((toggle) =>
         toggle
@@ -398,9 +482,9 @@ export class StellaSettingTab extends PluginSettingTab {
     // 진동 — 지원 환경(모바일 안드로이드 등)에서만 항목 노출.
     if (canVibrate()) {
       new Setting(el)
-        .setName("응답 도착 진동")
+        .setName("진동")
         .setDesc(
-          "안 보고 있는 세션의 AI 응답이 도착하면 짧게 진동합니다. 무음 모드에서도 도착을 알 수 있습니다. 켜는 순간 미리 진동합니다."
+          "보고 있지 않은 세션에 응답이 오면 짧게 진동합니다. 무음 모드에서도 알 수 있습니다. 켜면 미리 진동합니다."
         )
         .addToggle((toggle) =>
           toggle
@@ -414,20 +498,21 @@ export class StellaSettingTab extends PluginSettingTab {
 
     // 데스크톱 OS 알림 — 권한을 미리 확보하고 테스트 토스트로 표시 여부까지 확인.
     if (Platform.isDesktopApp) {
+      const purpose = "옵시디언 창을 보고 있지 않을 때 PC 화면에 알림을 띄웁니다. ";
       const osLabel = (status: OsNotificationStatus): string => {
         switch (status) {
           case "granted":
-            return "권한 상태: 허용됨 — [테스트 알림]으로 실제 표시되는지 확인하세요.";
+            return `${purpose}권한 허용됨 — [테스트 알림]으로 뜨는지 확인하세요.`;
           case "denied":
-            return "권한 상태: 거부됨 — OS 설정(Windows: 설정 > 시스템 > 알림)에서 Obsidian을 허용해야 합니다.";
+            return `${purpose}권한 거부됨 — PC 설정(Windows: 설정 > 시스템 > 알림)에서 Obsidian을 허용해 주세요.`;
           case "default":
-            return "권한 상태: 미정 — [권한 요청 + 테스트]를 누르면 권한을 받고 테스트 알림을 띄웁니다.";
+            return `${purpose}권한 미정 — [권한 요청 + 테스트]를 눌러 주세요.`;
           default:
-            return "이 환경에서는 OS 알림을 지원하지 않습니다.";
+            return "이 환경에서는 PC 알림을 쓸 수 없습니다.";
         }
       };
       const osSetting = new Setting(el)
-        .setName("데스크톱 알림 (자리 비움 시)")
+        .setName("PC 알림")
         .setDesc(osLabel(getOsNotificationStatus()));
       osSetting.addButton((btn) =>
         btn
@@ -440,11 +525,11 @@ export class StellaSettingTab extends PluginSettingTab {
             btn.setButtonText(status === "granted" ? "테스트 알림" : "권한 요청 + 테스트");
             if (status === "granted") {
               new Notice(
-                "테스트 알림을 보냈습니다. 화면 구석(알림 센터)에 뜨는지 확인하세요. 안 보이면 OS의 집중 지원/알림 설정을 확인해 주세요."
+                "테스트 알림을 보냈습니다. 화면 구석(알림 센터)에 뜨는지 확인하세요. 안 보이면 PC의 집중 지원/알림 설정을 확인해 주세요."
               );
             } else if (status === "denied") {
               new Notice(
-                "알림 권한이 거부되어 있습니다. OS 설정에서 Obsidian 알림을 허용해 주세요."
+                "알림 권한이 거부되어 있습니다. PC 설정에서 Obsidian 알림을 허용해 주세요."
               );
             }
           })
@@ -452,11 +537,10 @@ export class StellaSettingTab extends PluginSettingTab {
     }
 
     new Setting(el)
-      .setName("응답 도착 푸시 알림 웹훅 URL")
+      .setName("휴대폰 푸시 알림")
       .setDesc(
-        "안 보고 있는 세션의 AI 응답이 도착하면 이 주소로 알림을 보냅니다. " +
-          "휴대폰으로 받으려면: ntfy 앱 설치 → 앱에서 아무 주제(예: my-stella-abc123)를 구독 → " +
-          "여기에 https://ntfy.sh/그주제 를 입력하고 [테스트 전송]으로 확인. 비워두면 사용 안 함."
+        "보고 있지 않은 세션에 응답이 오면 이 주소로 알림을 보냅니다. " +
+          "휴대폰의 ntfy 앱에서 주제(예: my-stella-abc123)를 하나 구독한 뒤 https://ntfy.sh/주제이름 을 적으세요. 비우면 쓰지 않습니다."
       )
       .addText((text) =>
         text
@@ -471,8 +555,8 @@ export class StellaSettingTab extends PluginSettingTab {
             const fail = await sendTestWebhookPush(this.plugin);
             new Notice(
               fail
-                ? `웹훅 테스트 실패: ${fail}`
-                : "웹훅 테스트를 보냈습니다. 휴대폰(ntfy 앱)에 도착했는지 확인하세요."
+                ? `푸시 알림 테스트 실패: ${fail}`
+                : "테스트 알림을 보냈습니다. 휴대폰(ntfy 앱)에 도착했는지 확인하세요."
             );
           } finally {
             btn.setDisabled(false);
@@ -486,7 +570,7 @@ export class StellaSettingTab extends PluginSettingTab {
   private renderRemoteTab(el: HTMLElement): void {
     el.createEl("p", {
       cls: "setting-item-description",
-      text: "설정 이름 옆의 별을 누르면 그 설정이 세션 옆(우측 패널의 리모컨 탭)에 올라갑니다. 별은 우측 패널의 기본 탭과 확장 기능 탭의 각 설정에 있습니다. 여기서는 손잡이를 끌어 순서를 바꾸고, 별을 눌러 뺍니다.",
+      text: "자주 바꾸는 설정에 별을 찍으면 세션 옆 리모컨에 올라갑니다. 여기서는 손잡이를 끌어 순서를 바꾸고, 별을 눌러 뺍니다.",
     });
 
     new Setting(el).setName("리모컨에 올린 것").setHeading();
@@ -511,6 +595,7 @@ export class StellaSettingTab extends PluginSettingTab {
       const items = await resolveRemoteItems(this.plugin, settings, readRemoteItemIds(this.plugin), rows);
       const session = sessionFile ? await this.plugin.store.getSession(sessionFile) : null;
       if (mine !== seq || !starredEl.isConnected) return;
+      rememberRemoteItemLabels(this.plugin, items.values());
       this.renderStarredList(starredEl, items);
       this.renderPinnedList(pinsEl, sessionFile, normalizeSettingPins(session?.meta.pinnedSettings));
     };
@@ -520,7 +605,7 @@ export class StellaSettingTab extends PluginSettingTab {
     new Setting(el)
       .setName("세션 하단 버튼 줄")
       .setHeading()
-      .setDesc("세션창에서 펼치기 버튼을 꾹 눌러 여는 편집과 같은 것입니다. 어느 쪽에서 고쳐도 같이 바뀝니다.");
+      .setDesc("세션창에서 펼치기 버튼을 꾹 눌러 여는 편집과 같습니다.");
     this.renderBarEditor(el.createDiv({ cls: "ggai-settings-bar-editor" }));
   }
 
@@ -536,17 +621,29 @@ export class StellaSettingTab extends PluginSettingTab {
     }
     for (const id of ids) {
       const item = byId.get(id);
+      const label = item?.label ?? this.unavailableItemLabel(id);
       const row = el.createDiv({ cls: "ggai-remote-edit-row", attr: { "data-remote-id": id } });
       const grip = renderDragGrip(row, setIcon);
       grip.addEventListener("pointerdown", (ev) => this.startRemoteDrag(ev, el, id, row, grip));
       const name = row.createDiv({ cls: "ggai-remote-edit-name" });
-      name.createSpan({ text: item?.label ?? fallbackItemLabel(id) });
+      name.createSpan({ text: label });
       name.createSpan({
         cls: "ggai-remote-edit-group",
         text: item ? item.group : "지금은 쓸 수 없음",
       });
-      renderRemoteStar(row, this.plugin, id, item?.label ?? fallbackItemLabel(id));
+      renderRemoteStar(row, this.plugin, id, label);
     }
+  }
+
+  /** 지금 쓸 수 없는 항목(다른 프롬프트 세트의 항목, 꺼진 확장, 이 모델에 없는 파라미터)의 이름. */
+  private unavailableItemLabel(id: string): string {
+    return unavailableRemoteItemLabel(id, {
+      remembered: this.plugin.data.remote?.labels,
+      param: (key) => PARAM_SPECS.find((spec) => spec.key === key)?.label,
+      extension: (extId) => this.plugin.builtinExtensions.find((ext) => ext.id === extId)?.name,
+      setting: settingPathLabel,
+      row: (panelId, key) => ROW_KEY_LABELS[panelId]?.[key],
+    });
   }
 
   /**
@@ -609,7 +706,7 @@ export class StellaSettingTab extends PluginSettingTab {
     if (pins.length === 0) {
       el.createDiv({
         cls: "setting-item-description",
-        text: "고정한 설정이 없습니다. 이 세션은 모든 설정에서 공통값을 따라갑니다. 리모컨에서 이름을 꾹 누르면 고정됩니다.",
+        text: "고정한 설정이 없습니다. 리모컨에서 이름을 꾹 누르면 그 설정이 이 세션에만 고정됩니다.",
       });
       return;
     }
@@ -621,10 +718,17 @@ export class StellaSettingTab extends PluginSettingTab {
       const row = el.createDiv({ cls: "ggai-remote-edit-row" });
       row.createDiv({ cls: "ggai-remote-edit-name", text: settingPathLabel(pin) });
       const btn = row.createEl("button", { cls: "ggai-btn", text: "풀기" });
-      btn.addEventListener("click", () => void this.plugin.setSettingPinned(sessionFile, [pin], false));
+      btn.addEventListener("click", () => this.unpin(sessionFile, [pin]));
     }
     const all = el.createEl("button", { cls: "ggai-btn mod-warning", text: "모두 풀기" });
-    all.addEventListener("click", () => void this.plugin.setSettingPinned(sessionFile, pins, false));
+    all.addEventListener("click", () => this.unpin(sessionFile, pins));
+  }
+
+  private unpin(sessionFile: string, pins: string[]): void {
+    void withSaveNotice(
+      this.plugin.setSettingPinned(sessionFile, pins, false),
+      "고정 상태를 저장하지 못했습니다."
+    );
   }
 
   /** 세션창의 하단 버튼 줄 편집기를 그대로 여기에 연다(같은 편집기·같은 저장). */
@@ -645,9 +749,9 @@ export class StellaSettingTab extends PluginSettingTab {
 
   private renderDisplayTab(el: HTMLElement): void {
     new Setting(el)
-      .setName("조작 패널 하단 여백 (모바일)")
+      .setName("하단 막대 아래 여백")
       .setDesc(
-        "세션 하단 조작 패널이 안드로이드 홈버튼/제스처 바와 겹칠 때 이 값만큼 위로 띄웁니다. PC에는 적용되지 않습니다."
+        "하단 막대가 홈 버튼·제스처 바와 겹치면 이만큼 위로 띄웁니다. 폰·태블릿에만 적용됩니다."
       )
       .addSlider((slider) =>
         slider
@@ -674,10 +778,10 @@ export class StellaSettingTab extends PluginSettingTab {
   }
 
   private renderSecurityTab(el: HTMLElement): void {
-    new Setting(el).setName("대시보드 안전 표시").setHeading();
+    new Setting(el).setName("민감한 그림 숨기기").setHeading();
     el.createEl("p", {
       cls: "setting-item-description",
-      text: "보호가 필요한 조건을 자유롭게 고르세요. 여러 조건을 고르면 하나라도 맞을 때 nsfw 태그 삽화를 숨기고, 대표 이미지는 최신 안전 삽화로 바꿉니다.",
+      text: "고른 조건 중 하나라도 맞으면 대시보드에서 nsfw 태그가 붙은 삽화를 숨기고, 대표 그림을 가장 최근의 안전한 것으로 바꿉니다.",
     });
     const safety = this.plugin.data.settings?.dashboardNsfwProtection ?? {};
     const addSafetyToggle = (
@@ -695,13 +799,13 @@ export class StellaSettingTab extends PluginSettingTab {
           })
         );
     };
-    addSafetyToggle("항상 숨기기", "대시보드를 여는 모든 환경에서 숨깁니다.", "always");
-    addSafetyToggle("스마트폰에서 숨기기", "Obsidian 모바일 앱에서 대시보드를 볼 때 숨깁니다.", "mobile");
-    addSafetyToggle("지정 시간에 숨기기", "아래 현지 시간 구간에 대시보드를 볼 때 숨깁니다.", "schedule");
+    addSafetyToggle("항상 숨기기", "언제나", "always");
+    addSafetyToggle("스마트폰에서 숨기기", "옵시디언 모바일 앱에서", "mobile");
+    addSafetyToggle("지정 시간에 숨기기", "아래 시간대에", "schedule");
 
     const hourSetting = new Setting(el)
       .setName("숨김 시간대")
-      .setDesc("시작 시각은 포함하고 종료 시각은 포함하지 않습니다. 자정을 넘길 수 있으며, 같은 시각이면 하루 종일입니다.");
+      .setDesc("자정을 넘겨도 됩니다. 시작과 끝이 같으면 하루 종일입니다. 끝나는 시각은 포함하지 않습니다.");
     const legacyTime = (hour: number | undefined, fallback: string): string =>
       hour === undefined ? fallback : `${String(hour).padStart(2, "0")}:00`;
     hourSetting.addText((text) => {
@@ -719,30 +823,30 @@ export class StellaSettingTab extends PluginSettingTab {
         .onChange((value) => this.saveDashboardNsfwProtection({ scheduleEndTime: value }));
     });
     addSafetyToggle(
-      "창이 포커스를 잃으면 숨기기",
-      "앱 전환, 화면 공유 중 다른 창 클릭 등으로 Obsidian이 비활성화되면 숨깁니다.",
+      "다른 창으로 가면 숨기기",
+      "앱을 바꾸거나 다른 창을 누르면 숨깁니다.",
       "unfocused"
     );
   }
 }
 
-/** 지금은 목록에 없는 항목(다른 프롬프트 세트의 항목, 꺼진 확장)의 이름. */
-function fallbackItemLabel(id: string): string {
-  if (id.startsWith("row:") && id.includes("::")) {
-    // 확장 설정의 줄 — 열쇠가 설정 경로면 그 이름으로, 아니면 줄 이름 그대로.
-    const key = id.slice(id.indexOf("::") + 2).replace(/#\d+$/, "");
-    return /^[A-Za-z]+\.[A-Za-z]+$/.test(key) ? settingPathLabel(key) : key;
-  }
-  const colon = id.indexOf(":");
-  return colon < 0 ? id : id.slice(colon + 1);
-}
+/** 이름이 바뀐 뒤에도 옛 이름을 열쇠로 쓰는 줄(`rowKey`)의 지금 이름 — 확장이 꺼져 있으면 패널에서 읽을 수 없다. */
+const ROW_KEY_LABELS: Record<string, Record<string, string>> = {
+  "stella:repetition": {
+    "반복 표현 알려주기": "반복 표현 피하기",
+    "감시 범위 (최근 노드)": "살펴볼 범위",
+    "집계 단위": "세는 단위",
+    "목록 최대 개수": "알릴 표현 수",
+    "흔한 표현 무시 강도 (%)": "흔한 말 거르기",
+  },
+};
 
 const GROUP_LABELS: Record<string, string> = {
   params: "파라미터",
   translation: "번역",
   illustration: "삽화",
   summarize: "요약",
-  lorebookPlus: "로어북 확장",
+  lorebookPlus: "로어북",
   quickReply: "빠른 답장",
   pro: "집필 프로",
 };
@@ -760,50 +864,50 @@ const LEAF_LABELS: Record<string, Record<string, string>> = {
   translation: {
     enabled: "번역 사용",
     auto: "자동 번역",
-    output: "출력 방식",
-    modelProfileId: "모델",
-    promptId: "프롬프트",
-    lorebookIds: "로어북",
-    retryOnFormatError: "오류시 번역 자동 재시도",
-    contextSets: "앞 문맥 첨부",
+    output: "보여 주는 방식",
+    modelProfileId: "번역 모델",
+    promptId: "번역 프롬프트",
+    lorebookIds: "참고할 로어북",
+    retryOnFormatError: "실패하면 다시 시도",
+    contextSets: "앞 내용 참고",
     bidirectional: "양방향 번역",
   },
   illustration: {
     enabled: "삽화 사용",
     auto: "자동 삽화",
-    output: "출력 위치",
-    imageProfileId: "모델",
-    size: "크기",
-    promptGenModelProfileId: "삽화프롬프트 생성 모델",
-    promptGenPromptId: "삽화 프롬프트 생성용 프롬프트",
-    contextChars: "본문 첨부량",
-    lorebookIds: "로어북",
-    autoMinParagraphs: "자동 생성 주기",
+    output: "그림 위치",
+    imageProfileId: "그림 모델",
+    size: "그림 크기",
+    promptGenModelProfileId: "지시문 작성 모델",
+    promptGenPromptId: "지시문 작성 프롬프트",
+    contextChars: "참고할 본문 길이",
+    lorebookIds: "참고할 로어북",
+    autoMinParagraphs: "자동 삽화 간격",
   },
   summarize: {
     enabled: "요약 사용",
-    modelProfileId: "모델",
-    promptId: "프롬프트",
+    modelProfileId: "요약 모델",
+    promptId: "요약 프롬프트",
     threshold: "요약 주기",
-    maxTokens: "요약 최대 토큰",
-    keepRecent: "원본 유지 개수",
-    splitPlacement: "지난 이야기는 앞쪽에 따로 배치",
-    skipVisibleBody: "본문에 남아 있는 구간은 요약에서 빼기",
+    maxTokens: "요약 길이 상한",
+    keepRecent: "그대로 둘 요약 수",
+    splitPlacement: "지난 이야기를 앞쪽에 두기",
+    skipVisibleBody: "본문과 겹치는 요약 빼기",
   },
   lorebookPlus: {
-    keywordMatching: "키워드 매칭",
-    aiMatching: "AI 매칭",
-    modelProfileId: "선별 모델",
-    promptId: "선별 프롬프트",
-    contextChars: "본문 첨부량",
-    reuseOnRegen: "선별 시점",
-    applyToExtensions: "다른 확장에도 적용",
-    taskPromptId: "확장 선별 프롬프트",
-    autoGen: "자동 생성",
-    autoGenInterval: "생성 주기",
-    autoGenModelProfileId: "생성 모델",
-    autoGenPromptId: "생성 프롬프트",
-    autoGenMaxChars: "스캔 본문 상한",
+    keywordMatching: "키워드로 넣기",
+    aiMatching: "AI가 골라 넣기",
+    modelProfileId: "고르는 모델",
+    promptId: "고르는 프롬프트",
+    contextChars: "참고할 본문 길이",
+    reuseOnRegen: "고르는 때",
+    applyToExtensions: "번역·삽화에도 쓰기",
+    taskPromptId: "번역·삽화용 고르는 프롬프트",
+    autoGen: "로어북 자동 기록",
+    autoGenInterval: "기록 주기",
+    autoGenModelProfileId: "기록 모델",
+    autoGenPromptId: "기록 프롬프트",
+    autoGenMaxChars: "살펴볼 본문 길이",
   },
   quickReply: { setIds: "켜 둔 세트" },
   pro: {
@@ -811,8 +915,8 @@ const LEAF_LABELS: Record<string, Record<string, string>> = {
     promptId: "변환 프롬프트",
     styleTailChars: "문체 참고 길이",
     stylePairs: "문체 참고 쌍",
-    glossaryEnabled: "용어집 사용",
-    glossaryInterval: "용어집 주기",
+    glossaryEnabled: "용어집 자동 수집",
+    glossaryInterval: "용어집 수집 주기",
     glossaryModelProfileId: "용어집 모델",
     glossaryPromptId: "용어집 프롬프트",
   },
@@ -828,10 +932,12 @@ function settingPathLabel(path: string): string {
     group === "params"
       ? PARAM_SPECS.find((spec) => spec.key === sub)?.label
       : LEAF_LABELS[group]?.[sub];
-  return `${GROUP_LABELS[group] ?? group} · ${leaf ?? sub}`;
+  // 자동 기록은 값만 로어북 묶음에 있고 화면은 제 확장이다.
+  const title = path.startsWith("lorebookPlus.autoGen") ? "로어북 자동 기록" : GROUP_LABELS[group] ?? group;
+  return `${title} · ${leaf ?? sub}`;
 }
 
-/** 볼트 안 기존 폴더를 타이핑 없이 고를 수 있는 자동완성 (읽기 모드 내보내기 폴더용). */
+/** 볼트 안 기존 폴더를 타이핑 없이 고를 수 있는 자동완성 (내보내기 폴더용). */
 class FolderSuggest extends AbstractInputSuggest<TFolder> {
   constructor(app: App, private inputEl: HTMLInputElement) {
     super(app, inputEl);

@@ -55,33 +55,45 @@ export class AuxPromptsSection {
     renderMediaPromptPicker({
       plugin: this.plugin,
       parent: this.bodyEl,
-      label: "챗 사진 반응",
+      label: "사진 반응",
+      desc: "세션에 올린 사진을 보고 답하는 방법",
       bucket: "chatImageReaction",
       activeId: this.plugin.data.chatImageReactionPromptId,
       onSelect: (chatImageReactionPromptId) => void this.save({ chatImageReactionPromptId }),
       onChanged: () => notifyBasicOptionsChanged(this.plugin),
-      onDeleted: () => void this.save({ chatImageReactionPromptId: undefined }),
+      onDeleted: (promptId) => this.handleDeleted("chatImageReactionPromptId", promptId),
     });
     renderMediaPromptPicker({
       plugin: this.plugin,
       parent: this.bodyEl,
       label: "세션 제목",
+      desc: "세션 제목을 지을 때 쓰는 지시",
       bucket: "sessionTitle",
       activeId: this.plugin.data.sessionTitlePromptId,
       onSelect: (sessionTitlePromptId) => void this.save({ sessionTitlePromptId }),
       onChanged: () => notifyBasicOptionsChanged(this.plugin),
-      onDeleted: () => void this.save({ sessionTitlePromptId: undefined }),
+      onDeleted: (promptId) => this.handleDeleted("sessionTitlePromptId", promptId),
     });
     renderMediaPromptPicker({
       plugin: this.plugin,
       parent: this.bodyEl,
-      label: "대신 말하기(/impersonate)",
+      label: "대신 말하기",
+      desc: "/impersonate — 내 차례의 말을 AI가 대신 써 줍니다",
       bucket: "impersonate",
       activeId: this.plugin.data.impersonatePromptId,
       onSelect: (impersonatePromptId) => void this.save({ impersonatePromptId }),
       onChanged: () => notifyBasicOptionsChanged(this.plugin),
-      onDeleted: () => void this.save({ impersonatePromptId: undefined }),
+      onDeleted: (promptId) => this.handleDeleted("impersonatePromptId", promptId),
     });
+  }
+
+  /** 고른 프롬프트를 지웠을 때만 선택을 비운다. 다른 것을 지웠으면 목록만 다시 그린다. */
+  private handleDeleted(
+    key: "chatImageReactionPromptId" | "sessionTitlePromptId" | "impersonatePromptId",
+    deletedId: string
+  ): void {
+    if (this.plugin.data[key] === deletedId) void this.save({ [key]: undefined });
+    else notifyBasicOptionsChanged(this.plugin);
   }
 
   private async save(patch: {

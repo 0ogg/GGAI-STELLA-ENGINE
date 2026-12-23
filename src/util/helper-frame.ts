@@ -14,7 +14,7 @@ export function helperFrameBootstrap(initial: HelperFrameContext): void {
   const queue: unknown[] = [];
   const send = (value: unknown) => { if (port) port.postMessage(value); else queue.push(value); };
   const request = (method: string, args: unknown[]): Promise<any> => {
-    if (disposed) return Promise.reject(new Error("Helper 실행 화면이 종료되었습니다."));
+    if (disposed) return Promise.reject(new Error("카드 스크립트 실행 화면이 종료되었습니다."));
     return new Promise((resolve, reject) => {
       const id = ++sequence;
       const timer = setTimeout(() => { waiting.delete(id); reject(new Error("Helper 요청의 응답 시간이 초과되었습니다.")); }, 300000);
@@ -29,7 +29,7 @@ export function helperFrameBootstrap(initial: HelperFrameContext): void {
     if (disposed) return;
     send({ kind: "unload" });
     disposed = true;
-    for (const item of waiting.values()) { clearTimeout(item.timer); item.reject(new Error("Helper 실행 화면이 종료되었습니다.")); }
+    for (const item of waiting.values()) { clearTimeout(item.timer); item.reject(new Error("카드 스크립트 실행 화면이 종료되었습니다.")); }
     waiting.clear(); queue.length = 0; port?.close();
   };
   window.addEventListener("pagehide", dispose, { once: true });

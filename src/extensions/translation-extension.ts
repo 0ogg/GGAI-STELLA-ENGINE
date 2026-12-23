@@ -20,6 +20,7 @@ import type {
   StellaExtension,
 } from "../services/extension-registry";
 import { createTranslationSettingsPanel } from "../views/detail/panels/translation-panel";
+import { isTranslationActive } from "../util/extension-gates";
 import { buildSpans, spansToText } from "../util/session-text";
 import { collectUntranslatedParagraphsFrom } from "../util/translate-paragraphs";
 
@@ -32,7 +33,7 @@ function createTranslationExtension(): StellaExtension {
       const session = await plugin.store.getSession(sessionFile);
       if (!session) return;
       const t = session.meta.translation;
-      if (t?.enabled !== true || t?.auto !== true) return;
+      if (!isTranslationActive(plugin, session.meta) || t?.auto !== true) return;
 
       // 생성 시작 지점이 속한 문단부터 (직전 문단 경계로 한 칸 양보).
       const fromOffset = Math.max(0, parentText.length - 1);

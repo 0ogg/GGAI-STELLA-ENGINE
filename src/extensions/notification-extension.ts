@@ -187,7 +187,7 @@ export async function requestAndTestOsNotification(): Promise<OsNotificationStat
     }
     if (Notification.permission === "granted") {
       new Notification("GGAI Stella 테스트 알림", {
-        body: "이 알림이 보이면 데스크톱 알림이 정상 동작합니다.",
+        body: "이 알림이 보이면 PC 알림이 정상 동작합니다.",
       });
     }
     return Notification.permission;
@@ -202,7 +202,7 @@ export async function sendTestWebhookPush(
   plugin: StellaEnginePlugin
 ): Promise<string | null> {
   const url = plugin.data.settings?.notifyWebhookUrl?.trim();
-  if (!url) return "웹훅 URL이 비어 있습니다.";
+  if (!url) return "알림을 보낼 주소가 비어 있습니다.";
   return postWebhook(
     url,
     "GGAI Stella 테스트 알림",

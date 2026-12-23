@@ -303,7 +303,7 @@ export class ProService {
       proSettings.promptId,
       this.plugin.data.mediaPrompts
     );
-    if (!prompt) return fail("집필 변환 프롬프트가 선택되어 있지 않습니다.");
+    if (!prompt) return fail("변환 프롬프트가 선택되어 있지 않습니다.");
     const profile =
       this.plugin.ai.getProfileById(proSettings.modelProfileId) ??
       this.plugin.ai.getDefaultGenerationProfile();
@@ -488,7 +488,7 @@ export class ProService {
       proSettings.promptId,
       this.plugin.data.mediaPrompts
     );
-    if (!prompt) return fail("집필 변환 프롬프트가 선택되어 있지 않습니다.");
+    if (!prompt) return fail("변환 프롬프트가 선택되어 있지 않습니다.");
     const profile =
       this.plugin.ai.getProfileById(proSettings.modelProfileId) ??
       this.plugin.ai.getDefaultGenerationProfile();

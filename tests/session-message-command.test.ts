@@ -13,6 +13,7 @@ import * as translationTools from "../src/util/translate-paragraphs";
 import * as translationCommands from "../src/session/translation-command";
 import { buildChatMessages } from "../src/util/chat-messages";
 import * as postprocess from "../src/session/generation-postprocess";
+import * as extensionGates from "../src/util/extension-gates";
 
 function fixture(mode = "chat"): StellaSession {
   return JSON.parse(JSON.stringify({
@@ -152,7 +153,7 @@ async function main() {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     });
     const exports: any = {};
-    vm.runInNewContext(output.outputText, { exports, ...sessionText, ...translationTools, ...translationCommands, buildChatMessages,
+    vm.runInNewContext(output.outputText, { exports, ...sessionText, ...translationTools, ...translationCommands, ...extensionGates, buildChatMessages,
       isSessionGenerating: () => false, reportSessionFailure: () => {},
       uuidv4: () => "host-node", CHAT_MESSAGE_SEPARATOR: "\n\n", Notice: class {} });
     return exports.Host.prototype[name];
@@ -205,6 +206,42 @@ async function main() {
       assert.equal(host.pendingEditBubble, bubble, "busy rejection keeps the edited bubble pending");
     }
     assert.equal(notices.length, 1, "repeated rejection is announced once");
+  }
+  // 양방향 번역 — 번역이 유효할 때만 변환한다. 꺼져 있으면 대기분이 있어도 친 글 그대로 보낸다.
+  for (const [extension, enabled] of [[true, true], [false, true], [true, false]]) {
+    const active = extension && enabled;
+    const s = fixture("chat"), calls: string[] = [];
+    (s.meta as any).translation = { enabled, bidirectional: true };
+    const pendingReflections = { queued: { en: "a", ko: "b" } };
+    const host: any = {
+      session: s, sessionFile: "session.json", generation: null, inputDraft: "입력", inputEl: { value: "입력" }, pendingImages: [],
+      translations: { displayMode: "translation", pendingReflections },
+      bidirectional: hostMethod("src/views/chat-session-view.ts", "bidirectional"),
+      collectBidiOps: () => active ? [] : [{}],
+      store: { ownsSessionWork: () => true, getSessionText: () => "원문",
+        appendSessionMessage: (session: StellaSession, c: AppendSessionMessage) => appendSessionMessage(session, c) },
+      plugin: { isExtensionEnabled: () => extension, extensions: { runUserText: () => {} },
+        pro: { convertChatMessage: async () => { calls.push("convert"); return { ok: true, text: "converted" }; } } },
+      flushPendingEdits: async () => {}, cancelAutoChain: () => {}, autosizeInput: () => {}, persistSession: async () => true,
+      renderMessages: () => {}, updateToolbar: () => {}, isGroupChat: () => false, chooseSpeakerForNext: () => undefined,
+      runGeneration: async () => { calls.push("generate"); },
+    };
+    await hostMethod("src/views/chat-session-view.ts", "sendMessage").call(host, {});
+    assert.deepEqual(calls, active ? ["convert", "generate"] : ["generate"]);
+    assert.equal(sessionText.spansToText(sessionText.buildSpans(s)), "원문\n\n" + (active ? "converted" : "입력"));
+    assert.deepEqual(host.translations.pendingReflections, { queued: { en: "a", ko: "b" } }, "대기분은 그대로 남는다");
+
+    // 보기도 같은 판정 — 꺼져 있으면 저장된 보기가 번역이어도 원문으로 돌아온다.
+    let renders = 0; const flushes: any[] = [];
+    Object.assign(host, { closed: false, translationViewActive: true, updateViewToggleBtn: () => {}, renderMessages: () => { renders++; },
+      flushPendingEdits: async (o: any) => { flushes.push(o); },
+      resolveTranslationView: hostMethod("src/views/chat-session-view.ts", "resolveTranslationView") });
+    await hostMethod("src/views/chat-session-view.ts", "syncTranslationView").call(host);
+    assert.equal(host.translationViewActive, active);
+    assert.equal(renders, active ? 0 : 1);
+    assert.equal(flushes.length, active ? 0 : 1);
+    if (!active) assert.equal(flushes[0].convert, false, "설정을 끈 순간에 AI 를 부르지 않는다");
+    assert.equal(host.translations.displayMode, "translation");
   }
   const novelAppend = hostMethod("src/views/session-view.ts", "applyQuickReplyText");
   const chatSend = hostMethod("src/views/chat-session-view.ts", "sendMessage");

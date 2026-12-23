@@ -6,6 +6,8 @@ import { BranchSection } from "./detail/branch-section";
 import { RemoteSection } from "./detail/remote-section";
 import { REMOTE_CHANGED } from "./detail/remote-config";
 import { BASIC_OPTIONS_CHANGED } from "./detail/basic-options";
+import { MEDIA_PROMPTS_CHANGED } from "./detail/media-prompt-panel";
+import { PANEL_DATA_CHANGED } from "./detail/panel-rows";
 import { BasicPane, type BasicPaneUiState } from "./detail/basic-pane";
 import {
   ScenarioSection,
@@ -166,11 +168,31 @@ export class DetailView extends ItemView {
       this.plugin.store.on(BASIC_OPTIONS_CHANGED, () => this.basicPane?.refreshOptions())
     );
     // 리모컨에 올린 것·순서가 바뀌었거나, 확장이 켜지고 꺼져 올릴 수 있는 항목이 달라졌다.
-    for (const name of [REMOTE_CHANGED, "settings-panels-changed", "extensions-changed"]) {
+    // 저장 프롬프트 목록이 바뀐 것도 마찬가지 — 리모컨의 프롬프트 고르기 줄이 따라온다.
+    for (const name of [
+      REMOTE_CHANGED,
+      "settings-panels-changed",
+      "extensions-changed",
+      MEDIA_PROMPTS_CHANGED,
+    ]) {
       this.registerEvent(
         this.plugin.store.on(name, () => void this.remoteSection?.refresh())
       );
     }
+    // 확장 설정이 플러그인 데이터에 바로 저장하는 값(반복 표현)을 다른 화면에서 바꿨다.
+    this.registerEvent(
+      this.plugin.store.on(PANEL_DATA_CHANGED, (_panelId: string, origin: unknown) =>
+        this.remoteSection?.onPanelDataChanged(origin)
+      )
+    );
+    // 세션 없이 공통값을 보고 있을 때의 공통값 변경(세션이 있으면 아래 session-changed 가 온다).
+    this.registerEvent(
+      this.plugin.store.on("common-settings-changed", () => {
+        if (this.activeSessionFile) return;
+        void this.refreshActiveSettings();
+        void this.remoteSection?.refreshSettings();
+      })
+    );
     // 활성 세션 메타가 외부에서 갱신된 경우
     this.registerEvent(
       this.plugin.store.on(
@@ -182,7 +204,7 @@ export class DetailView extends ItemView {
             // 활성 설정만 바뀜 — 섹션 DOM 을 부수지 않고 값만 제자리 동기화.
             // (구 동작: 현재 탭 전체 refresh → 설정 하나에 모든 섹션이 깔짝거림)
             void this.refreshActiveSettings();
-            void this.remoteSection?.refresh();
+            void this.remoteSection?.refreshSettings();
             return;
           }
           this.reloadActiveSessionFile(file, true);
@@ -508,7 +530,7 @@ export class DetailView extends ItemView {
         this.renderTabContent();
         return;
       }
-      await this.remoteSection.refresh();
+      await this.remoteSection.refreshSettings();
     }
     this.scheduleRestoreScroll(this.activeTab, seq);
   }

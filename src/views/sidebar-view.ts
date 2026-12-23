@@ -334,7 +334,7 @@ export class SidebarView extends ItemView {
 
     const importBtn = bar.createEl("button", { cls: "ggai-btn" });
     setIcon(importBtn, "download");
-    importBtn.createSpan({ text: "임포트" });
+    importBtn.createSpan({ text: "가져오기" });
     importBtn.addEventListener("click", () => this.triggerImport());
 
     const addBtn = bar.createEl("button", { cls: "ggai-btn" });
@@ -453,7 +453,7 @@ export class SidebarView extends ItemView {
           cls: "ggai-sidebar-empty",
           text:
             this.items.length === 0
-              ? "아직 항목이 없습니다. [임포트] 또는 [추가] 로 시작하세요."
+              ? "아직 항목이 없습니다. [가져오기] 또는 [추가] 로 시작하세요."
               : "검색 결과가 없습니다.",
         });
         return;
@@ -482,7 +482,7 @@ export class SidebarView extends ItemView {
         cls: "ggai-sidebar-empty",
         text:
           this.lorebooks.length === 0
-            ? "임포트된 로어북이 없습니다. [임포트] 로 시작하세요."
+            ? "가져온 로어북이 없습니다. [가져오기] 로 시작하세요."
             : "검색 결과가 없습니다.",
       });
       return;

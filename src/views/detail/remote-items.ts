@@ -5,7 +5,7 @@ import type { ActiveSettings } from "../../types/preset";
 import { defaultMarkerName, type StellaPromptItem } from "../../types/prompt";
 import { editCoreProfile, openCoreSettings, selectActiveModel } from "./model-actions";
 import type { PanelRowSource } from "./panel-rows";
-import { PARAM_SPECS, ParamsSection } from "./params-section";
+import { PARAM_SPECS, ParamsSection, isParamAllowed } from "./params-section";
 import { PresetSection } from "./preset-section";
 import {
   MODEL_REMOTE_ITEM_ID,
@@ -62,7 +62,7 @@ export interface RemoteItem {
 
 /**
  * 올린 항목 id 를 지금 그릴 수 있는 항목으로 바꾼다. 지금 쓸 수 없는 것(꺼진 확장, 이 프롬프트 세트에 없는 항목,
- * 조건에 따라 숨은 줄)은 결과에 없다. 프롬프트 항목은 지금 쓰는 프롬프트 세트에서 나온다.
+ * 조건에 따라 숨은 줄, 지금 모델이 안 쓰는 파라미터)은 결과에 없다. 프롬프트 항목은 지금 쓰는 프롬프트 세트에서 나온다.
  */
 export async function resolveRemoteItems(
   plugin: StellaEnginePlugin,
@@ -79,7 +79,8 @@ export async function resolveRemoteItems(
     else if (id === MODEL_REMOTE_ITEM_ID) item = modelItem();
     else if (id.startsWith("param:")) {
       const spec = PARAM_SPECS.find((s) => paramRemoteItemId(s.key) === id);
-      if (spec) item = paramItem(spec.key, spec.label);
+      const allowed = plugin.ai.getProfileById(settings.modelProfileId)?.allowedParams;
+      if (spec && isParamAllowed(spec.key, allowed)) item = paramItem(spec.key, spec.label);
     } else if (id.startsWith("prompt:")) {
       prompts ??= await promptItems(plugin, settings.promptSetId);
       item = prompts.get(id);
@@ -141,7 +142,7 @@ function modelItem(): RemoteItem {
         profiles: available ? plugin.ai.listGenerationProfiles() : [],
         activeId: ctx.settings.modelProfileId,
         emptyText: available
-          ? "Core 에 등록된 텍스트 생성 프로필이 없습니다."
+          ? "GGAI Core에 등록된 글 모델이 없습니다."
           : "GGAI Core 가 설치되지 않았습니다.",
         onSelect: (p) => {
           if (p.id === ctx.settings.modelProfileId) return;

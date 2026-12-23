@@ -9,6 +9,7 @@ import {
   overlayCommonSettings,
   pickActiveSettings,
   readSettingLeaf,
+  releaseSettingPins,
   writeSettingLeaf,
 } from "../src/util/settings-pins";
 import { createBlankSession } from "../src/util/new-session";
@@ -82,6 +83,45 @@ const changes = changedSettingLeaves(
 assert.deepEqual([...changes.entries()].sort(), [["translation.auto", false], ["translation.output", undefined]]);
 assert.equal(changedSettingLeaves({ params: { temperature: 1 } }, { params: { temperature: 1 } }).size, 0);
 assert.equal(changedSettingLeaves({ quickReply: { setIds: ["a"] } }, { quickReply: { setIds: ["a"] } }).size, 0, "배열 값도 내용으로 비교");
+
+// ─── 적힌 항목만 바꾸기(mergeGroups) — 빠진 항목은 그대로, undefined 는 지우기 ───────
+const mergeBase: ActiveSettings = { translation: { enabled: true, output: "split-h", promptId: "p" }, params: { temperature: 1 } };
+assert.deepEqual(
+  [...changedSettingLeaves(mergeBase, { translation: { retryOnFormatError: true } }, { mergeGroups: true }).entries()],
+  [["translation.retryOnFormatError", true]],
+  "빠진 항목을 지우지 않는다"
+);
+assert.deepEqual(
+  [...changedSettingLeaves(mergeBase, { translation: { promptId: undefined }, params: { temperature: undefined, topP: undefined } }, { mergeGroups: true }).entries()],
+  [["params.temperature", undefined], ["translation.promptId", undefined]],
+  "undefined 를 적은 항목은 지운다. 원래 없던 항목은 바뀐 것이 아니다"
+);
+// 미설정으로 되돌린 공통값은 따라가는 세션에서도 사라지고, 고정한 세션에서는 남는다.
+{
+  const follower: Record<string, unknown> = { params: { temperature: 1, topP: 0.9 } };
+  followCommonSettings(follower, { params: { topP: 0.9 } }, []);
+  assert.deepEqual(follower.params, { topP: 0.9 });
+  const keeper: Record<string, unknown> = { params: { topP: 0.9 } };
+  assert.equal(followCommonSettings(keeper, { params: { temperature: 1, topP: 0.9 } }, ["params.temperature"]), false, "미설정도 고정된다");
+}
+
+// ─── 핀 풀기 — 묶음 핀에서 항목 하나만 빼기 ─────────────────────────
+{
+  const sessionOwn: ActiveSettings = { modelProfileId: "m", params: { temperature: 0.4, topP: 0.8 } };
+  const shared: ActiveSettings = { modelProfileId: "g", params: { temperature: 1, topP: 1, topK: 40 } };
+  const pins = releaseSettingPins(["modelProfileId", "params"], ["params.temperature"], sessionOwn, shared);
+  assert.equal(pins.includes("params"), false);
+  assert.equal(isSettingPinned(pins, "params.temperature"), false, "요청한 항목만 풀린다");
+  assert.deepEqual(overlayCommonSettings(sessionOwn, shared, pins), { modelProfileId: "m", params: { temperature: 1, topP: 0.8 } },
+    "나머지는 세션 값 그대로 — 세션에서 미설정이던 Top K 도 공통값을 따라가지 않는다");
+  assert.equal(isSettingPinned(pins, "params.minP"), true, "어디에도 값이 없던 파라미터도 고정으로 남는다");
+  // 묶음을 풀면 묶음 전체, 항목별 핀까지 풀린다.
+  assert.deepEqual(releaseSettingPins(pins, ["params"], sessionOwn, shared), ["modelProfileId"]);
+  // 묶음 핀이 없으면 적힌 것만 빠진다.
+  assert.deepEqual(releaseSettingPins(["params.topP", "translation.auto"], ["params.topP"], sessionOwn, shared), ["translation.auto"]);
+  // 다른 묶음의 핀은 건드리지 않는다.
+  assert.deepEqual(releaseSettingPins(["params"], ["translation.auto"], sessionOwn, shared), ["params"]);
+}
 
 // ─── 항목 쓰기 ─────────────────────────────────────────────
 const target: ActiveSettings = { translation: { auto: true } };

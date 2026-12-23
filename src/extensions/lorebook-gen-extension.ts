@@ -1,9 +1,9 @@
 /**
- * 로어북 자동 생성 확장 — 생성 완료 훅만 담당한다.
+ * 로어북 자동 기록 확장 — 생성 완료 훅과 설정 패널 등록.
  *
  * 실제 판정(사용 여부/주기/새 본문 유무)과 실행은 `plugin.lorebookGen`
- * (LorebookGenService)이 소유하고, 설정 UI 는 로어북 확장 패널
- * (`stella:lorebook-plus`)에 함께 산다 — 로어북 강화 기능은 그 패널에 편입한다.
+ * (LorebookGenService)이 소유하고, 설정 UI 는 같은 id 의 패널
+ * (`panels/lorebook-gen-panel.ts`)이 그린다.
  */
 
 import type StellaEnginePlugin from "../main";
@@ -11,6 +11,7 @@ import type {
   GenerationCompleteInput,
   StellaExtension,
 } from "../services/extension-registry";
+import { createLorebookGenSettingsPanel } from "../views/detail/panels/lorebook-gen-panel";
 
 function createLorebookGenExtension(): StellaExtension {
   return {
@@ -29,5 +30,10 @@ function createLorebookGenExtension(): StellaExtension {
 
 /** 반환된 함수를 호출하면 해제된다(설정 '확장' 탭에서 끌 때 사용). */
 export function registerLorebookGenExtension(plugin: StellaEnginePlugin): () => void {
-  return plugin.extensions.register(createLorebookGenExtension());
+  const offExtension = plugin.extensions.register(createLorebookGenExtension());
+  const offPanel = plugin.registerSettingsPanel(createLorebookGenSettingsPanel());
+  return () => {
+    offPanel();
+    offExtension();
+  };
 }

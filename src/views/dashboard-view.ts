@@ -87,6 +87,7 @@ import {
 } from "../types/quick-reply";
 import type { QuickReplyListItem } from "../util/scan-quick-replies";
 import { ConfirmModal, PromptModal } from "./modals";
+import { dropDeletedPromptItems } from "./detail/remote-config";
 import { readCharacterAssetUploads } from "../util/character-assets";
 
 export type DashboardTab =
@@ -1030,7 +1031,7 @@ export class DashboardView extends ItemView {
       void this.createAndOpenPromptSet()
     );
     addBtn.addClass("mod-cta");
-    this.renderToolbarButton(bar, "download", "임포트", () =>
+    this.renderToolbarButton(bar, "download", "가져오기", () =>
       runImportPicker(this.plugin)
     );
   }
@@ -1050,7 +1051,7 @@ export class DashboardView extends ItemView {
       this.renderEmpty(
         body,
         this.promptPresets.length === 0
-          ? "프롬프트 세트가 없습니다. [새 세트] 또는 [임포트]로 시작하세요."
+          ? "프롬프트 세트가 없습니다. [새 세트] 또는 [가져오기]로 시작하세요."
           : "검색 결과가 없습니다."
       );
       return;
@@ -1123,6 +1124,10 @@ export class DashboardView extends ItemView {
           try {
             await this.store.deletePromptPreset(item.presetFile);
             new Notice(`프롬프트 세트 삭제: ${name}`);
+            await dropDeletedPromptItems(
+              this.plugin,
+              item.preset.prompts.map((prompt) => prompt.identifier)
+            );
           } catch (err) {
             new Notice(
               `삭제 실패: ${err instanceof Error ? err.message : String(err)}`
@@ -1633,11 +1638,11 @@ export class DashboardView extends ItemView {
     this.makePressable(persona, () => void this.setTab("user"));
 
     const actions = line.createDiv({ cls: "ggai-dash-home-actions" });
-    const imp = this.renderToolbarButton(actions, "download", "임포트", () =>
+    const imp = this.renderToolbarButton(actions, "download", "가져오기", () =>
       runImportPicker(this.plugin)
     );
     imp.addClass("is-icon-only");
-    imp.setAttr("aria-label", "임포트");
+    imp.setAttr("aria-label", "가져오기");
     const add = this.renderToolbarButton(actions, "plus", "NEW", (e) => {
       populateCreateMenu(this.plugin, new Menu()).showAtMouseEvent(e as MouseEvent);
     });
@@ -1756,7 +1761,7 @@ export class DashboardView extends ItemView {
       n: 2,
       done: this.scenarios.length > 0,
       title: "시나리오 가져오기 또는 만들기",
-      desc: "실리태번·NovelAI 파일 임포트 / 새로 만들기",
+      desc: "실리태번·NovelAI 파일 가져오기 / 새로 만들기",
       action: () => runImportPicker(this.plugin),
     });
     this.renderOnboardStep(steps, {
@@ -2352,7 +2357,7 @@ export class DashboardView extends ItemView {
         body,
         this.galleryEntries.length === 0
           ? "아직 생성한 삽화가 없습니다. 세션에서 삽화를 만들면 여기 모입니다."
-          : "현재 안전 표시 조건에서 보여줄 수 있는 삽화가 없습니다."
+          : "민감한 그림 숨기기 설정 때문에 지금 보여 줄 삽화가 없습니다."
       );
       return;
     }
@@ -2691,7 +2696,7 @@ export class DashboardView extends ItemView {
       promptNewScenario(this.plugin)
     );
     addBtn.addClass("mod-cta");
-    this.renderToolbarButton(bar, "download", "임포트", () =>
+    this.renderToolbarButton(bar, "download", "가져오기", () =>
       runImportPicker(this.plugin)
     );
   }
@@ -2758,7 +2763,7 @@ export class DashboardView extends ItemView {
       this.renderEmpty(
         body,
         this.scenarios.length === 0
-          ? "아직 시나리오가 없습니다. [새 시나리오] 또는 [임포트]로 시작하세요."
+          ? "아직 시나리오가 없습니다. [새 시나리오] 또는 [가져오기]로 시작하세요."
           : "검색/태그 조건에 맞는 시나리오가 없습니다."
       );
       return;
@@ -2951,7 +2956,7 @@ export class DashboardView extends ItemView {
     });
     input.accept = ".zip,.png,.jpg,.jpeg,.gif,.webp";
     input.multiple = true;
-    const importBtn = this.renderToolbarButton(head, "download", "에셋 임포트", () =>
+    const importBtn = this.renderToolbarButton(head, "download", "에셋 가져오기", () =>
       input.click()
     );
     importBtn.addClass("ggai-btn-small");
@@ -3069,7 +3074,7 @@ export class DashboardView extends ItemView {
         text: `가져오기 실패 · ${errorMessage(err)}`,
       });
       this.refreshCharacterAssetsSection(item);
-      new Notice(`캐릭터 에셋 임포트 실패: ${errorMessage(err)}`);
+      new Notice(`캐릭터 에셋 가져오기 실패: ${errorMessage(err)}`);
     }
   }
 
@@ -3531,7 +3536,7 @@ export class DashboardView extends ItemView {
       promptNewLorebook(this.plugin)
     );
     addBtn.addClass("mod-cta");
-    this.renderToolbarButton(bar, "download", "임포트", () =>
+    this.renderToolbarButton(bar, "download", "가져오기", () =>
       runImportPicker(this.plugin)
     );
   }
@@ -3574,7 +3579,7 @@ export class DashboardView extends ItemView {
       this.renderEmpty(
         body,
         this.lorebooks.length === 0
-          ? "로어북이 없습니다. [새 로어북] 또는 [임포트]로 시작하세요."
+          ? "로어북이 없습니다. [새 로어북] 또는 [가져오기]로 시작하세요."
           : "검색 결과가 없습니다."
       );
       return;

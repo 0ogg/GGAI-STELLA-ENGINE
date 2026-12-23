@@ -40,9 +40,9 @@
 
 LALib 값 연산은 `qr-lalib.ts`, 표현식은 `qr-expression.ts`, 클로저·조건·반복·선택·집계는 `qr-runner.ts`, 데이터 조회는 `qr-data.ts`에 연결한다. 이름 붙은 클로저 인자와 정규식 치환 콜백도 같은 실행 범위를 사용한다. 고정 원본과 계산식 111개·값 연산 32개를 차등 검사했다. 아직 전체 문법·오류·환경 경계가 같지 않으므로 모든 등록 기능은 `partial`로 기록한다.
 
-## Helper 실행 화면의 현재 범위
+## 카드 스크립트 실행의 현재 범위
 
-내장 확장 **Helper 실행 화면**(`stella:helper-runtime`, 기본 꺼짐)을 켜면 채팅 표시본의 닫힌 HTML 코드펜스와 독립 HTML 문서를 iframe에서 실행한다. `services/helper-runtime.ts`가 포트·요청 직렬화·종료를 소유하고 `util/helper-frame.ts`가 내부 공개 함수와 srcdoc를 만든다. 원본 저장·정적 HTML sanitizer·프롬프트 조립은 바꾸지 않는다. 번역 표시본과 편집 중에는 실행 화면을 만들지 않는다.
+내장 확장 **카드 스크립트 실행**(`stella:helper-runtime`, 기본 꺼짐)을 켜면 채팅 표시본의 닫힌 HTML 코드펜스와 독립 HTML 문서를 iframe에서 실행한다. `services/helper-runtime.ts`가 포트·요청 직렬화·종료를 소유하고 `util/helper-frame.ts`가 내부 공개 함수와 srcdoc를 만든다. 원본 저장·정적 HTML sanitizer·프롬프트 조립은 바꾸지 않는다. 번역 표시본과 편집 중에는 실행 화면을 만들지 않는다.
 
 현재 공개 연결은 `triggerSlash`, `getCurrentMessageId`, `getIframeName`, `getLastMessageId`, `getChatMessages`(스와이프 제외), `reloadIframe`이다. 메시지 읽기는 동기 스냅샷이며 화면 갱신 때 업데이트한다. data/extra의 영속 구조는 아직 연결하지 않았다. 메시지 화면에서 getScriptId는 원본처럼 오류다. 슬래시 오류는 Promise로 전달하며 미지원 명령은 건너뛰지 않고 실패한다. 화면 종료는 다음 QR 명령부터 중단하며 이미 실행한 변경은 보존한다. 진행 중인 AI 호출·열린 모달의 즉각 취소는 잔여다.
 

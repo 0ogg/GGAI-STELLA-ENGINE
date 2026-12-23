@@ -5,6 +5,7 @@ import ts from "typescript";
 import { createBlankSession } from "../src/util/new-session";
 import { SessionDocumentCache } from "../src/session/document-cache";
 import { selectPromptSummaries } from "../src/session/summary-contribution";
+import * as gates from "../src/util/extension-gates";
 import * as compose from "../src/util/summarize-session";
 import type { SessionSummaries } from "../src/types/summary";
 
@@ -45,6 +46,7 @@ async function main() {
     "obsidian": { Notice: class {} },
     "../views/detail/panels/summary-panel": { createSummarySettingsPanel: () => ({}) },
     "../util/summarize-session": compose,
+    "../util/extension-gates": gates,
     "../session/summary-contribution": { selectPromptSummaries },
   };
   const code = ts.transpileModule(fs.readFileSync("src/extensions/summary-extension.ts", "utf8"), {
@@ -55,7 +57,7 @@ async function main() {
     return deps[id];
   } });
   let extension: any, reads = 0;
-  const plugin = { extensions: { register: (ext: any) => { extension = ext; return () => {}; } },
+  const plugin = { isExtensionEnabled: () => true, extensions: { register: (ext: any) => { extension = ext; return () => {}; } },
     registerSettingsPanel: () => () => {}, store: {
       getSessionSummaries: async () => { reads++; return summaries; }, getSessionDocument: (_: unknown, leaf: string) => read(leaf),
     } };

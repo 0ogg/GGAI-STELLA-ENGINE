@@ -1,7 +1,8 @@
 import { Notice, setIcon } from "obsidian";
-import { promptRemoteItemId } from "./remote-config";
+import { dropDeletedPromptItem, dropDeletedPromptItems, promptRemoteItemId } from "./remote-config";
 import { promptItemLabel } from "./remote-items";
 import { renderRemoteStar } from "./remote-star";
+import { withSaveNotice } from "./save-notice";
 import type StellaEnginePlugin from "../../main";
 import type {
   PromptChoiceBlock,
@@ -17,6 +18,7 @@ import {
 import type { PromptListItem } from "../../util/scan-prompts";
 import { uuidv4 } from "../../util/uuid";
 import { exportPromptPreset } from "../entity-actions";
+import { EditGuard } from "../edit-guard";
 import { ConfirmModal } from "../modals";
 import { renderSectionHead, renderSwitchRow } from "./setting-controls";
 
@@ -31,7 +33,7 @@ export interface PromptsSectionUiState {
  * PromptsSection — 활성 프롬프트 세트 편집기.
  *
  * 사용자 스펙:
- *   ├── (드롭다운)(임포트)(익스포트)(+)        ← 세트 선택 + 세트 단위
+ *   ├── (드롭다운)(가져오기)(내보내기)(+)        ← 세트 선택 + 세트 단위
  *   ├── (+항목 추가)(접기/펼치기)(새탭에서 편집)
  *   └── prompts[] 리스트 — 드래그 정렬, 항목명+토글, 클릭 시 편집창 드롭다운.
  *
@@ -67,7 +69,16 @@ export class PromptsSection {
   private trimIncompleteSwitch: SwitchHandle | null = null;
   private continueAnchor = false;
   private continueAnchorSwitch: SwitchHandle | null = null;
-  private savingSelf = false;
+  private guard = new EditGuard();
+  /** 밖에서 바뀐 목록·값 — 항목을 쓰는 중이면 여기 두었다가 끝난 뒤에 받아들인다(`adopt`). */
+  private incoming: {
+    promptSetId: string | undefined;
+    list?: PromptListItem[];
+    choiceValues?: Record<string, string[]>;
+  } | null = null;
+  /** 지금 그려진 항목 목록의 내용. 같으면 다시 그리지 않는다. */
+  private drawnKey = "";
+  private bodyStale = false;
   /** 이름/내용/가공 텍스트에 blur 전 미저장 편집이 있는지 — flush() 대상. */
   private promptDirty = false;
 
@@ -130,7 +141,7 @@ export class PromptsSection {
         // 활성 설정 저장 실패는 무시 — 다음 명시적 액션에서 재시도.
       }
     }
-    await this.loadChoiceValues();
+    this.choiceValues = await this.loadChoiceValues();
     this.renderSelector();
     this.renderBody();
     this.refreshFoldBtn();
@@ -141,18 +152,15 @@ export class PromptsSection {
   }
 
   async refresh(): Promise<void> {
-    this.promptList = await this.plugin.store.getPromptPresets();
+    const list = await this.plugin.store.getPromptPresets();
     const settings = await this.plugin.resolveActiveSettings(
       this.activeSessionFile
     );
     this.setTrimIncomplete(settings.trimIncomplete ?? false);
     this.setNaiFormat(await this.resolveEffectiveNai(settings.naiFormat));
     this.setContinueAnchor(settings.continueAnchor ?? false);
-    this.resolveActive(settings.promptSetId);
-    await this.loadChoiceValues();
-    this.renderSelector();
-    if (!this.savingSelf) this.renderBody();
-    this.refreshFoldBtn();
+    const choiceValues = await this.loadChoiceValues();
+    this.receive({ promptSetId: settings.promptSetId, list, choiceValues });
   }
 
   async syncActiveSettings(
@@ -164,10 +172,49 @@ export class PromptsSection {
     this.setTrimIncomplete(trimIncompleteRaw ?? false);
     this.setNaiFormat(await this.resolveEffectiveNai(naiFormatRaw));
     this.setContinueAnchor(continueAnchorRaw ?? false);
-    this.resolveActive(promptSetId);
-    this.renderSelector();
-    if (!this.savingSelf) this.renderBody();
+    this.receive({ promptSetId });
+  }
+
+  private receive(next: NonNullable<typeof this.incoming>): void {
+    this.incoming = { ...this.incoming, ...next };
+    this.guard.repaint(() => this.adopt());
+  }
+
+  /**
+   * 받아 둔 목록·값으로 바꾸고 화면을 맞춘다. 항목의 편집은 순번으로 저장되므로
+   * 데이터와 화면을 반드시 같은 순간에 바꾼다.
+   */
+  private adopt(): void {
+    const next = this.incoming;
+    this.incoming = null;
+    if (next) {
+      if (next.list) this.promptList = next.list;
+      if (next.choiceValues) this.choiceValues = next.choiceValues;
+      this.resolveActive(next.promptSetId);
+      this.renderSelector();
+    }
+    if (this.bodyStale || this.bodyKey() !== this.drawnKey) this.renderBody();
     this.refreshFoldBtn();
+  }
+
+  /** 항목 줄의 표시(이름·역할·켜짐)만 바뀌었다 — 쓰는 중·누르는 중이면 끝난 뒤에 다시 그린다. */
+  private requestBody(): void {
+    this.bodyStale = true;
+    this.guard.repaint(() => this.adopt());
+  }
+
+  private bodyKey(): string {
+    return JSON.stringify([
+      this.activeSessionFile,
+      this.activePresetFile,
+      this.activePreset,
+      this.choiceValues,
+    ]);
+  }
+
+  /** 방금 고친 값은 그 칸에 이미 보인다 — 그 저장의 알림으로 다시 그리지 않게 한다. */
+  private markShown(): void {
+    this.drawnKey = this.bodyKey();
   }
 
   /** 미설정이면 텍스트 모델일 때 ON 이 기본값 — 전송 로직과 동일하게 맞춘다. */
@@ -236,11 +283,10 @@ export class PromptsSection {
     }
   }
 
-  private async loadChoiceValues(): Promise<void> {
-    this.choiceValues = {};
-    if (!this.activeSessionFile) return;
+  private async loadChoiceValues(): Promise<Record<string, string[]>> {
+    if (!this.activeSessionFile) return {};
     const session = await this.plugin.store.getSession(this.activeSessionFile);
-    this.choiceValues = { ...(session?.meta.choiceValues ?? {}) };
+    return { ...(session?.meta.choiceValues ?? {}) };
   }
 
   // ─── render shell (once) ─────────────────────────────────────────
@@ -252,7 +298,7 @@ export class PromptsSection {
     this.headerEl = header;
     renderSectionHead(header, "프롬프트", "message-square");
 
-    // Toolbar 1: (드롭다운)(임포트)(익스포트)(+)
+    // Toolbar 1: (드롭다운)(가져오기)(내보내기)(+)
     header.setAttr("role", "button");
     header.setAttr("tabindex", "0");
     header.setAttr("aria-expanded", String(!this.collapsed));
@@ -276,8 +322,8 @@ export class PromptsSection {
     this.selectorEl.addEventListener("change", () =>
       void this.handleSelectorChange()
     );
-    this.makeIconBtn(tb1, "download", "임포트", () => this.handleImport());
-    this.makeIconBtn(tb1, "upload", "익스포트", () => void this.handleExport());
+    this.makeIconBtn(tb1, "download", "가져오기", () => this.handleImport());
+    this.makeIconBtn(tb1, "upload", "내보내기", () => void this.handleExport());
     this.makeIconBtn(tb1, "plus", "새 세트", () => void this.handleAddSet());
     this.makeIconBtn(tb1, "trash-2", "이 세트 삭제", () =>
       void this.handleDeleteSet()
@@ -301,11 +347,11 @@ export class PromptsSection {
       parent: this.contentEl,
       cls: "ggai-prompts-option-row",
       label: "미완성 문장 자르기",
-      desc: "닫히지 않은 대사 · 끝나지 않은 문장을 잘라 냅니다",
+      desc: "문장 중간에 끊긴 응답의 꼬리를 잘라 냅니다",
       title:
         "생성이 문장 한복판에서 끊겼을 때, 마지막으로 완결된 문장까지만 남깁니다. 완결된 자리가 없으면 그대로 둡니다.",
       checked: this.trimIncomplete,
-      onChange: (checked) => void this.handleTrimIncompleteToggle(checked),
+      onChange: (checked) => void withSaveNotice(this.handleTrimIncompleteToggle(checked)),
     });
 
     // NAI 형식으로 보내기 — 텍스트 컴플리션 전송 시 역할 토큰으로 감싸기.
@@ -313,9 +359,9 @@ export class PromptsSection {
       parent: this.contentEl,
       cls: "ggai-prompts-option-row",
       label: "NAI 형식으로 보내기",
-      desc: "<|system|> · <|user|> · <|assistant|> 로 감싸 보냅니다",
+      desc: "NovelAI 텍스트 모델용 — 역할 표시(<|system|> 등)로 감싸 보냅니다. 챗 모델에는 적용되지 않습니다",
       checked: this.naiFormat,
-      onChange: (checked) => void this.handleNaiFormatToggle(checked),
+      onChange: (checked) => void withSaveNotice(this.handleNaiFormatToggle(checked)),
     });
 
     // 이어쓰기 이음새 보정 (챗 모델) — 마지막 문장 반복 유도 후 응답에서 제거.
@@ -324,14 +370,15 @@ export class PromptsSection {
       parent: this.contentEl,
       cls: "ggai-prompts-option-row ggai-prompts-anchor-row",
       label: "이어쓰기 이음새 보정",
-      desc: "챗 모델용 — 마지막 문장을 받아쓰며 시작하고, 반복된 문장은 지웁니다",
+      desc: "챗 모델이 끊긴 자리에서 그대로 이어 쓰게 합니다",
       title:
         "챗 모델 전용. 본문 마지막 문장을 그대로 받아쓰며 시작하라고 지시하고, 응답 앞의 반복된 문장은 자동으로 제거합니다.",
       checked: this.continueAnchor,
-      onChange: (checked) => void this.handleContinueAnchorToggle(checked),
+      onChange: (checked) => void withSaveNotice(this.handleContinueAnchorToggle(checked)),
     });
 
     this.bodyEl = this.contentEl.createDiv({ cls: "ggai-prompts-body" });
+    this.guard.attachRepaint(this.contentEl);
   }
 
   private makeIconBtn(
@@ -380,12 +427,14 @@ export class PromptsSection {
   // ─── body (prompt list) ──────────────────────────────────────────
 
   private renderBody(): void {
+    this.bodyStale = false;
+    this.drawnKey = this.bodyKey();
     this.bodyEl.empty();
 
     if (!this.activePreset) {
       this.bodyEl.createDiv({
         cls: "ggai-detail-empty",
-        text: "프롬프트 세트를 선택하거나 임포트하세요.",
+        text: "프롬프트 세트를 고르거나 가져오세요.",
       });
       return;
     }
@@ -515,7 +564,7 @@ export class PromptsSection {
 
     if (item.kind === "marker") {
       const info = panel.createDiv({ cls: "ggai-prompt-edit-info" });
-      info.createSpan({ text: "marker 항목 — identifier: " });
+      info.createSpan({ text: "자동으로 채워지는 자리 — " });
       info.createEl("code", { text: item.identifier });
       if (item.identifier === "chatHistory") {
         this.appendHistoryRoleField(panel, item, idx);
@@ -637,8 +686,9 @@ export class PromptsSection {
     // refresh 가 입력칸을 재렌더로 날림). blur 미발생 화면 이탈은 flush() 가 방어.
     input.addEventListener("input", () => this.handleNameLive(idx, input.value));
     input.addEventListener("blur", () => {
+      // 줄의 이름 표시도 바뀐다. 여기서 바로 그리면 방금 누른 다음 칸이 사라진다.
+      if (this.bodyKey() !== this.drawnKey) this.requestBody();
       void this.flush();
-      this.renderBody(); // 접힌 row 이름 표시 갱신 (포커스는 이미 떠남).
     });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
@@ -657,7 +707,7 @@ export class PromptsSection {
     idx: number
   ): void {
     const row = panel.createDiv({ cls: "ggai-prompt-edit-row" });
-    row.createSpan({ cls: "ggai-prompt-edit-label", text: "소설 본문 롤" });
+    row.createSpan({ cls: "ggai-prompt-edit-label", text: "본문을 보낼 역할" });
     const sel = row.createEl("select", { cls: "ggai-prompt-edit-select" });
     const current = item.historyRole ?? "assistant";
     for (const [value, label] of [
@@ -672,7 +722,7 @@ export class PromptsSection {
     );
     panel.createDiv({
       cls: "ggai-prompt-wrap-hint",
-      text: "소설모드에서만 적용 — 지금까지의 본문을 어느 역할로 보낼지. 챗 모드는 각 메시지가 제 역할대로 나가므로 영향 없습니다.",
+      text: "소설 세션에서 지금까지의 본문을 어느 역할로 보낼지 정합니다. 챗 세션에는 영향이 없습니다.",
     });
   }
 
@@ -692,7 +742,7 @@ export class PromptsSection {
     const head = row.createEl("label", { cls: "ggai-prompt-wrap-head" });
     const cb = head.createEl("input", { attr: { type: "checkbox" } });
     cb.checked = item.wrap !== undefined;
-    head.createSpan({ text: "본문 가공" });
+    head.createSpan({ text: "앞뒤에 글 덧붙이기" });
 
     const taWrap = row.createDiv({ cls: "ggai-prompt-wrap-body" });
     if (item.wrap === undefined) taWrap.addClass("is-hidden");
@@ -705,7 +755,7 @@ export class PromptsSection {
     taWrap.createDiv({
       cls: "ggai-prompt-wrap-hint",
       text:
-        `${macro} 자리에 이 항목 내용이 들어갑니다. 매크로를 지우면 내용이 맨 뒤에 붙습니다. 앞뒤 줄바꿈은 자동으로 넣지 않습니다.`,
+        `${macro} 자리에 이 항목의 내용이 들어가고, 지우면 맨 뒤에 붙습니다. 줄바꿈은 적은 대로만 들어갑니다.`,
     });
 
     cb.addEventListener("change", () => {
@@ -780,10 +830,14 @@ export class PromptsSection {
     const item = this.promptList.find((p) => p.presetFile === val);
     if (!item) return;
     try {
-      await this.plugin.patchActiveSettings(
+      const applied = await this.plugin.patchActiveSettings(
         { promptSetId: item.preset.meta.id },
         this.activeSessionFile
       );
+      if (!applied) {
+        this.renderSelector();
+        return;
+      }
     } catch (err) {
       new Notice(
         `프롬프트 세트 변경 실패: ${err instanceof Error ? err.message : String(err)}`
@@ -812,16 +866,16 @@ export class PromptsSection {
         const result = await this.plugin.store.importFile(bytes, file.name);
         if (result.kind !== "prompt") {
           new Notice(
-            `이 곳에서는 프롬프트 프리셋만 임포트됩니다 (감지: ${result.kind}).`
+            `여기서는 프롬프트 세트만 가져올 수 있습니다 (고른 파일: ${result.kind}).`
           );
           return;
         }
         if (!result.write.ok) {
-          new Notice(`임포트 실패: ${result.write.reason}`);
+          new Notice(`가져오기 실패: ${result.write.reason}`);
           return;
         }
         const filePath = result.write.file;
-        new Notice(`프롬프트 임포트: ${filePath.split("/").pop()}`);
+        new Notice(`프롬프트 가져오기: ${filePath.split("/").pop()}`);
         this.promptList = await this.plugin.store.getPromptPresets();
         const newItem = this.promptList.find(
           (p) => p.presetFile === filePath
@@ -838,9 +892,9 @@ export class PromptsSection {
         this.renderBody();
         this.refreshFoldBtn();
       } catch (err) {
-        console.error("[GGAI Stella] 임포트 실패:", err);
+        console.error("[GGAI Stella] 가져오기 실패:", err);
         new Notice(
-          `임포트 실패: ${err instanceof Error ? err.message : String(err)}`
+          `가져오기 실패: ${err instanceof Error ? err.message : String(err)}`
         );
       }
     });
@@ -882,6 +936,7 @@ export class PromptsSection {
       return;
     }
     const file = this.activePresetFile;
+    const identifiers = this.activePreset.prompts.map((prompt) => prompt.identifier);
     const name = this.activePreset.meta.name || file.split("/").pop() || "세트";
     const confirmed = await new Promise<boolean>((resolve) => {
       new ConfirmModal(
@@ -912,6 +967,7 @@ export class PromptsSection {
       this.renderBody();
       this.refreshFoldBtn();
       new Notice(`프롬프트 세트 삭제: ${name}`);
+      await dropDeletedPromptItems(this.plugin, identifiers);
     } catch (err) {
       new Notice(
         `삭제 실패: ${err instanceof Error ? err.message : String(err)}`
@@ -951,8 +1007,8 @@ export class PromptsSection {
       ...this.activePreset.prompts[idx],
       enabled,
     };
+    this.requestBody();
     await this.save();
-    this.renderBody();
   }
 
   /** 항목 이름 라이브 반영 — 모델만 갱신 + dirty 표시. 저장/재렌더는 안 함. */
@@ -993,6 +1049,7 @@ export class PromptsSection {
   async flush(): Promise<void> {
     if (!this.promptDirty || !this.activePreset || !this.activePresetFile) return;
     this.promptDirty = false;
+    this.markShown();
     await this.save();
   }
 
@@ -1009,9 +1066,9 @@ export class PromptsSection {
     if (wrap === undefined) delete next.wrap;
     else next.wrap = wrap;
     this.activePreset.prompts[idx] = next;
-    await this.save();
     // 체크박스 토글일 때만 입력란 표시가 바뀌어 재렌더. blur 저장은 값만 바뀌니 포커스 보존.
-    if (rerender) this.renderBody();
+    if (rerender) this.requestBody();
+    await this.save();
   }
 
   private async handleHistoryRoleEdit(
@@ -1028,6 +1085,7 @@ export class PromptsSection {
     if (role === "assistant") delete next.historyRole;
     else next.historyRole = role;
     this.activePreset.prompts[idx] = next;
+    this.markShown();
     await this.save();
   }
 
@@ -1036,8 +1094,8 @@ export class PromptsSection {
     const item = this.activePreset.prompts[idx];
     if (item.kind !== "text" || item.role === role) return;
     this.activePreset.prompts[idx] = { ...item, role };
+    this.requestBody();
     await this.save();
-    this.renderBody();
   }
 
   private async handleChoiceChange(
@@ -1055,6 +1113,7 @@ export class PromptsSection {
       [blockId]: selectedIds,
     } });
     this.choiceValues = { ...session.meta.choiceValues };
+    this.markShown();
     await this.plugin.store.saveSession(this.activeSessionFile, session);
   }
 
@@ -1063,9 +1122,10 @@ export class PromptsSection {
     const arr = [...this.activePreset.prompts];
     const [moved] = arr.splice(from, 1);
     arr.splice(to, 0, moved);
-    this.activePreset = { ...this.activePreset, prompts: arr };
-    await this.save();
+    // 순번이 바뀌는 변경은 저장을 기다리지 않고 바로 그린다 — 그 사이의 편집이 옛 순번으로 들어가지 않게.
+    this.activePreset.prompts = arr;
     this.renderBody();
+    await this.save();
   }
 
   private async handleAddItem(): Promise<void> {
@@ -1082,14 +1142,11 @@ export class PromptsSection {
       content: "",
       enabled: true,
     };
-    this.activePreset = {
-      ...this.activePreset,
-      prompts: [...this.activePreset.prompts, newItem],
-    };
+    this.activePreset.prompts = [...this.activePreset.prompts, newItem];
     this.expandedItemIds.add(newItem.id);
-    await this.save();
     this.renderBody();
     this.refreshFoldBtn();
+    await this.save();
   }
 
   private async handleDelete(idx: number, item: StellaPromptItem): Promise<void> {
@@ -1109,26 +1166,27 @@ export class PromptsSection {
     const arr = [...this.activePreset.prompts];
     arr.splice(idx, 1);
     this.expandedItemIds.delete(item.id);
-    this.activePreset = { ...this.activePreset, prompts: arr };
-    await this.save();
+    this.activePreset.prompts = arr;
     this.renderBody();
     this.refreshFoldBtn();
+    const saved = await this.save();
+    if (saved) await dropDeletedPromptItem(this.plugin, item.identifier);
   }
 
-  private async save(): Promise<void> {
-    if (!this.activePreset || !this.activePresetFile) return;
-    this.savingSelf = true;
+  /** 저장하지 못했으면 알리고 false. */
+  private async save(): Promise<boolean> {
+    if (!this.activePreset || !this.activePresetFile) return false;
     try {
       await this.plugin.store.savePromptPreset(
         this.activePresetFile,
         this.activePreset
       );
+      return true;
     } catch (err) {
       new Notice(
         `프롬프트 저장 실패: ${err instanceof Error ? err.message : String(err)}`
       );
-    } finally {
-      this.savingSelf = false;
+      return false;
     }
   }
 }

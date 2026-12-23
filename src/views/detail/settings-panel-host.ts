@@ -1,6 +1,7 @@
 import type StellaEnginePlugin from "../../main";
 import type { ActiveSettings } from "../../types/preset";
-import { createPanelContext, listPanelRows } from "./panel-rows";
+import { EditGuard } from "../edit-guard";
+import { createPanelContext, listPanelRows, needsSettingsRepaint, settingsPaintKey } from "./panel-rows";
 import { rowRemoteItemId } from "./remote-config";
 import { panelRowLabel } from "./remote-items";
 import { renderRemoteStar } from "./remote-star";
@@ -18,10 +19,18 @@ import { renderRemoteStar } from "./remote-star";
  *
  * 패널이 공용 컨트롤 킷으로 그린 줄마다 이름 옆에 별을 붙인다 — 누르면 그 줄이 리모컨에 올라간다.
  * 패널은 별을 모른다(킷이 남긴 줄 표식만 본다 — `panel-rows.ts`).
+ *
+ * 다시 그리기는 모두 `EditGuard.repaint` 를 거친다 — 이 패널에서 쓰는 중·누르는 중이면 끝난 뒤에 그린다.
  */
 export class SettingsPanelHost {
   private body: HTMLElement;
   private settings: ActiveSettings = {};
+  /** 지금 화면을 그릴 때 패널에 넘긴 컨텍스트. */
+  private ctx: unknown = null;
+  private guard = new EditGuard();
+  private drawnKey: string | null = null;
+  private stale = true;
+  private seq = 0;
 
   constructor(
     container: HTMLElement,
@@ -30,37 +39,63 @@ export class SettingsPanelHost {
     private panelId: string
   ) {
     this.body = container.createDiv({ cls: "ggai-expand-pane" }).createDiv({ cls: "ggai-media-body" });
+    this.guard.attachRepaint(this.body);
   }
 
   async load(): Promise<void> {
     await this.refresh();
   }
 
-  /** 활성 설정을 다시 읽고 패널을 다시 그린다. */
+  /** 설정 말고 다른 재료(프롬프트·모델 목록 등)가 바뀌었다 — 값이 그대로여도 다시 그린다. */
   async refresh(): Promise<void> {
-    this.settings = await this.plugin.resolveActiveSettings(this.activeSessionFile);
-    this.render();
+    this.stale = true;
+    await this.refreshSettings();
+  }
+
+  /** 활성 설정이 바뀌었다 — 그려 둔 값과 다를 때만 다시 그린다. */
+  async refreshSettings(): Promise<ActiveSettings> {
+    const seq = ++this.seq;
+    const settings = await this.plugin.resolveActiveSettings(this.activeSessionFile);
+    if (seq !== this.seq) return settings;
+    this.settings = settings;
+    this.guard.repaint(() => this.paint());
+    return settings;
+  }
+
+  private paint(): void {
+    if (needsSettingsRepaint(this.drawnKey, this.settings, this.stale)) this.render();
+  }
+
+  private rerender(): void {
+    this.stale = true;
+    this.guard.repaint(() => this.paint());
+  }
+
+  /** 지금 화면이 그 컨텍스트로 그려졌는가(`PANEL_DATA_CHANGED` 의 자기 에코 구분). */
+  drew(ctx: unknown): boolean {
+    return ctx === this.ctx;
   }
 
   private render(): void {
     const panel = this.plugin.settingsPanels.list().find((p) => p.id === this.panelId);
     if (!this.body.isConnected) return;
+    this.stale = false;
+    this.drawnKey = settingsPaintKey(this.settings);
     this.body.empty();
     if (!panel) return;
-    panel.render(
-      this.body,
-      createPanelContext({
-        plugin: this.plugin,
-        panel,
-        sessionFile: this.activeSessionFile,
-        settings: this.settings,
-        afterPatch: async () => {
-          await this.refresh();
-          return this.settings;
-        },
-        rerender: () => this.render(),
-      })
-    );
+    const ctx = createPanelContext({
+      plugin: this.plugin,
+      panel,
+      sessionFile: this.activeSessionFile,
+      settings: this.settings,
+      afterPatch: (saved) => {
+        if (!saved) this.stale = true;
+        return this.refreshSettings();
+      },
+      rerender: () => this.rerender(),
+    });
+    this.ctx = ctx;
+    panel.render(this.body, ctx);
     for (const row of listPanelRows(this.body)) {
       if (!row.labelEl) continue;
       renderRemoteStar(

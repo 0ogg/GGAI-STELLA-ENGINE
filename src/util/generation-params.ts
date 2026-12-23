@@ -39,6 +39,19 @@ export function paramsToOverride(
 }
 
 /**
+ * 출력 길이를 모델 프로필의 상한으로 자른다. Core 는 요청에 적힌 출력 길이를 그대로 보내므로 여기서 자른다.
+ * 저장값은 바꾸지 않는다(새 객체를 돌려준다). 입력 쪽 상한은 `resolveTokenBudget` 이 맡는다.
+ */
+export function capOutputTokens(
+  params: PromptPresetParams | undefined,
+  profileLimit: number | undefined
+): PromptPresetParams | undefined {
+  if (params?.maxOutputTokens === undefined || !profileLimit || profileLimit <= 0) return params;
+  if (params.maxOutputTokens <= profileLimit) return params;
+  return { ...params, maxOutputTokens: profileLimit };
+}
+
+/**
  * 출력 길이 상한만 뗀 paramsOverride — 샘플링(temperature/topP/…)은 그대로 둔다.
  *
  * 본문 이어쓰기의 출력 제한은 "한 번에 이만큼만 써라"는 **본문 분량 설정**이다.

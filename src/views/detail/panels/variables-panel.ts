@@ -4,9 +4,9 @@
  * 실리태번 쪽 카드들이 토글 팝업을 그리려고 JS 스크립트를 통째로 끼워 넣는 이유가
  * 이것뿐이라, 이 패널 하나가 그 스크립트들을 대체한다(`게임형 카드 지원 스펙.md` U1).
  *
- * 재렌더 규칙 — 입력칸은 blur(change) 시점에만 커밋하고 **다시 그리지 않는다**.
- * 줄이 늘거나 줄 때만 전체 재렌더. 타이핑 중 재렌더가 없으므로 포커스가 날아갈 자리가
- * 애초에 없다(회귀금지: 입력 중 재렌더).
+ * 재렌더 규칙 — 입력칸은 blur(change) 시점에만 커밋한다. 이름이 바뀌거나 줄이 늘고 줄 때만
+ * 다시 그리고, 다른 칸에 쓰는 중이면 호스트가 끝난 뒤로 미룬다. 미뤄진 동안에도 줄의 조작이
+ * 맞게 저장되도록 줄은 제 지금 이름을 들고 있다(회귀금지: 입력 중 재렌더).
  */
 
 import { Notice, setIcon } from "obsidian";
@@ -14,6 +14,8 @@ import type {
   SettingsPanel,
   SettingsPanelContext,
 } from "../../../services/settings-panel-registry";
+import { confirmDelete } from "../../modals";
+import { withSaveNotice } from "../save-notice";
 
 /** 한 구역이 다루는 값의 출처. */
 type Scope = "session" | "global";
@@ -83,12 +85,15 @@ function renderScope(
   parent: HTMLElement,
   ctx: SettingsPanelContext,
   scope: Scope,
-  vars: Record<string, string>
+  current: Record<string, string>
 ): void {
+  const vars = { ...current };
   const save = (patch: Record<string, string | null>): Promise<void> =>
-    scope === "global"
-      ? ctx.plugin.variables.setGlobals(patch)
-      : ctx.plugin.variables.setSessionVars(ctx.activeSessionFile!, patch);
+    withSaveNotice(
+      scope === "global"
+        ? ctx.plugin.variables.setGlobals(patch)
+        : ctx.plugin.variables.setSessionVars(ctx.activeSessionFile!, patch)
+    );
 
   const names = Object.keys(vars).sort((a, b) => a.localeCompare(b));
   if (names.length === 0) {
@@ -98,7 +103,8 @@ function renderScope(
     });
   }
 
-  for (const name of names) {
+  for (const initial of names) {
+    let name = initial;
     const row = parent.createDiv({ cls: "ggai-var-row" });
 
     const nameInput = row.createEl("input", {
@@ -129,13 +135,15 @@ function renderScope(
         new Notice(`"${next}" 는 이미 있습니다.`);
         return;
       }
-      void save({ [name]: null, [next]: valueInput.value }).then(() =>
-        ctx.rerender()
-      );
+      const before = name;
+      name = next;
+      delete vars[before];
+      vars[next] = valueInput.value;
+      void save({ [before]: null, [next]: valueInput.value }).then(() => ctx.rerender());
     });
 
     valueInput.addEventListener("change", () => {
-      void save({ [nameInput.value.trim() || name]: valueInput.value });
+      void save({ [name]: valueInput.value });
     });
 
     const del = row.createEl("button", {
@@ -144,7 +152,11 @@ function renderScope(
     });
     setIcon(del, "trash-2");
     del.addEventListener("click", () => {
-      void save({ [name]: null }).then(() => ctx.rerender());
+      void confirmDelete(ctx.plugin.app, "변수 삭제", `"${name}" 변수를 삭제할까요?`).then(
+        (confirmed) => {
+          if (confirmed) void save({ [name]: null }).then(() => ctx.rerender());
+        }
+      );
     });
   }
 

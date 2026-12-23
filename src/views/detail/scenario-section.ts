@@ -6,6 +6,7 @@ import type {
 } from "../../types/scenario";
 import type { StellaSession } from "../../types/session";
 import { buildSessionContextDryRun } from "../../util/build-session-context";
+import { isIllustrationActive, isTranslationActive } from "../../util/extension-gates";
 import type { LorebookListItem } from "../../util/scan-lorebooks";
 import { uuidv4 } from "../../util/uuid";
 import { ContextPreviewModal } from "../context-preview-modal";
@@ -43,7 +44,7 @@ export class ScenarioSection {
 
   private memoryEl: HTMLTextAreaElement | null = null;
   private authorNoteEl: HTMLTextAreaElement | null = null;
-  /** 작가노트 전용 프롬프트 선택 영역 — 부분 갱신용. */
+  /** 작가노트 틀 선택 영역 — 부분 갱신용. */
   private authorNoteTemplateAreaEl: HTMLElement | null = null;
   private sessionFieldsCollapsed = false;
   private sessionFieldsBodyEl: HTMLElement | null = null;
@@ -428,27 +429,27 @@ export class ScenarioSection {
     body.toggleClass("is-collapsed", this.sessionFieldsCollapsed);
     this.sessionFieldsBodyEl = body;
 
-    // [현재 컨텍스트 확인] — 메모리 위에 단독 버튼.
+    // [AI에 보낼 내용 보기] — 메모리 위에 단독 버튼.
     const ctxBtnRow = body.createDiv({ cls: "ggai-ctx-button-row" });
     const ctxBtn = ctxBtnRow.createEl("button", {
       cls: "ggai-btn",
     });
     setIcon(ctxBtn, "search");
-    ctxBtn.createSpan({ text: "현재 컨텍스트 확인" });
-    ctxBtn.title = "AI 에 보낼 최종 메시지를 미리 봅니다.";
+    ctxBtn.createSpan({ text: "AI에 보낼 내용 보기" });
+    ctxBtn.title = "AI에 실제로 보내는 글 전체를 미리 봅니다.";
     ctxBtn.addEventListener("click", () => void this.handleShowContext());
 
     this.memoryEl = this.makeTextField(
       body,
       "메모리",
-      "chatHistory 앞에 system 으로 삽입.",
+      "이야기 내내 기억해야 할 내용. 본문 앞에 들어갑니다.",
       session.meta.memory ?? "",
       (v) => this.queueSession({ memory: v })
     );
     this.authorNoteEl = this.makeTextField(
       body,
       "작가노트",
-      "본문 끝에서 4번째 문단 앞에 system 으로 삽입 (본문이 4문단 이하면 맨 앞).",
+      "지금 장면에 주는 지시. 본문 끝 근처(끝에서 4번째 문단 앞, 챗은 4번째 메시지 앞)에 들어갑니다. 본문이 그보다 짧으면 맨 앞에 들어갑니다.",
       session.meta.authorNote ?? "",
       (v) => this.queueSession({ authorNote: v })
     );
@@ -459,7 +460,7 @@ export class ScenarioSection {
   }
 
   /**
-   * 작가노트 전용 프롬프트 선택 — 고른 프롬프트의 {{MAIN}} 자리에 작가노트가 들어가
+   * 작가노트 틀 선택 — 고른 프롬프트의 {{MAIN}} 자리에 작가노트가 들어가
    * 부연 설명과 함께 전송된다. "없음"이 기본(작가노트를 그대로 삽입).
    */
   private renderAuthorNoteTemplatePicker(): void {
@@ -471,7 +472,8 @@ export class ScenarioSection {
     renderMediaPromptPicker({
       plugin: this.plugin,
       parent: area,
-      label: "작가노트 전용 프롬프트",
+      label: "작가노트 틀",
+      desc: "{{MAIN}} 자리에 작가노트가 들어갑니다. 작가노트를 감싸는 안내문을 정해 둘 수 있습니다.",
       bucket: "authorNote",
       activeId: session.meta.authorNoteTemplateId,
       allowNone: true,
@@ -490,7 +492,7 @@ export class ScenarioSection {
     });
   }
 
-  /** 작가노트 전용 프롬프트 선택 저장 — 빈 문자열이면 "없음"(필드 제거). */
+  /** 작가노트 틀 선택 저장 — 빈 문자열이면 "없음"(필드 제거). */
   private async saveAuthorNoteTemplate(id: string): Promise<void> {
     const file = this.activeSessionFile;
     if (!file) return;
@@ -621,7 +623,7 @@ export class ScenarioSection {
       }
     }
 
-    // ─── 자동 생성 — 세션 기억 / 번역 용어집. 잘못 적힌 내용을 그 자리에서 고칠 수
+    // ─── 자동 기록 — 세션 기억 / 번역 용어집. 잘못 적힌 내용을 그 자리에서 고칠 수
     //     있게 세션과 가장 밀접한 책을 여기 노출한다 (편집 버튼 = 편집 페이지 직행).
     const autoId = session.meta.autoLorebookId;
     const glossaryId = stella?.translationGlossaryLorebookId;
@@ -632,7 +634,7 @@ export class ScenarioSection {
     }
     if (autoRows.length > 0) {
       const autoWrap = wrap.createDiv({ cls: "ggai-session-lorebook-group" });
-      autoWrap.createDiv({ cls: "ggai-text-field-label", text: "자동 생성" });
+      autoWrap.createDiv({ cls: "ggai-text-field-label", text: "자동 기록" });
       const autoListEl = autoWrap.createDiv({ cls: "ggai-lorebook-checklist" });
       for (const row of autoRows) {
         this.renderLoreRow(autoListEl, row.id, { badge: row.badge });
@@ -740,22 +742,18 @@ export class ScenarioSection {
       {
         key: "translationLorebookIds",
         label: "번역 로어북",
-        enabled:
-          this.plugin.isExtensionEnabled("stella:translation") &&
-          session.meta.translation?.enabled === true,
+        enabled: isTranslationActive(this.plugin, session.meta),
         ids: stella?.translationLorebookIds ?? [],
       },
       {
         key: "illustrationLorebookIds",
         label: "삽화 로어북",
-        enabled:
-          this.plugin.isExtensionEnabled("stella:illustration") &&
-          session.meta.illustration?.enabled === true,
+        enabled: isIllustrationActive(this.plugin, session.meta),
         ids: stella?.illustrationLorebookIds ?? [],
       },
     ];
 
-    // 용어집은 위 "자동 생성" 그룹에서 이미 보여준다 — 여기 중복 표시하지 않는다.
+    // 용어집은 위 "자동 기록" 그룹에서 이미 보여준다 — 여기 중복 표시하지 않는다.
     const glossaryId = stella?.translationGlossaryLorebookId;
 
     for (const g of groups) {
@@ -763,7 +761,11 @@ export class ScenarioSection {
       const groupEl = wrap.createDiv({ cls: "ggai-session-lorebook-group" });
       groupEl.createDiv({
         cls: "ggai-text-field-label",
-        text: `${g.label} (시나리오 공유)`,
+        text: g.label,
+      });
+      groupEl.createDiv({
+        cls: "ggai-text-field-hint",
+        text: "이 시나리오의 모든 세션이 함께 씁니다.",
       });
       const listed = g.ids.filter((id) => id !== glossaryId);
       if (listed.length > 0) {
@@ -883,7 +885,7 @@ export class ScenarioSection {
     return ta;
   }
 
-  // ─── 현재 컨텍스트 확인 (CTX) ──────────────────────────────────────
+  // ─── AI에 보낼 내용 보기 (CTX) ──────────────────────────────────────
 
   private async handleShowContext(): Promise<void> {
     const file = this.activeSessionFile;
@@ -908,7 +910,7 @@ export class ScenarioSection {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error("[GGAI Stella] 컨텍스트 미리보기 실패:", err);
-      new Notice(`컨텍스트 미리보기 실패: ${msg}`);
+      new Notice(`AI에 보낼 내용을 불러오지 못했습니다: ${msg}`);
     }
   }
 

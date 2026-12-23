@@ -3,7 +3,8 @@ import { REGEX_PLACEMENT, type RegexExtensionTarget } from "../types/regex";
 import { scenarioFileOfSessionFile } from "./build-session-context";
 import { applyMacros } from "./macros";
 import { getRegexedString, runRegexScript } from "./regex-engine";
-import { collectRegexScripts } from "./regex-scripts";
+import { isRegexActive } from "./extension-gates";
+import { collectActiveRegexScripts } from "./regex-scripts";
 
 /** 세션 파일 기준 정규식 매크로 치환({{char}}/{{user}}) + 시나리오 항목 조회. */
 async function resolveRegexContext(
@@ -42,17 +43,10 @@ export async function applyRawRegexToGeneration(
 ): Promise<string> {
   if (!text) return text;
   // 정규식 후처리 확장이 꺼져 있으면 저장 원문 치환도 하지 않는다(완전 비활성화).
-  if (!plugin.isExtensionEnabled("stella:regex")) return text;
+  if (!isRegexActive(plugin)) return text;
   try {
     const { item, substitute } = await resolveRegexContext(plugin, sessionFile);
-    const stellaId = item?.scenario.data?.extensions?.stella?.id;
-    const scripts = collectRegexScripts({
-      global: plugin.data.regexScripts,
-      scenario: item?.scenario,
-      scenarioAllowed:
-        !!stellaId &&
-        (plugin.data.regexScriptsAllowedScenarios ?? []).includes(stellaId),
-    });
+    const scripts = collectActiveRegexScripts(plugin, item?.scenario);
     if (scripts.length === 0) return text;
     return getRegexedString(text, REGEX_PLACEMENT.AI_OUTPUT, scripts, {
       depth: 0,
@@ -79,7 +73,7 @@ export async function createExtensionRegexApplier(
 ): Promise<((text: string) => string) | null> {
   try {
     // 정규식 후처리 확장이 꺼져 있으면 후가공을 하지 않는다(완전 비활성화).
-    if (!plugin.isExtensionEnabled("stella:regex")) return null;
+    if (!isRegexActive(plugin)) return null;
     const scripts = (plugin.data.extensionRegex?.[target] ?? []).filter(
       (s) => !s.disabled
     );

@@ -177,6 +177,11 @@ export class ConfirmModal extends Modal {
   }
 }
 
+/** 삭제 확인 — 제목 "○○ 삭제", 버튼 "삭제". */
+export function confirmDelete(app: App, title: string, message: string): Promise<boolean> {
+  return new Promise((resolve) => new ConfirmModal(app, title, message, "삭제", resolve).open());
+}
+
 /**
  * 시나리오 복사 시 포함할 세션을 고르는 모달.
  */

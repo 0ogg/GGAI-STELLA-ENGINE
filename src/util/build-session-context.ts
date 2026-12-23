@@ -35,7 +35,8 @@ import { getDefaultPrompts, resolveMediaPrompt } from "./default-media-prompts";
 import type { MediaPromptItem } from "../types/preset";
 import { REGEX_PLACEMENT } from "../types/regex";
 import { getRegexedString } from "./regex-engine";
-import { collectRegexScripts } from "./regex-scripts";
+import { collectActiveRegexScripts } from "./regex-scripts";
+import { activeLorebookPlus } from "./extension-gates";
 import { appendAttachmentContext } from "./chat-attachments";
 import { nodeImageAttachments, novelAttachmentContext, latestPromptAttachments } from "../session/media-contributions";
 import { buildCharacterAssetMacros } from "./character-assets";
@@ -150,7 +151,7 @@ import {
   currentParagraphLength,
   extractAnchorSentence,
 } from "./continuation-anchor";
-import { paramsToOverride } from "./generation-params";
+import { capOutputTokens, paramsToOverride } from "./generation-params";
 import { buildGroupMemberLorebook } from "./group-lorebook";
 import { formatIdleEn } from "./idle-duration";
 import { resolveNaiFormat } from "./model-kind-policy";
@@ -177,7 +178,7 @@ import {
 /**
  * 세션 → "API 에 보낼 단 하나의 전송본" 단일 진실 소스.
  *
- * 대전제: 미리보기(현재 컨텍스트 확인)와 실제 생성은 **반드시 같은 코드 경로**로
+ * 대전제: 미리보기(AI에 보낼 내용 보기)와 실제 생성은 **반드시 같은 코드 경로**로
  * 전송본을 만든다. 그래야 사용자가 미리보기에서 본 그대로가 모델에 전송되고,
  * 출력 문제의 원인을 미리보기만 보고 짚을 수 있다.
  *
@@ -304,6 +305,9 @@ export async function planSessionRequest(
   if (!profile) {
     return { error: "활성 프로필이 없습니다. 우측 사이드바에서 모델을 선택하세요." };
   }
+  // 저장된 출력 길이는 다른 모델에 맞춘 값일 수 있다 — 이 모델의 상한으로 자른다. 입력 예산도 이 값만큼
+  // 자리를 비우므로(resolveTokenBudget) 예산을 정하기 전에 잘라야 본문이 덩달아 줄지 않는다.
+  settings.params = capOutputTokens(settings.params, profile.maxOutputTokensLimit);
 
   const leafId = opts.leafId ?? session.meta.activeLeafId;
 
@@ -542,7 +546,8 @@ export async function planSessionRequest(
   // ── 로어북 확장 — AI 매칭 (생성 전 선별 모델이 필요한 엔트리를 고른다).
   // 미리보기(dryRun)는 새 AI 호출 없이 마지막 선별 결과를 재사용 — 직전 생성에
   // 실제로 쓰인 값이므로 전송본과 같은 경로/같은 결과가 유지된다.
-  const lorebookPlus = settings.lorebookPlus ?? {};
+  // 확장이 꺼져 있으면 빈 설정이 온다 — AI 선택 없음, 키워드 매칭은 기본(켜짐).
+  const lorebookPlus = activeLorebookPlus(plugin, settings);
   let forcedEntryKeys: string[] | undefined;
   if (lorebookPlus.aiMatching === true) {
     if (opts.dryRun) {
@@ -605,14 +610,7 @@ export async function planSessionRequest(
   // 메시지, depth = 끝에서 몇 번째(0 = 마지막). 전송본 단일 경로라 미리보기에도
   // 자동으로 동일 반영된다. 저장 원문(raw)·표시(display) 시점 스크립트는 여기서
   // isPrompt 필터에 걸러져 원문을 건드리지 않는다.
-  const scenarioStellaId = scenarioItem?.scenario.data?.extensions?.stella?.id;
-  const regexScripts = collectRegexScripts({
-    global: plugin.data.regexScripts,
-    scenario: scenarioItem?.scenario,
-    scenarioAllowed:
-      !!scenarioStellaId &&
-      (plugin.data.regexScriptsAllowedScenarios ?? []).includes(scenarioStellaId),
-  });
+  const regexScripts = collectActiveRegexScripts(plugin, scenarioItem?.scenario);
   const regexSubstitute = (s: string) =>
     applyMacros(s, { char: speakerName, user: userName, variables });
   const regexMessage = (text: string, role: "user" | "assistant", depth: number) =>

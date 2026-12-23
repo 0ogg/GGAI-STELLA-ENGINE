@@ -1,5 +1,5 @@
 import type StellaEnginePlugin from "../main";
-import type { ActiveSettings } from "../types/preset";
+import type { ActiveSettings, ActiveSettingsPatch } from "../types/preset";
 
 /**
  * 확장 탭(우측 디테일 `확장`)에 꽂히는 설정 패널 하나가 받는 컨텍스트.
@@ -17,8 +17,15 @@ export interface SettingsPanelContext {
   activeSessionFile: string | null;
   /** 렌더 시점의 스텔라 활성 설정 스냅샷. */
   settings: ActiveSettings;
-  /** 스텔라 활성 설정 부분 갱신 + 자동 재조회 + 이 패널 재렌더. 내장 패널 전용. */
-  patchSettings: (patch: Partial<ActiveSettings>) => Promise<ActiveSettings>;
+  /**
+   * 스텔라 활성 설정 부분 갱신 + 자동 재조회 + 이 패널 재렌더. 내장 패널 전용.
+   * 묶음(번역·삽화 …)은 통째 교체다. 항목 하나를 바꿀 때는 `mergeGroups` 로 그 항목만 넘긴다 —
+   * `settings` 는 그릴 때의 사본이라, 거기에 덮어 통째로 넘기면 그 사이의 다른 변경을 되돌린다.
+   */
+  patchSettings: (
+    patch: ActiveSettingsPatch,
+    opts?: { mergeGroups?: boolean }
+  ) => Promise<ActiveSettings>;
   /** 이 패널 전용 저장 칸에서 읽기. 다른 패널·스텔라 본체 설정과 격리됨. */
   getPanelData: <T = unknown>() => T | undefined;
   /** 이 패널 전용 저장 칸에 병합 저장 + 이 패널 재렌더. */
