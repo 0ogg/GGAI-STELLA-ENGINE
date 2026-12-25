@@ -16,6 +16,9 @@ import type { SessionVariableLog, VariableDelta } from "../types/variables";
 import { isEmptyVariableLog } from "../types/variables";
 import { mergeDelta, resolveVariablesAt } from "../util/variables";
 
+/** 전역 값이 바뀌었다(세션 값은 세션 저장이 `session-changed` 로 알린다). */
+export const GLOBAL_VARIABLES_CHANGED = "global-variables-changed";
+
 export class VariablesService {
   constructor(private plugin: StellaEnginePlugin) {}
 
@@ -33,6 +36,7 @@ export class VariablesService {
       else next[key] = value;
     }
     await this.plugin.savePluginData({ globalVariables: next });
+    this.plugin.store.trigger(GLOBAL_VARIABLES_CHANGED);
   }
 
   // ── 세션 값 ──

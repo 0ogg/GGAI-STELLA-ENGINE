@@ -14,23 +14,27 @@ import type {
   SettingsPanel,
   SettingsPanelContext,
 } from "../../../services/settings-panel-registry";
+import { listItemRowKey } from "../../../util/remote-item-ids";
 import { confirmDelete } from "../../modals";
+import { notifyPanelDataChanged } from "../panel-rows";
+import { rowRemoteItemId, setRemoteItemStarred } from "../remote-config";
+import { panelRowLabel } from "../remote-items";
+import { renameRemoteItem } from "../remote-star";
 import { withSaveNotice } from "../save-notice";
+import { markSettingRow } from "../setting-controls";
+
+export const VARIABLES_PANEL_ID = "stella:variables";
+const PANEL_TITLE = "변수";
 
 /** 한 구역이 다루는 값의 출처. */
 type Scope = "session" | "global";
 
 export function createVariablesSettingsPanel(): SettingsPanel {
-  // 비동기(세션 로드) 결과가 옛 렌더에 꽂히지 않게 하는 카운터 (확장 패널 스펙.md).
-  let renderSeq = 0;
-
   return {
-    id: "stella:variables",
-    title: "변수",
+    id: VARIABLES_PANEL_ID,
+    title: PANEL_TITLE,
     order: 6, // 정규식(3) 뒤.
     render(body, ctx) {
-      const seq = ++renderSeq;
-
       body.createDiv({
         cls: "ggai-regex-section-hint",
         text:
@@ -44,6 +48,7 @@ export function createVariablesSettingsPanel(): SettingsPanel {
         cls: "ggai-regex-section-title",
         text: "이 세션",
       });
+      let pending: Promise<void> | undefined;
       if (!ctx.activeSessionFile) {
         sessionSection.createDiv({
           cls: "ggai-regex-section-hint",
@@ -52,15 +57,15 @@ export function createVariablesSettingsPanel(): SettingsPanel {
       } else {
         const slot = sessionSection.createDiv();
         slot.createDiv({ cls: "ggai-regex-section-hint", text: "불러오는 중…" });
-        void ctx.plugin.variables
+        pending = ctx.plugin.variables
           .resolveActive(ctx.activeSessionFile)
           .then((vars) => {
-            if (seq !== renderSeq) return; // 옛 렌더 결과 — 버린다
+            if (!body.contains(slot)) return; // 읽는 사이 본문을 다시 그렸다 — 버린다
             slot.empty();
             renderScope(slot, ctx, "session", vars);
           })
           .catch(() => {
-            if (seq !== renderSeq) return;
+            if (!body.contains(slot)) return;
             slot.empty();
             slot.createDiv({
               cls: "ggai-regex-section-hint",
@@ -76,6 +81,7 @@ export function createVariablesSettingsPanel(): SettingsPanel {
         text: "모든 세션 공통",
       });
       renderScope(globalSection, ctx, "global", ctx.plugin.variables.getGlobals());
+      return pending;
     },
   };
 }
@@ -88,12 +94,17 @@ function renderScope(
   current: Record<string, string>
 ): void {
   const vars = { ...current };
-  const save = (patch: Record<string, string | null>): Promise<void> =>
-    withSaveNotice(
+  const save = async (patch: Record<string, string | null>): Promise<void> => {
+    await withSaveNotice(
       scope === "global"
         ? ctx.plugin.variables.setGlobals(patch)
         : ctx.plugin.variables.setSessionVars(ctx.activeSessionFile!, patch)
     );
+    notifyPanelDataChanged(ctx, VARIABLES_PANEL_ID);
+  };
+  // 변수에는 이름 말고 다른 식별자가 없다 — 이름이 열쇠이고, 이름을 바꾸면 별도 새 이름으로 옮긴다.
+  const itemId = (name: string): string =>
+    rowRemoteItemId(VARIABLES_PANEL_ID, listItemRowKey(scope, name));
 
   const names = Object.keys(vars).sort((a, b) => a.localeCompare(b));
   if (names.length === 0) {
@@ -114,7 +125,11 @@ function renderScope(
     });
     nameInput.value = name;
 
-    const valueInput = row.createEl("input", {
+    // 값 칸 — 리모컨에는 이 부분만 올라간다. 이름표는 설정 화면에서는 비어 있고(이름 칸이 옆에 있다)
+    // 별이 붙는 자리, 리모컨에서는 이름이 적히는 자리다.
+    const main = row.createDiv({ cls: "ggai-var-main" });
+    markSettingRow(main, main.createSpan(), name, undefined, listItemRowKey(scope, name));
+    const valueInput = main.createEl("input", {
       cls: "ggai-var-value",
       type: "text",
       attr: { "aria-label": "값" },
@@ -139,7 +154,11 @@ function renderScope(
       name = next;
       delete vars[before];
       vars[next] = valueInput.value;
-      void save({ [before]: null, [next]: valueInput.value }).then(() => ctx.rerender());
+      void save({ [before]: null, [next]: valueInput.value })
+        .then(() =>
+          renameRemoteItem(ctx.plugin, itemId(before), itemId(next), panelRowLabel(PANEL_TITLE, next))
+        )
+        .then(() => ctx.rerender());
     });
 
     valueInput.addEventListener("change", () => {
@@ -154,7 +173,10 @@ function renderScope(
     del.addEventListener("click", () => {
       void confirmDelete(ctx.plugin.app, "변수 삭제", `"${name}" 변수를 삭제할까요?`).then(
         (confirmed) => {
-          if (confirmed) void save({ [name]: null }).then(() => ctx.rerender());
+          if (!confirmed) return;
+          void save({ [name]: null })
+            .then(() => setRemoteItemStarred(ctx.plugin, itemId(name), false))
+            .then(() => ctx.rerender());
         }
       );
     });

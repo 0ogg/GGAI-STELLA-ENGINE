@@ -8061,7 +8061,12 @@ body.is-mobile .ggai-chat-inputbar {
   gap: 4px;
   margin-bottom: 4px;
 }
-.ggai-var-row input {
+/* 값 칸 + 별 자리 — 설정 화면에서는 줄에 그대로 풀린다. */
+.ggai-var-main {
+  display: contents;
+}
+.ggai-var-row input,
+.ggai-remote-body .ggai-var-value {
   min-width: 0; /* flex 안에서 입력칸이 줄어들 수 있게 */
   font-size: 0.82em;
   padding: 3px 6px;
@@ -8119,32 +8124,51 @@ body.is-mobile .ggai-chat-inputbar {
   color: var(--text-faint);
   padding: 4px 2px;
 }
+/* 스위치 | 이름(+ 별) 아래 요약 | 버튼 셋 */
 .ggai-regex-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
   align-items: center;
-  gap: 8px;
+  column-gap: 8px;
   padding: 6px 8px;
   border: 1px solid var(--background-modifier-border);
   border-radius: 6px;
 }
-.ggai-regex-row-info {
-  flex: 1 1 0;
-  min-width: 0;
-  cursor: pointer;
+/* 스위치 + 이름 — 설정 화면에서는 줄의 칸에 그대로 풀린다. */
+.ggai-regex-row-main {
+  display: contents;
+}
+.ggai-regex-row .ggai-form-checkbox {
+  grid-area: 1 / 1 / span 2 / auto;
 }
 .ggai-regex-row-name {
+  grid-area: 1 / 2;
+  display: flex;
+  align-items: center;
+  min-width: 0;
   font-size: 0.88em;
   font-weight: 600;
+  cursor: pointer;
+}
+.ggai-regex-row-name-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ggai-regex-row-name .ggai-star-btn {
+  margin: -4px 0 -4px 2px;
+}
 .ggai-regex-row-meta {
+  grid-area: 2 / 2;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
   font-size: 0.76em;
   color: var(--text-muted);
 }
 .ggai-regex-row-btn {
-  flex: 0 0 auto;
+  grid-row: 1 / span 2;
   padding: 4px 6px;
   height: auto;
 }
@@ -11421,6 +11445,23 @@ button.ggai-bar-editor-chip {
   padding: 0;
   border: none;
   border-radius: 0;
+}
+/* 목록형 설정(정규식·변수)에서 가져온 항목 — 이름 왼쪽, 스위치·값 칸 오른쪽. */
+.ggai-remote-body > .ggai-regex-row-main,
+.ggai-remote-body > .ggai-var-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ggai-remote-body > .ggai-regex-row-main {
+  flex-direction: row-reverse;
+}
+.ggai-remote-body .ggai-regex-row-name {
+  cursor: default;
+}
+.ggai-remote-body .ggai-form-checkbox {
+  flex: 0 0 auto;
 }
 .ggai-remote-body .ggai-media-textarea,
 .ggai-remote-body .ggai-media-hint {

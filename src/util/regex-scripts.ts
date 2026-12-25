@@ -10,6 +10,7 @@ import type { StellaScenario } from "../types/scenario";
 import type { RegexScript } from "../types/regex";
 import { normalizeRegexScript, REGEX_PLACEMENT, SUBSTITUTE_FIND_REGEX } from "../types/regex";
 import { isRegexActive, type ExtensionGateHost } from "./extension-gates";
+import { uuidv4 } from "./uuid";
 
 /** 기본 제공 삽화 프롬프트 후가공 정규식의 고정 id. */
 export const DEFAULT_ILLUSTRATION_REGEX_ID = "builtin:regex:illustration:sceneinfo";
@@ -55,6 +56,12 @@ export function writeScenarioRegexScripts(
   scripts: RegexScript[]
 ): void {
   scenario.data.extensions.regex_scripts = scripts;
+}
+
+/** 가져온 스크립트를 목록 끝에 넣는다. 같은 파일을 두 번 넣어도 항목을 가려낼 수 있게, 겹치는 id 는 새로 붙인다. */
+export function appendRegexScript(scripts: RegexScript[], script: RegexScript): RegexScript[] {
+  const taken = scripts.some((other) => other.id === script.id);
+  return [...scripts, taken ? { ...script, id: uuidv4() } : script];
 }
 
 export interface CollectRegexOptions {

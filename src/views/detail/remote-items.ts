@@ -4,7 +4,7 @@ import type { GenerationProfileLite } from "../../services/ai-service";
 import type { ActiveSettings } from "../../types/preset";
 import { defaultMarkerName, type StellaPromptItem } from "../../types/prompt";
 import { editCoreProfile, openCoreSettings, selectActiveModel } from "./model-actions";
-import type { PanelRowSource } from "./panel-rows";
+import type { PanelRow, PanelRowSource } from "./panel-rows";
 import { PARAM_SPECS, ParamsSection, isParamAllowed } from "./params-section";
 import { PresetSection } from "./preset-section";
 import {
@@ -33,8 +33,6 @@ export interface RemoteItemContext {
   settings: ActiveSettings;
   /** 스텔라 설정 창을 연다. panelId 를 주면 확장 기능 탭의 그 확장으로 간다. */
   openSettings(panelId?: string): void;
-  /** 확장 설정 패널이 그린 줄을 꺼내 오는 곳. */
-  rows: PanelRowSource;
   /**
    * block 항목 전용 — 컨트롤이 그린 제 이름을 넘기면 꾹 누르기(고정)와 핀 표시가 붙는다.
    * 고정할 설정 경로를 그릴 때에야 아는 항목(확장 설정의 줄)은 pinPaths 로 함께 넘긴다.
@@ -92,8 +90,8 @@ export async function resolveRemoteItems(
       // 패널 id 에도 ':' 가 들어 있어, 등록된 패널 id 로 앞을 맞춰 가른다.
       const panel = panels.find((p) => id.startsWith(rowRemoteItemId(p.id, "")));
       const key = panel ? id.slice(rowRemoteItemId(panel.id, "").length) : "";
-      const row = panel ? rows.find(panel.id, key) : null;
-      if (panel && row) item = panelRowItem(panel.id, panel.title, key, row.label);
+      const row = panel ? await rows.find(panel.id, key) : null;
+      if (panel && row) item = panelRowItem(panel.id, panel.title, key, row);
     }
     if (item) out.set(id, item);
   }
@@ -226,16 +224,14 @@ function promptItem(prompt: StellaPromptItem, promptSetId: string): RemoteItem {
 // ─── 확장 설정 ─────────────────────────────────────────────
 
 /** 확장 설정의 줄 하나 — 그 확장의 설정 패널이 그린 줄을 그대로 가져온다. */
-function panelRowItem(panelId: string, panelTitle: string, key: string, rowLabel: string): RemoteItem {
-  const label = panelRowLabel(panelTitle, rowLabel);
+function panelRowItem(panelId: string, panelTitle: string, key: string, row: PanelRow): RemoteItem {
+  const label = panelRowLabel(panelTitle, row.label);
   return {
     id: rowRemoteItemId(panelId, key),
     label,
     group: "확장 설정",
     layout: "block",
     render(el, ctx) {
-      const row = ctx.rows.find(panelId, key);
-      if (!row) return;
       el.appendChild(row.el);
       if (!row.labelEl) return;
       // 리모컨에는 여러 확장의 줄이 섞인다 — 어느 확장의 것인지 이름 앞에 붙인다.

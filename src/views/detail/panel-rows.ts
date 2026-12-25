@@ -110,7 +110,19 @@ export async function savePanelPluginData(
   patch: Partial<StellaPluginData>
 ): Promise<void> {
   await withSaveNotice(ctx.plugin.savePluginData(patch));
+  notifyPanelDataChanged(ctx, panelId);
+}
+
+/** 플러그인 데이터가 아닌 곳(시나리오 카드·변수)에 저장한 패널이, 저장을 마친 뒤 다른 화면에 알린다. */
+export function notifyPanelDataChanged(ctx: SettingsPanelContext, panelId: string): void {
   ctx.plugin.store.trigger(PANEL_DATA_CHANGED, panelId, ctx);
+}
+
+/** 화면 밖에 그려 둔 패널. pending 은 아직 그리는 중인 줄이 있을 때만. */
+interface DrawnPanel {
+  body: HTMLElement;
+  rows: Map<string, PanelRow>;
+  pending: Promise<void> | null;
 }
 
 /**
@@ -118,7 +130,7 @@ export async function savePanelPluginData(
  * 한 번 화면을 맞출 때마다 새로 만든다(줄은 꺼내 쓰면 그 자리로 옮겨지므로 다시 쓰지 않는다).
  */
 export class PanelRowSource {
-  private byPanel = new Map<string, Map<string, PanelRow>>();
+  private byPanel = new Map<string, DrawnPanel>();
   private contexts = new Set<unknown>();
 
   constructor(
@@ -135,8 +147,15 @@ export class PanelRowSource {
     return this.opts.sessionFile;
   }
 
-  find(panelId: string, key: string): PanelRow | null {
-    return this.rowsOf(panelId).get(key) ?? null;
+  /** 줄을 찾는다. 바로 없으면 그 패널이 나중에 그리는 줄(세션·시나리오를 읽은 뒤)까지 기다려 본다. */
+  async find(panelId: string, key: string): Promise<PanelRow | null> {
+    const drawn = this.draw(panelId);
+    if (!drawn.rows.has(key) && drawn.pending) {
+      await drawn.pending;
+      drawn.pending = null;
+      drawn.rows = rowsByKey(drawn.body);
+    }
+    return drawn.rows.get(key) ?? null;
   }
 
   /** 이 공급원이 그린 패널의 컨텍스트인가(`PANEL_DATA_CHANGED` 의 자기 에코 구분). */
@@ -144,23 +163,29 @@ export class PanelRowSource {
     return this.contexts.has(ctx);
   }
 
-  private rowsOf(panelId: string): Map<string, PanelRow> {
+  private draw(panelId: string): DrawnPanel {
     const cached = this.byPanel.get(panelId);
     if (cached) return cached;
-    const rows = new Map<string, PanelRow>();
-    this.byPanel.set(panelId, rows);
-    const panel = this.opts.plugin.settingsPanels.list().find((p) => p.id === panelId);
-    if (!panel) return rows;
     const body = createDiv({ cls: "ggai-media-body" });
+    const drawn: DrawnPanel = { body, rows: new Map(), pending: null };
+    this.byPanel.set(panelId, drawn);
+    const panel = this.opts.plugin.settingsPanels.list().find((p) => p.id === panelId);
+    if (!panel) return drawn;
     const ctx = createPanelContext({ ...this.opts, panel });
     this.contexts.add(ctx);
-    try {
-      panel.render(body, ctx);
-    } catch (err) {
+    const failed = (err: unknown): void =>
       console.warn(`[GGAI Stella] 확장 설정(${panelId})을 그리지 못했습니다:`, err);
-      return rows;
+    try {
+      drawn.pending = panel.render(body, ctx)?.catch(failed) ?? null;
+    } catch (err) {
+      failed(err);
+      return drawn;
     }
-    for (const row of listPanelRows(body)) rows.set(row.key, row);
-    return rows;
+    drawn.rows = rowsByKey(body);
+    return drawn;
   }
+}
+
+function rowsByKey(body: HTMLElement): Map<string, PanelRow> {
+  return new Map(listPanelRows(body).map((row) => [row.key, row]));
 }

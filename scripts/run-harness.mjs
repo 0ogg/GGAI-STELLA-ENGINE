@@ -66,6 +66,7 @@ const testNames = [
   "settings-panels-save",
   "settings-repaint",
   "remote-item-ids",
+  "remote-list-items",
   "character-assets",
   "qr-jjangdol",
   "qr-compatibility",

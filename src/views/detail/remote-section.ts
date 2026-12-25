@@ -1,12 +1,14 @@
 import { Notice, setIcon } from "obsidian";
 import type StellaEnginePlugin from "../../main";
 import type { ActiveSettings } from "../../types/preset";
+import type { StellaSession } from "../../types/session";
 import { attachLongPress } from "../../util/long-press";
 import { isSettingPinned } from "../../util/settings-pins";
 import { EditGuard } from "../edit-guard";
 import { syncPinMark } from "./pin-mark";
 import { PanelRowSource, needsSettingsRepaint, settingsPaintKey } from "./panel-rows";
-import { readRemoteItemIds, rememberRemoteItemLabels } from "./remote-config";
+import { VARIABLES_PANEL_ID } from "./panels/variables-panel";
+import { readRemoteItemIds, rememberRemoteItemLabels, rowRemoteItemId } from "./remote-config";
 import {
   resolveRemoteItems,
   type RemoteItem,
@@ -46,6 +48,8 @@ export class RemoteSection {
   private seq = 0;
   private guard = new EditGuard();
   private drawnKey: string | null = null;
+  /** 그려 둔 변수 줄의 재료(`variablesKey`). */
+  private drawnVariables = "";
   /** 설정 말고 다른 재료(프롬프트·모델 목록, 올린 항목 등)가 바뀌어 다시 그려야 한다. */
   private stale = true;
   /** 지금 화면의 줄을 그린 공급원 — 화면을 맞출 때마다 새 것으로 바꾼다. */
@@ -88,20 +92,24 @@ export class RemoteSection {
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
     const session = sessionFile ? await this.plugin.store.getSession(sessionFile) : null;
     if (seq !== this.seq) return;
+    const ids = readRemoteItemIds(this.plugin);
+    const variables = this.variablesKey(ids, session);
+    if (variables !== this.drawnVariables) this.stale = true;
     this.pins = session?.meta.pinnedSettings ? [...session.meta.pinnedSettings] : [];
     if (!needsSettingsRepaint(this.drawnKey, settings, this.stale)) {
       this.guard.repaint(() => this.entries.forEach((entry) => this.syncPin(entry)));
       return;
     }
     const rows = this.createRowSource(settings);
-    const ids = readRemoteItemIds(this.plugin);
     const byId = await resolveRemoteItems(this.plugin, settings, ids, rows);
     if (seq !== this.seq) return;
     const items = ids.map((id) => byId.get(id)).filter((item): item is RemoteItem => !!item);
     rememberRemoteItemLabels(this.plugin, items);
     const apply = (): void => {
       // 미뤄진 사이 더 새로운 갱신이 시작됐으면 그쪽이 그린다.
-      if (seq === this.seq) this.apply(settings, rows, items);
+      if (seq !== this.seq) return;
+      this.drawnVariables = variables;
+      this.apply(settings, rows, items);
     };
     // 세션이 바뀌면 기다리지 않는다 — 옛 세션의 줄을 남겨 두지 않는다.
     if (this.rows?.sessionFile === sessionFile) this.guard.repaint(apply);
@@ -152,6 +160,20 @@ export class RemoteSection {
     });
   }
 
+  /**
+   * 올려 둔 변수의 값은 활성 설정이 아니라 카드·빠른 답장·생성·분기 이동이 바꾼다 — 그 재료가 달라졌는지 본다.
+   * 올려 둔 변수가 없으면 빈 글이다.
+   */
+  private variablesKey(ids: readonly string[], session: StellaSession | null): string {
+    const prefix = rowRemoteItemId(VARIABLES_PANEL_ID, "");
+    if (!ids.some((id) => id.startsWith(prefix))) return "";
+    return JSON.stringify([
+      session?.meta.activeLeafId,
+      session?.meta.variables,
+      this.plugin.variables.getGlobals(),
+    ]);
+  }
+
   private keyOf(items: RemoteItem[]): string {
     return `${this.activeSessionFile ?? ""}|${this.settings.promptSetId ?? ""}|${items
       .map((item) => `${item.id}=${item.label}`)
@@ -172,7 +194,6 @@ export class RemoteSection {
       plugin: this.plugin,
       sessionFile,
       settings: this.settings,
-      rows: this.rows!,
       openSettings: (panelId) =>
         this.plugin.openStellaSettings(panelId ? { tab: "extensions", panelId } : undefined),
     };

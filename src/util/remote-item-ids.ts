@@ -28,6 +28,14 @@ export function migrateRemoteItemIds(ids: string[]): string[] {
   return [...new Set(next)];
 }
 
+/**
+ * 목록형 확장 설정(정규식·변수)의 항목 하나를 가리키는 줄 열쇠 — 항목 id 는 `row:<패널 id>::<범위>::<항목>` 이 된다.
+ * 범위는 같은 항목 열쇠가 다른 목록에 있어도 겹치지 않게 한다(모든 세션 공통 / 이 세션 / 시나리오 …).
+ */
+export function listItemRowKey(scope: string, itemKey: string): string {
+  return `${scope}::${itemKey}`;
+}
+
 export type RemoteItemLabels = Record<string, string>;
 
 /**

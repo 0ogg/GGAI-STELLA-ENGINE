@@ -1,11 +1,16 @@
 import { Notice, setIcon } from "obsidian";
 import type StellaEnginePlugin from "../../main";
-import { panelRemoteItemId, readRemoteItemIds, setRemoteItemStarred } from "./remote-config";
+import {
+  panelRemoteItemId,
+  readRemoteItemIds,
+  saveRemoteItemIds,
+  setRemoteItemStarred,
+} from "./remote-config";
 
 /**
  * 별 — 설정하는 그 자리에서 누르면 그 설정이 리모컨에 올라간다. 다시 누르면 내려간다 (설정 스펙.md).
  *
- * 별은 상태를 들고 있지 않다. 어느 항목의 별인지만 적어 두고(`data-remote-id`),
+ * 별은 상태를 들고 있지 않다. 어느 항목의 별인지만 적어 두고(`data-remote-id`·`data-remote-name`),
  * 리모컨 구성이 바뀔 때마다 `syncRemoteStars` 가 화면의 모든 별을 맞춘다.
  */
 
@@ -36,11 +41,14 @@ export function renderRemoteStar(
     attr: { type: "button" },
   });
   btn.dataset.remoteId = id;
+  btn.dataset.remoteName = name;
   setIcon(btn, "star");
   applyStar(btn, readRemoteItemIds(plugin).includes(id));
   btn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
+    // 그린 뒤에 항목의 이름이 바뀌었을 수 있다(`renameRemoteItem`) — 적어 둔 것을 그때 읽는다.
+    const { remoteId: id = "", remoteName: name = "" } = btn.dataset;
     const starred = !readRemoteItemIds(plugin).includes(id);
     void setRemoteItemStarred(plugin, id, starred, name).then((saved) => {
       if (!saved) return;
@@ -55,11 +63,32 @@ export function renderRemoteStar(
 /** 화면에 보이는 모든 별을 지금 리모컨 구성에 맞춘다. */
 export function syncRemoteStars(plugin: StellaEnginePlugin): void {
   const starred = new Set(readRemoteItemIds(plugin));
+  forEachStar(plugin, (btn) => applyStar(btn, starred.has(btn.dataset.remoteId ?? "")));
+}
+
+/**
+ * 이름이 곧 열쇠인 항목(변수)의 이름이 바뀌었다 — 화면의 별과 올려 둔 항목을 새 id 로 잇는다. 순서는 그대로다.
+ */
+export async function renameRemoteItem(
+  plugin: StellaEnginePlugin,
+  from: string,
+  to: string,
+  name: string
+): Promise<void> {
+  forEachStar(plugin, (btn) => {
+    if (btn.dataset.remoteId !== from) return;
+    btn.dataset.remoteId = to;
+    btn.dataset.remoteName = name;
+  });
+  const ids = readRemoteItemIds(plugin);
+  if (!ids.includes(from)) return;
+  await saveRemoteItemIds(plugin, ids.map((id) => (id === from ? to : id)), [{ id: to, label: name }]);
+}
+
+function forEachStar(plugin: StellaEnginePlugin, fn: (btn: HTMLElement) => void): void {
   const docs = new Set<Document>([document]);
   plugin.app.workspace.iterateAllLeaves((leaf) => docs.add(leaf.view.containerEl.ownerDocument));
   for (const doc of docs) {
-    doc.querySelectorAll<HTMLElement>(STAR_SELECTOR).forEach((btn) => {
-      applyStar(btn, starred.has(btn.dataset.remoteId ?? ""));
-    });
+    doc.querySelectorAll<HTMLElement>(STAR_SELECTOR).forEach(fn);
   }
 }

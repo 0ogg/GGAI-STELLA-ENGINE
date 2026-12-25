@@ -3,16 +3,56 @@ import type { SettingsPanel, SettingsPanelContext } from "../../../services/sett
 import type { StellaScenario } from "../../../types/scenario";
 import type { RegexExtensionTarget, RegexScript } from "../../../types/regex";
 import { createBlankRegexScript, REGEX_PLACEMENT, timingOf } from "../../../types/regex";
-import { readScenarioRegexScripts, writeScenarioRegexScripts } from "../../../util/regex-scripts";
+import {
+  appendRegexScript,
+  readScenarioRegexScripts,
+  writeScenarioRegexScripts,
+} from "../../../util/regex-scripts";
+import { listItemRowKey } from "../../../util/remote-item-ids";
 import { scenarioFileOfSessionFile } from "../../../util/build-session-context";
 import { uuidv4 } from "../../../util/uuid";
 import { exportRegexScript } from "../../entity-actions";
 import { confirmDelete } from "../../modals";
 import { RegexEditModal } from "../../regex-edit-modal";
+import { notifyPanelDataChanged, savePanelPluginData } from "../panel-rows";
+import { rowRemoteItemId, setRemoteItemStarred } from "../remote-config";
 import { withSaveNotice } from "../save-notice";
+import { markSettingRow } from "../setting-controls";
 
 /** 목록 종류 — full = 본문(대상/시점 있음), post = 확장 후가공(받자마자 무조건 적용). */
 type ListMode = "full" | "post";
+
+const PANEL_ID = "stella:regex";
+
+/**
+ * 목록 저장 — 그릴 때의 사본이 아니라 저장하는 순간의 목록을 받아 고친다.
+ * 같은 목록이 설정 창과 리모컨에 함께 떠 있어, 사본을 통째로 저장하면 다른 쪽에서 바꾼 것이 되돌아간다.
+ */
+type SaveScripts = (change: (current: RegexScript[]) => RegexScript[]) => Promise<void>;
+
+/** 화면에 그리는 목록 하나. scope 는 리모컨 항목 열쇠에 들어가는 목록 이름. */
+interface ScriptList {
+  scope: string;
+  mode: ListMode;
+  scripts: RegexScript[];
+  save: SaveScripts;
+}
+
+/** 그릴 때 index 번째였던 스크립트의 지금 자리. 자리가 밀렸으면 id 로 찾는다. 없으면 -1. */
+function scriptIndex(current: RegexScript[], script: RegexScript, index: number): number {
+  return current[index]?.id === script.id ? index : current.findIndex((s) => s.id === script.id);
+}
+
+function replaceScript(
+  script: RegexScript,
+  index: number,
+  edit: (current: RegexScript) => RegexScript
+): (current: RegexScript[]) => RegexScript[] {
+  return (current) => {
+    const at = scriptIndex(current, script, index);
+    return current.map((s, i) => (i === at ? edit(s) : s));
+  };
+}
 
 /** 확장 후가공 섹션 정의 — 새 확장 대상이 생기면 여기에 한 줄 추가. */
 const EXTENSION_SECTIONS: { target: RegexExtensionTarget; title: string; hint: string }[] = [
@@ -35,10 +75,8 @@ const EXTENSION_SECTIONS: { target: RegexExtensionTarget; title: string; hint: s
  * 시나리오에서만 돈다(임포트한 카드에 심긴 치환 무단 실행 방지 — ST 동일).
  */
 export function createRegexSettingsPanel(): SettingsPanel {
-  // 비동기(시나리오 로드) 결과가 옛 렌더에 꽂히지 않게 하는 카운터 (확장 패널 스펙.md).
-  let renderSeq = 0;
   return {
-    id: "stella:regex",
+    id: PANEL_ID,
     title: "정규식 치환",
     order: 3, // 번역(0)/삽화(1)/요약(2) 다음.
     render(body, ctx) {
@@ -50,40 +88,49 @@ export function createRegexSettingsPanel(): SettingsPanel {
         cls: "ggai-regex-section-title",
         text: "모든 세션 공통",
       });
-      const globalScripts = plugin.data.regexScripts ?? [];
-      const saveGlobal = async (scripts: RegexScript[]) => {
-        await withSaveNotice(plugin.savePluginData({ regexScripts: scripts }));
-        ctx.rerender();
-      };
-      renderScriptList(globalSection, ctx, globalScripts, saveGlobal, "full");
+      renderScriptList(globalSection, ctx, {
+        scope: "global",
+        mode: "full",
+        scripts: plugin.data.regexScripts ?? [],
+        save: async (change) => {
+          await savePanelPluginData(ctx, PANEL_ID, {
+            regexScripts: change(plugin.data.regexScripts ?? []),
+          });
+          ctx.rerender();
+        },
+      });
 
       // ── 확장별 후가공 (받은 결과를 받자마자 가공) ──
       for (const def of EXTENSION_SECTIONS) {
         const section = body.createDiv({ cls: "ggai-regex-section" });
         section.createDiv({ cls: "ggai-regex-section-title", text: def.title });
         section.createDiv({ cls: "ggai-regex-section-hint", text: def.hint });
-        const scripts = plugin.data.extensionRegex?.[def.target] ?? [];
-        const savePost = async (next: RegexScript[]) => {
-          await withSaveNotice(
-            plugin.savePluginData({
-              extensionRegex: { ...plugin.data.extensionRegex, [def.target]: next },
-            })
-          );
-          ctx.rerender();
-        };
-        renderScriptList(section, ctx, scripts, savePost, "post");
+        renderScriptList(section, ctx, {
+          scope: def.target,
+          mode: "post",
+          scripts: plugin.data.extensionRegex?.[def.target] ?? [],
+          save: async (change) => {
+            await savePanelPluginData(ctx, PANEL_ID, {
+              extensionRegex: {
+                ...plugin.data.extensionRegex,
+                [def.target]: change(plugin.data.extensionRegex?.[def.target] ?? []),
+              },
+            });
+            ctx.rerender();
+          },
+        });
       }
 
       // ── 시나리오 전용 스크립트 (비동기 로드) ──
       const scopedSection = body.createDiv({ cls: "ggai-regex-section" });
-      const seq = ++renderSeq;
-      void (async () => {
+      return (async () => {
         const scenarioFile = ctx.activeSessionFile
           ? scenarioFileOfSessionFile(ctx.activeSessionFile)
           : null;
         if (!scenarioFile) return;
         const scenarios = await plugin.store.getScenarios();
-        if (seq !== renderSeq || !scopedSection.isConnected) return;
+        // 읽는 사이 본문을 다시 그렸으면 이 구역은 버려졌다. 리모컨은 화면 밖에서 그리므로 본문 안인지만 본다.
+        if (!body.contains(scopedSection)) return;
         const item = scenarios.find((i) => i.scenarioFile === scenarioFile);
         if (!item) return;
         renderScopedSection(scopedSection, ctx, scenarioFile, item.scenario);
@@ -126,27 +173,32 @@ function renderScopedSection(
     row.createEl("span", { text: "이 시나리오의 정규식 실행 허용" });
   }
 
-  const scripts = readScenarioRegexScripts(scenario);
-  const saveScoped = async (next: RegexScript[]) => {
+  const saveScoped: SaveScripts = async (change) => {
     // 저장 직전에 최신 시나리오를 다시 읽어 다른 필드 변경을 덮어쓰지 않는다.
     const scenarios = await plugin.store.getScenarios();
     const fresh = scenarios.find((i) => i.scenarioFile === scenarioFile);
     if (!fresh) return;
-    writeScenarioRegexScripts(fresh.scenario, next);
+    writeScenarioRegexScripts(fresh.scenario, change(readScenarioRegexScripts(fresh.scenario)));
     await withSaveNotice(plugin.store.saveScenario(scenarioFile, fresh.scenario));
+    notifyPanelDataChanged(ctx, PANEL_ID);
     ctx.rerender();
   };
-  renderScriptList(section, ctx, scripts, saveScoped, "full");
+  renderScriptList(section, ctx, {
+    // 카드의 스크립트 id 는 다른 시나리오와 겹칠 수 있다(id 없는 카드는 순번) — 어느 시나리오의 것인지 함께 적는다.
+    scope: `scenario:${stellaId ?? scenarioFile}`,
+    mode: "full",
+    scripts: readScenarioRegexScripts(scenario),
+    save: saveScoped,
+  });
 }
 
 /** 스크립트 목록 + [정규식 추가] — 전역/후가공/시나리오 공용. */
 function renderScriptList(
   parent: HTMLElement,
   ctx: SettingsPanelContext,
-  scripts: RegexScript[],
-  save: (next: RegexScript[]) => Promise<void>,
-  mode: ListMode
+  source: ScriptList
 ): void {
+  const { scope, mode, scripts, save } = source;
   const list = parent.createDiv({ cls: "ggai-regex-list" });
   if (scripts.length === 0) {
     list.createDiv({ cls: "ggai-regex-empty", text: "등록된 정규식이 없습니다." });
@@ -154,33 +206,37 @@ function renderScriptList(
   scripts.forEach((script, index) => {
     const row = list.createDiv({ cls: "ggai-regex-row" });
 
-    const toggle = row.createEl("input", {
+    // 스위치와 이름 — 리모컨에는 이 부분만 올라간다. 설정 화면에서는 자리를 차지하지 않는 묶음이다(CSS).
+    const main = row.createDiv({ cls: "ggai-regex-row-main" });
+    const toggle = main.createEl("input", {
       cls: "ggai-form-checkbox",
       type: "checkbox",
       attr: { "aria-label": "켜기/끄기" },
     });
     toggle.checked = !script.disabled;
     toggle.addEventListener("change", () => {
-      const next = scripts.map((s, i) =>
-        i === index ? { ...s, disabled: !toggle.checked } : s
-      );
-      void save(next);
+      const disabled = !toggle.checked;
+      void save(replaceScript(script, index, (s) => ({ ...s, disabled })));
     });
+    const name = script.scriptName || "(이름 없음)";
+    const nameEl = main.createDiv({ cls: "ggai-regex-row-name" });
+    nameEl.createSpan({ cls: "ggai-regex-row-name-text", text: name });
+    const rowKey = listItemRowKey(scope, script.id);
+    markSettingRow(main, nameEl, name, undefined, rowKey);
 
-    const info = row.createDiv({ cls: "ggai-regex-row-info" });
-    info.createDiv({
-      cls: "ggai-regex-row-name",
-      text: script.scriptName || "(이름 없음)",
+    const metaEl = row.createDiv({ cls: "ggai-regex-row-meta", text: describeScript(script, mode) });
+    // 이름·요약을 누르면 편집. 리모컨으로 옮겨진 이름에는 따라가지 않도록 줄에 건다.
+    row.addEventListener("click", (e) => {
+      const target = e.target as Node;
+      if (nameEl.contains(target) || metaEl.contains(target)) openEditor(ctx, source, index);
     });
-    info.createDiv({ cls: "ggai-regex-row-meta", text: describeScript(script, mode) });
-    info.addEventListener("click", () => openEditor(ctx, scripts, index, save, mode));
 
     const editBtn = row.createEl("button", {
       cls: "ggai-btn ggai-regex-row-btn",
       attr: { "aria-label": "편집" },
     });
     setIcon(editBtn, "pencil");
-    editBtn.addEventListener("click", () => openEditor(ctx, scripts, index, save, mode));
+    editBtn.addEventListener("click", () => openEditor(ctx, source, index));
 
     const exportBtn = row.createEl("button", {
       cls: "ggai-btn ggai-regex-row-btn",
@@ -195,12 +251,20 @@ function renderScriptList(
     });
     setIcon(delBtn, "trash-2");
     delBtn.addEventListener("click", () => {
-      const name = script.scriptName || "이름 없음";
-      void confirmDelete(ctx.plugin.app, "정규식 삭제", `"${name}" 정규식을 삭제할까요?`).then(
-        (confirmed) => {
-          if (confirmed) void save(scripts.filter((_, i) => i !== index));
-        }
-      );
+      void confirmDelete(
+        ctx.plugin.app,
+        "정규식 삭제",
+        `"${script.scriptName || "이름 없음"}" 정규식을 삭제할까요?`
+      ).then(async (confirmed) => {
+        if (!confirmed) return;
+        let left: RegexScript[] = [];
+        await save((current) => {
+          const at = scriptIndex(current, script, index);
+          return (left = current.filter((_, i) => i !== at));
+        });
+        if (left.some((s) => s.id === script.id)) return;
+        await setRemoteItemStarred(ctx.plugin, rowRemoteItemId(PANEL_ID, rowKey), false);
+      });
     });
   });
 
@@ -208,12 +272,12 @@ function renderScriptList(
   const addBtn = actions.createEl("button", { cls: "ggai-btn ggai-regex-add" });
   setIcon(addBtn.createSpan(), "plus");
   addBtn.createSpan({ text: "정규식 추가" });
-  addBtn.addEventListener("click", () => openEditor(ctx, scripts, -1, save, mode));
+  addBtn.addEventListener("click", () => openEditor(ctx, source, -1));
 
   const importBtn = actions.createEl("button", { cls: "ggai-btn ggai-regex-add" });
   setIcon(importBtn.createSpan(), "upload");
   importBtn.createSpan({ text: "가져오기" });
-  importBtn.addEventListener("click", () => runRegexImport(ctx, scripts, save));
+  importBtn.addEventListener("click", () => runRegexImport(ctx, save));
 }
 
 /**
@@ -223,8 +287,7 @@ function renderScriptList(
  */
 function runRegexImport(
   ctx: SettingsPanelContext,
-  scripts: RegexScript[],
-  save: (next: RegexScript[]) => Promise<void>
+  save: SaveScripts
 ): void {
   const input = document.createElement("input");
   input.type = "file";
@@ -245,7 +308,7 @@ function runRegexImport(
         );
         return;
       }
-      await save([...scripts, result.script]);
+      await save((current) => appendRegexScript(current, result.script));
       new Notice(`정규식 가져오기: ${result.script.scriptName}`);
     } catch (err) {
       new Notice(`가져오기 실패: ${err instanceof Error ? err.message : String(err)}`);
@@ -258,22 +321,15 @@ function runRegexImport(
 /** index >= 0 이면 그 스크립트 편집, -1 이면 새로 추가. */
 function openEditor(
   ctx: SettingsPanelContext,
-  scripts: RegexScript[],
-  index: number,
-  save: (next: RegexScript[]) => Promise<void>,
-  mode: ListMode
+  { scripts, save, mode }: ScriptList,
+  index: number
 ): void {
   const target = index >= 0 ? scripts[index] : createBlankRegexScript(uuidv4());
   new RegexEditModal(
     ctx.plugin.app,
     target,
-    async (edited) => {
-      const next =
-        index >= 0
-          ? scripts.map((s, i) => (i === index ? edited : s))
-          : [...scripts, edited];
-      await save(next);
-    },
+    (edited) =>
+      save(index >= 0 ? replaceScript(target, index, () => edited) : (current) => [...current, edited]),
     mode
   ).open();
 }

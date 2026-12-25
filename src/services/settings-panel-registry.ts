@@ -43,7 +43,11 @@ export interface SettingsPanel {
   title: string;
   /** 낮을수록 위. 기본 0. 내장 패널은 0~99 범위를 쓴다. */
   order?: number;
-  render(body: HTMLElement, ctx: SettingsPanelContext): void;
+  /**
+   * 본문을 그린다. 파일을 읽은 뒤에야 그리는 줄이 있으면 그 줄까지 다 그린 뒤 끝나는 Promise 를 돌려준다 —
+   * 별과 리모컨이 그 줄도 찾는다.
+   */
+  render(body: HTMLElement, ctx: SettingsPanelContext): void | Promise<void>;
 }
 
 /**

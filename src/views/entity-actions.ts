@@ -34,6 +34,7 @@ import {
 import type { SessionMode, StellaSession } from "../types/session";
 import type { ActiveSettings } from "../types/preset";
 import type { RegexScript } from "../types/regex";
+import { appendRegexScript } from "../util/regex-scripts";
 import { runAutoQuickRepliesFor } from "./session-host";
 import type StellaEnginePlugin from "../main";
 import { createEmptySessionSummaries } from "../types/summary";
@@ -1509,7 +1510,7 @@ export function runImportPicker(plugin: StellaEnginePlugin): void {
       // 전역 목록에 얹는다(특정 시나리오/후가공 목록으로는 정규식 패널에서 가져오기).
       if (result.kind === "regex") {
         await plugin.savePluginData({
-          regexScripts: [...(plugin.data.regexScripts ?? []), result.script],
+          regexScripts: appendRegexScript(plugin.data.regexScripts ?? [], result.script),
         });
       }
       reportImportResult(plugin, file.name, result);

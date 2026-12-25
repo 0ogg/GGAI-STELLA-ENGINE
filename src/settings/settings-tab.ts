@@ -850,7 +850,8 @@ const GROUP_LABELS: Record<string, string> = {
   summarize: "요약",
   lorebookPlus: "로어북",
   quickReply: "빠른 답장",
-  pro: "집필 프로",
+  // 저장 자리는 `pro` 묶음이지만 항목은 모두 양방향 번역 설정의 줄이다(`bidirectional-settings.ts`).
+  pro: "양방향 번역",
 };
 
 const TOP_LABELS: Record<string, string> = {
@@ -921,7 +922,7 @@ const LEAF_LABELS: Record<string, Record<string, string>> = {
 };
 
 /** 고정한 설정 경로를 사람이 읽는 이름으로. */
-function settingPathLabel(path: string): string {
+export function settingPathLabel(path: string): string {
   const dot = path.indexOf(".");
   if (dot < 0) return TOP_LABELS[path] ?? (GROUP_LABELS[path] ? `${GROUP_LABELS[path]} 전체` : path);
   const group = path.slice(0, dot);

@@ -1,4 +1,5 @@
 import type StellaEnginePlugin from "../../main";
+import type { SettingsPanel } from "../../services/settings-panel-registry";
 import type { ActiveSettings } from "../../types/preset";
 import { isSettingPinned } from "../../util/settings-pins";
 import { EditGuard } from "../edit-guard";
@@ -109,9 +110,22 @@ export class SettingsPanelHost {
       rerender: () => this.rerender(),
     });
     this.ctx = ctx;
-    panel.render(this.body, ctx);
+    const pending = panel.render(this.body, ctx);
+    this.decorate(panel);
+    // 파일을 읽은 뒤에 그려지는 줄. 그 사이 다시 그렸으면 새 화면 쪽이 맡는다.
+    if (pending) {
+      void pending
+        .then(() => {
+          if (this.ctx === ctx) this.decorate(panel);
+        })
+        .catch((err) => console.warn(`[GGAI Stella] 확장 설정(${panel.id})을 그리지 못했습니다:`, err));
+    }
+  }
+
+  /** 아직 별이 없는 줄에 별을 붙이고 핀 표시를 맞춘다. */
+  private decorate(panel: SettingsPanel): void {
     for (const row of listPanelRows(this.body)) {
-      if (!row.labelEl) continue;
+      if (!row.labelEl || row.labelEl.querySelector(":scope > .ggai-star-btn")) continue;
       renderRemoteStar(
         row.labelEl,
         this.plugin,

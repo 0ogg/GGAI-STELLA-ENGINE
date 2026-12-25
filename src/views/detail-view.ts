@@ -4,6 +4,7 @@ import type StellaEnginePlugin from "../main";
 import type { SessionChangeDetail } from "../state/store";
 import { BranchSection } from "./detail/branch-section";
 import { RemoteSection } from "./detail/remote-section";
+import { GLOBAL_VARIABLES_CHANGED } from "../services/variables-service";
 import { REMOTE_CHANGED } from "./detail/remote-config";
 import { BASIC_OPTIONS_CHANGED } from "./detail/basic-options";
 import { MEDIA_PROMPTS_CHANGED } from "./detail/media-prompt-panel";
@@ -193,6 +194,10 @@ export class DetailView extends ItemView {
       this.plugin.store.on(PANEL_DATA_CHANGED, (_panelId: string, origin: unknown) =>
         this.remoteSection?.onPanelDataChanged(origin)
       )
+    );
+    // 빠른 답장 등이 전역 변수를 바꿨다 — 리모컨에 올린 변수의 값이 따라온다.
+    this.registerEvent(
+      this.plugin.store.on(GLOBAL_VARIABLES_CHANGED, () => void this.remoteSection?.refreshSettings())
     );
     // 세션 없이 공통값을 보고 있을 때의 공통값 변경(세션이 있으면 아래 session-changed 가 온다).
     this.registerEvent(
