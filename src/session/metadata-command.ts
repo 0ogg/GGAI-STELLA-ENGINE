@@ -3,7 +3,7 @@ import { ACTIVE_SETTINGS_KEYS, type ActiveSettings } from "../types/preset";
 import { rememberSessionPersona } from "../util/session-persona";
 
 const keys = [
-  "autoTitleGenerated", "groupId", "personaFile", "personaIds", "series", "proWriting",
+  "autoTitleGenerated", "groupId", "personaFile", "personaIds", "series",
   "promptPresetId", "modelProfileId", "params", "promptSetId", "translation", "illustration",
   "summarize", "lorebookPlus", "quickReply", "pro", "glossaryScanAt", "proactive",
   "naiFormat", "continueAnchor", "trimIncomplete", "memory", "authorNote", "authorNoteTemplateId",

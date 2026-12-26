@@ -66,7 +66,7 @@ function makeDataset(root: string) {
     paths.push(file);
     const session = createBlankSession(mode, "scenario", "No.\r\n한글 😀\nNo.", undefined, mode === "pro" ? "novel" : mode);
     const rootId = session.meta.rootId;
-    session.meta.proWriting = mode === "pro";
+    (session.meta as any).proWriting = mode === "pro";
     session.meta.presentation = { viewId: "missing-extension:timeline" };
     (session.meta as any).future = { preserve: ["nested", 7] };
     (session as any).futureTop = { schemaVersion: 99, opaque: true };

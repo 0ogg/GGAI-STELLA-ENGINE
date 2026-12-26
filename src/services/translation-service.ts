@@ -167,7 +167,7 @@ export class TranslationService {
         profile: { id: string; kind: "chat" | "text" };
         books: Awaited<ReturnType<typeof loadMediaLorebooks>>;
         retry: boolean;
-        /** 집필 프로 문체 예시 쌍 첨부 수 (authored 쌍이 없는 일반 세션은 무의미). */
+        /** 양방향 번역 문체 예시 쌍 첨부 수 (authored 쌍이 없는 일반 세션은 무의미). */
         stylePairsMax: number;
         /** 앞 문맥 첨부 세트 수 (1세트=6문단, 0=끄기). */
         contextSets: number;
@@ -396,7 +396,7 @@ export class TranslationService {
     translations: SessionTranslations,
     /** 앞 문맥 첨부 세트 수 (0 = 끄기). */
     contextSets: number,
-    /** 집필 프로 문체 예시 쌍 블록 — 없으면 "" (일반 세션). */
+    /** 양방향 번역 문체 예시 쌍 블록 — 없으면 "" (일반 세션). */
     pairsText = ""
   ): Promise<{
     results: ReturnType<typeof parseTranslationResponse>;
@@ -503,7 +503,7 @@ export class TranslationService {
       sessionFile,
       "translation"
     );
-    // 집필 프로 — 저자 문단 쌍 문체 예시 (일괄 번역 경로와 동일 규칙).
+    // 양방향 번역 — 저자 문단 쌍 문체 예시 (일괄 번역 경로와 동일 규칙).
     const previewTranslations =
       await this.plugin.store.getSessionTranslations(sessionFile);
     const expected = new Map(targets.map(p => [p.hash, translationStamp(previewTranslations, p.hash)]));
@@ -617,7 +617,7 @@ export class TranslationService {
     const translations = await this.plugin.store.getSessionTranslations(
       sessionFile
     );
-    // 집필 프로 — 저자 문단 쌍(authored)을 한국어 문체 예시로 첨부. 일반 세션은
+    // 양방향 번역 — 저자 문단 쌍(authored)을 한국어 문체 예시로 첨부. 일반 세션은
     // authored 쌍이 없어 빈 문자열(첨부 없음)이 된다.
     const pairsText = formatStylePairs(
       collectStylePairs(text, translations, setup.stylePairsMax)
@@ -694,7 +694,7 @@ export class TranslationService {
 
           // 이 청크가 실제로 번역을 요청한 대상 문단만 기록한다. buildTranslationRequest
           // 가 연속성용으로 끼워 보낸 "문맥(context)" 문단은 모델이 개선 번역을 함께
-          // 돌려줘도 저장하지 않는다 — 요청하지 않은 문단(특히 집필 프로의 저자 원고
+          // 돌려줘도 저장하지 않는다 — 요청하지 않은 문단(특히 양방향 번역의 저자 원고
           // authored)을 왕복 번역으로 덮어쓰는 사고를 막는다.
           const chunkTargets = new Set(chunk.map((c) => c.hash));
           let chunkUpdated = 0;
@@ -784,7 +784,7 @@ export class TranslationService {
     label = "번역"
   ): Promise<string> {
     const payload = JSON.stringify(segments);
-    // 본문(JSON 페이로드)은 지침의 {{main}}, 로어북은 {{lorebook}}, 집필 프로 문체
+    // 본문(JSON 페이로드)은 지침의 {{main}}, 로어북은 {{lorebook}}, 양방향 번역 문체
     // 예시 쌍은 {{pairs}} 위치에 결합. JSON 입출력 규약(TRANSLATION_IO_INSTRUCTIONS)은
     // 엔진 고정 프로토콜.
     const combined = composeMediaPrompt(instruction, payload, lorebookText, pairsText);

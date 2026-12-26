@@ -226,8 +226,23 @@ export function followCommonSettings(
 }
 
 /**
+ * 없어진 '집필 프로' 표시(`proWriting`)가 남은 세션을 양방향 번역이 그 세션에 고정으로 켜진
+ * 세션으로 바꾼다(메타를 바꾼다). 챗은 원래 대상이 아니라 건드리지 않는다. 바뀌었으면 true.
+ */
+export function migrateProWriting(meta: Bag): boolean {
+  if (meta.proWriting !== true || meta.mode === "chat") return false;
+  const path = "translation.bidirectional";
+  const pins = normalizeSettingPins(meta.pinnedSettings);
+  writeSettingLeaf(meta as ActiveSettings, path, true);
+  if (!isSettingPinned(pins, path)) meta.pinnedSettings = [...pins, path];
+  delete meta.proWriting;
+  return true;
+}
+
+/**
  * 불러온 세션 메타를 "실제로 쓰는 값"으로 맞춘다(메타를 바꾼다).
  * 핀 목록이 없는 옛 세션은 기준값과 비교해 분류한다. 바뀐 것이 있으면 true.
+ * 디스크에는 쓰지 않는다 — 바뀐 내용은 그 세션을 다음에 저장할 때 함께 남는다.
  */
 export function hydrateSessionSettings(
   meta: Bag,
@@ -237,7 +252,9 @@ export function hydrateSessionSettings(
   if (!Array.isArray(meta.pinnedSettings)) {
     meta.pinnedSettings = classifyLegacyPins(pickActiveSettings(meta), baseline ?? common);
   }
-  return followCommonSettings(meta, common, normalizeSettingPins(meta.pinnedSettings));
+  // 분류 뒤에 옮긴다 — 먼저 고정을 만들면 옛 세션이 분류를 건너뛰고 공통값으로 덮인다.
+  const migrated = migrateProWriting(meta);
+  return followCommonSettings(meta, common, normalizeSettingPins(meta.pinnedSettings)) || migrated;
 }
 
 /** 모델 프로필 id 를 담는 항목인가 — 지워진 모델에 고정된 핀을 찾을 때 쓴다. */

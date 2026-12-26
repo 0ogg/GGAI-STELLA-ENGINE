@@ -76,7 +76,7 @@ export interface StellaScenarioExtension {
   translationLorebookIds?: string[];
 
   /**
-   * 집필 프로 — 번역 용어집 자동 수집(P6)이 만든 시나리오 전용 용어집 로어북 id.
+   * 양방향 번역 — 번역 용어집 자동 수집이 만든 시나리오 전용 용어집 로어북 id.
    * 생성 시 translationLorebookIds 에도 등록되어 번역/집필 변환 경로에 자동 합류한다.
    */
   translationGlossaryLorebookId?: string;

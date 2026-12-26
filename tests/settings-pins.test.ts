@@ -6,6 +6,7 @@ import {
   hydrateSessionSettings,
   isModelSettingPath,
   isSettingPinned,
+  migrateProWriting,
   overlayCommonSettings,
   pickActiveSettings,
   readSettingLeaf,
@@ -124,6 +125,41 @@ assert.deepEqual(
   assert.deepEqual(releaseSettingPins(["params.topP", "translation.auto"], ["params.topP"], sessionOwn, shared), ["translation.auto"]);
   // 다른 묶음의 핀은 건드리지 않는다.
   assert.deepEqual(releaseSettingPins(["params"], ["translation.auto"], sessionOwn, shared), ["params"]);
+}
+
+// ─── 옛 집필 프로 표시 → 이 세션에 고정된 양방향 번역 ─────────────────
+{
+  const pro: Record<string, unknown> = { mode: "novel", proWriting: true, translation: { auto: true }, pinnedSettings: ["modelProfileId"], future: 1 };
+  assert.equal(migrateProWriting(pro), true);
+  assert.deepEqual(pro, { mode: "novel", translation: { auto: true, bidirectional: true },
+    pinnedSettings: ["modelProfileId", "translation.bidirectional"], future: 1 });
+  assert.equal(migrateProWriting(pro), false, "두 번 불러도 같다");
+
+  const grouped: Record<string, unknown> = { mode: "novel", proWriting: true, pinnedSettings: ["translation"] };
+  migrateProWriting(grouped);
+  assert.deepEqual(grouped.pinnedSettings, ["translation"], "이미 묶음째 고정돼 있으면 핀을 더하지 않는다");
+
+  for (const meta of [{ mode: "chat", proWriting: true }, { mode: "novel", proWriting: false }, { mode: "novel" }]) {
+    const before = JSON.stringify(meta);
+    assert.equal(migrateProWriting(meta), false);
+    assert.equal(JSON.stringify(meta), before);
+  }
+
+  // 불러오기 — 공통값이 꺼져 있어도 이 세션에서는 켜져 있고, 핀이 없던 옛 세션은 분류도 그대로 거친다.
+  const legacy: Record<string, unknown> = { mode: "novel", proWriting: true, modelProfileId: "mine", translation: { auto: true } };
+  const shared: ActiveSettings = { modelProfileId: "glm", translation: { auto: true, bidirectional: false } };
+  assert.equal(hydrateSessionSettings(legacy, shared, shared), true);
+  assert.equal(legacy.modelProfileId, "mine");
+  assert.deepEqual(legacy.translation, { auto: true, bidirectional: true });
+  assert.equal(isSettingPinned(legacy.pinnedSettings as string[], "modelProfileId"), true);
+  assert.equal(isSettingPinned(legacy.pinnedSettings as string[], "translation.bidirectional"), true);
+  assert.equal("proWriting" in legacy, false);
+
+  // 공통값이 이미 켜져 있어도 고정된다 — 나중에 공통값을 꺼도 이 세션은 켜진 채다.
+  const same: Record<string, unknown> = { mode: "novel", proWriting: true, pinnedSettings: [] };
+  assert.equal(hydrateSessionSettings(same, { translation: { bidirectional: true } }, undefined), true);
+  followCommonSettings(same, { translation: { bidirectional: false } }, same.pinnedSettings as string[]);
+  assert.deepEqual(same.translation, { bidirectional: true });
 }
 
 // ─── 항목 쓰기 ─────────────────────────────────────────────

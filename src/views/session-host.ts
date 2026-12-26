@@ -13,7 +13,6 @@ import type { View, Workspace, WorkspaceLeaf } from "obsidian";
 import type { AutoExecuteFlagKey } from "../types/quick-reply";
 import {
   VIEW_TYPE_CHAT_SESSION,
-  VIEW_TYPE_PRO_SESSION,
   VIEW_TYPE_SESSION,
 } from "../constants";
 
@@ -96,7 +95,6 @@ export function canRetargetSessionView(
 export const SESSION_HOST_VIEW_TYPES: readonly string[] = [
   VIEW_TYPE_SESSION,
   VIEW_TYPE_CHAT_SESSION,
-  VIEW_TYPE_PRO_SESSION,
 ];
 
 /** Kept for this plugin lifetime so an extension removal cannot hide unsaved open editors. */

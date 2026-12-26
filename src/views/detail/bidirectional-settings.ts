@@ -9,10 +9,9 @@ import { renderMediaModelPicker, renderMediaPromptPicker } from "./media-prompt-
 import { renderEnableToggle, renderNumberRow } from "./setting-controls";
 
 /**
- * 양방향 집필 변환 + 번역 용어집 자동 수집 설정 — 공용 렌더러.
+ * 양방향 집필 변환 + 번역 용어집 자동 수집 설정 렌더러.
  *
- * 번역 패널('양방향 번역' 켰을 때)과 집필 프로 패널이 **같은 컨트롤·같은 활성 설정
- * (`ActiveSettings.pro`)** 을 그린다. 두 패널에 복붙하지 않기 위한 단일 소스.
+ * 번역 패널이 '양방향 번역'을 켰을 때 그린다. 저장 자리는 `ActiveSettings.pro`.
  */
 export function renderBidirectionalConvertSettings(
   body: HTMLElement,

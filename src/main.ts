@@ -10,8 +10,6 @@ import {
   VIEW_TYPE_DASHBOARD,
   VIEW_TYPE_DETAIL,
   VIEW_TYPE_ILLUSTRATION_OUTPUT,
-  VIEW_TYPE_PRO_FOCUS,
-  VIEW_TYPE_PRO_SESSION,
   VIEW_TYPE_SESSION,
   VIEW_TYPE_SIDEBAR,
 } from "./constants";
@@ -118,8 +116,6 @@ import { SessionPresentationRegistry, type SessionPresentation } from "./session
 import { connectSessionView, SESSION_VIEW_API_VERSION, type SessionViewConnection } from "./session/view-sdk";
 import type { SessionMeta } from "./types/session";
 import { SessionView, type SessionViewCommand } from "./views/session-view";
-import { ProSessionView } from "./views/pro-session-view";
-import { ProFocusView } from "./views/pro-focus-view";
 import { SidebarView } from "./views/sidebar-view";
 import { openAuthorNoteQuickInput } from "./views/session-command-bar";
 import { NextEpisodeModal } from "./views/next-episode-modal";
@@ -191,8 +187,6 @@ export interface StellaPluginData {
   lastDashboardEditor?: EditorRoute | null;
   sidebarCardLayout?: "compact" | "cover";
   lastActiveSessionFile?: string | null;
-  /** 집필 프로 집중 설정 뷰의 핀 목록(순서 = 표시 순서). 미설정 시 기본 구성. */
-  proFocusPins?: string[];
   /** 분기(노드) 화면 번역 표시 토글 — 전역 영속(다시 열어도 유지). */
   branchShowTranslation?: boolean;
   /** 세션창 빠른 답장(QR) 바 펼침 상태 — 전역 UI 선호, 다시 열어도 유지. */
@@ -363,7 +357,7 @@ export default class StellaEnginePlugin extends Plugin {
   lorebookPlus!: LorebookPlusService;
   /** 로어북 자동 생성 실행기 — 생성 완료 훅/수동 스캔이 호출. */
   lorebookGen!: LorebookGenService;
-  /** 집필 프로(PRO) 게이트 — 개인 플러그인이 activate() 하기 전까지 휴면. */
+  /** 양방향 번역의 한→영 변환 실행기 — 소설·챗 뷰가 호출. */
   pro!: ProService;
   /** 게임형 카드 변수 — 세션 값(가지별 되짚기) + 전역 값의 단일 진입점. */
   variables!: VariablesService;
@@ -563,7 +557,6 @@ export default class StellaEnginePlugin extends Plugin {
     });
     this.registerSessionPresentation({ id: "stella:novel", viewType: VIEW_TYPE_SESSION, interactionModes: ["novel", "textgame"] });
     this.registerSessionPresentation({ id: "stella:chat", viewType: VIEW_TYPE_CHAT_SESSION, interactionModes: ["chat"] });
-    this.registerSessionPresentation({ id: "stella:pro", viewType: VIEW_TYPE_PRO_SESSION, interactionModes: ["novel", "textgame"], requiresPro: true });
     this.registerView(
       VIEW_TYPE_SIDEBAR,
       (leaf: WorkspaceLeaf) => new SidebarView(leaf, this)
@@ -575,15 +568,6 @@ export default class StellaEnginePlugin extends Plugin {
     this.registerView(
       VIEW_TYPE_CHAT_SESSION,
       (leaf: WorkspaceLeaf) => new ChatSessionView(leaf, this)
-    );
-    // PRO 뷰 타입은 상시 등록(레이아웃 복원 대비) — 라우팅은 pro.activate() 후에만 온다.
-    this.registerView(
-      VIEW_TYPE_PRO_SESSION,
-      (leaf: WorkspaceLeaf) => new ProSessionView(leaf, this)
-    );
-    this.registerView(
-      VIEW_TYPE_PRO_FOCUS,
-      (leaf: WorkspaceLeaf) => new ProFocusView(leaf, this)
     );
     this.registerView(
       VIEW_TYPE_DASHBOARD,
@@ -740,10 +724,10 @@ export default class StellaEnginePlugin extends Plugin {
           void runAutoQuickRepliesEverywhere(this.app.workspace, "executeOnStartup");
         }, 1500)
       );
-      // 의존 플러그인(개인 PRO 등)에 "엔진 로드 완료" 신호 — BRAT/hot-reload 로
-      // 엔진만 리로드되면 새 인스턴스가 휴면으로 시작하고 옛 인스턴스의 설정 패널·
-      // 라우팅이 통째로 사라진다. window 이벤트는 의존 플러그인의 리스너가 살아남아
-      // 새 엔진에 다시 배선(pro.activate 등)할 수 있게 하는 재활성화 핸드셰이크다.
+      // 의존 플러그인에 "엔진 로드 완료" 신호 — BRAT/hot-reload 로
+      // 엔진만 리로드되면 옛 인스턴스에 등록했던 설정 패널·확장이 통째로 사라진다.
+      // window 이벤트는 의존 플러그인의 리스너가 살아남아
+      // 새 엔진에 다시 배선할 수 있게 하는 재활성화 핸드셰이크다.
       // onLayoutReady 는 리로드 시 이미 레이아웃이 준비돼 있어 즉시 실행되므로 신호도 즉시 나간다.
       window.dispatchEvent(new CustomEvent("ggai-stella-engine-ready"));
     });
@@ -2104,7 +2088,7 @@ export default class StellaEnginePlugin extends Plugin {
   }
 
   getSessionPresentationType(meta?: SessionMeta): string {
-    return this.sessionPresentations.resolve(meta, this.pro.isActive()) ?? VIEW_TYPE_SESSION;
+    return this.sessionPresentations.resolve(meta) ?? VIEW_TYPE_SESSION;
   }
 
   /**

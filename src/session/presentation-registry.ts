@@ -5,7 +5,6 @@ export interface SessionPresentation {
   viewType: string;
   /** Omit when a view supports every interaction policy. */
   interactionModes?: readonly SessionMode[];
-  requiresPro?: boolean;
 }
 
 /** Presentation selection never rewrites the session's interaction policy or unknown IDs. */
@@ -22,16 +21,14 @@ export class SessionPresentationRegistry {
     return () => { if (this.entries.get(entry.id) === entry) this.entries.delete(entry.id); };
   }
 
-  resolve(meta: SessionMeta | undefined, proAvailable: boolean): string | undefined {
+  resolve(meta: SessionMeta | undefined): string | undefined {
     const mode = meta?.mode === "chat" ? "chat" : meta?.mode === "textgame" ? "textgame" : "novel";
     const requested = meta?.presentation?.viewId;
     const supported = (entry: SessionPresentation | undefined): entry is SessionPresentation =>
-      !!entry && (!entry.requiresPro || (proAvailable && meta?.proWriting === true)) &&
-      (!entry.interactionModes || entry.interactionModes.includes(mode));
+      !!entry && (!entry.interactionModes || entry.interactionModes.includes(mode));
     const explicit = requested ? this.entries.get(requested) : undefined;
     if (supported(explicit)) return explicit.viewType;
-    const fallback = mode === "chat" ? "stella:chat" :
-      meta?.proWriting && proAvailable ? "stella:pro" : "stella:novel";
+    const fallback = mode === "chat" ? "stella:chat" : "stella:novel";
     const builtin = this.entries.get(fallback);
     return supported(builtin) ? builtin.viewType : undefined;
   }

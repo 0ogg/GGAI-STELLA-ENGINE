@@ -1,29 +1,20 @@
 /**
- * 집필 프로(PRO) 게이트 + 이중 원고 파이프라인 실행기 (`plugin.pro`).
+ * 양방향 번역의 한→영 변환 실행기 (`plugin.pro`).
  *
- * 휴면 원칙 (집필 프로 스펙.md §1): 외부(개인 플러그인)가 `activate()` 를 호출하기
- * 전까지 PRO 는 어떤 표면도 드러내지 않는다 — 설정 패널 미등록, 라우팅은 소설 뷰,
- * 확장 목록/명령에도 없음. 뷰 타입 자체는 상시 등록돼 있지만(레이아웃 복원 대비)
- * 라우팅이 이쪽을 고르는 건 활성 상태일 때뿐이다.
+ * `convertAndSplice` — 저자의 한국어(새 초고/문단 수정)를 영어판 문체를 이어받은 영어
+ * 문단으로 변환해 임의 구간에 접합하고, 한국어를 문단 짝(`authored` variant)으로
+ * 보존한다. 원고를 부분 반영으로 어긋나게 하지 않는다 — 변환 실패 시 아무것도 저장하지
+ * 않는다. `convertChatMessage` — 챗 입력을 같은 방식으로 변환해 돌려준다.
  *
- * 파이프라인 (스펙 §3): `convertAndSplice` — 저자의 한국어(새 초고/문단 수정)를
- * 영어판 문체를 이어받은 영어 문단으로 변환해 임의 구간에 접합하고, 한국어를 문단
- * 짝(`authored` variant)으로 보존한다. 원고를 부분 반영으로 어긋나게 하지 않는다 —
- * 변환 실패 시 아무것도 저장하지 않는다.
- *
- * 개인 플러그인과의 접점은 3종으로 고정: activate() / 조회 API / store 이벤트.
+ * 켜짐 판정은 부르는 쪽이 `isBidirectionalActive` 로 한다. 상세는 `양방향 번역 스펙.md`.
  */
 
-import { Notice } from "obsidian";
 import { translationStamp, type TranslationOperation } from "../session/translation-command";
 import type StellaEnginePlugin from "../main";
-import { VIEW_TYPE_PRO_FOCUS } from "../constants";
 import { ProGlossaryService } from "./pro-glossary-service";
 import type { Patch, SessionNode, TurnKind } from "../types/session";
 import type { SessionTranslations } from "../types/media";
-import { createProSettingsPanel } from "../views/detail/panels/pro-panel";
 import { isCancelledError } from "./ai-service";
-import { buildReadingMarkdown } from "../util/export-session";
 import { sendableTextOf } from "../util/ai-body-text";
 import { buildSpans, spansToText } from "../util/session-text";
 import { resolveMediaPrompt } from "../util/default-media-prompts";
@@ -80,173 +71,16 @@ export interface ProSpliceOp {
   expect?: string;
 }
 
-/** getManuscript 의 meta — 개인 플러그인이 경로 규칙/표시에 쓰는 세션 신원. */
-export interface ProManuscriptMeta {
-  sessionId: string;
-  sessionName: string;
-  sessionFile: string;
-  scenarioId: string;
-  /** 시나리오 폴더명 (경로에서 추출 — 표시/폴더명 씨앗). */
-  scenarioName: string;
-  /** 시리즈(다음화) 연결 — 없으면 단독 세션. */
-  series?: { id: string; name: string; index: number };
-  proWriting: boolean;
-  modifiedAt: number;
-}
-
-export interface ProManuscript {
-  /** frontmatter(세션 id/이름/시나리오/시리즈) + 한국어판 활성 경로 전문. */
-  markdown: string;
-  meta: ProManuscriptMeta;
-}
-
 export class ProService {
-  private active = false;
-  private disposeSurfaces: (() => void) | null = null;
-  /** 번역 용어집 자동 수집 (P6) — 집필 변환 성공 훅 + 패널 [지금 스캔]이 쓴다. */
+  /** 번역 용어집 자동 수집 — 변환 성공 훅 + 패널 [지금 스캔]이 쓴다. */
   readonly glossary: ProGlossaryService;
 
   constructor(private plugin: StellaEnginePlugin) {
     this.glossary = new ProGlossaryService(plugin);
   }
 
-  isActive(): boolean {
-    return this.active;
-  }
-
   /**
-   * PRO 표면(설정 패널 + 라우팅)을 켠다. 개인 플러그인의 onload 에서 호출.
-   * 반환된 핸들을 호출하면 전부 내려간다(개인 플러그인 onunload).
-   * 이미 활성 상태면 아무것도 더 등록하지 않고 no-op 핸들을 돌려준다.
-   */
-  activate(): () => void {
-    if (this.active) return () => {};
-    this.active = true;
-    const unregisterPanel = this.plugin.registerSettingsPanel(
-      createProSettingsPanel()
-    );
-    this.disposeSurfaces = () => {
-      unregisterPanel();
-    };
-    return () => this.deactivate();
-  }
-
-  private deactivate(): void {
-    if (!this.active) return;
-    this.active = false;
-    this.disposeSurfaces?.();
-    this.disposeSurfaces = null;
-  }
-
-  /** 집중 설정 뷰를 우측 사이드바에 연다 (있으면 reveal — revealDetail 패턴). */
-  async openFocusView(): Promise<void> {
-    if (!this.active) return;
-    const workspace = this.plugin.app.workspace;
-    const existing = workspace.getLeavesOfType(VIEW_TYPE_PRO_FOCUS);
-    if (existing[0]) {
-      workspace.revealLeaf(existing[0]);
-      return;
-    }
-    const leaf = workspace.getRightLeaf(false);
-    if (!leaf) return;
-    await leaf.setViewState({ type: VIEW_TYPE_PRO_FOCUS, active: true });
-    workspace.revealLeaf(leaf);
-  }
-
-  /**
-   * 세션의 집필 프로 표시를 켜고/끈다 (meta.proWriting). 저장은 store 경유,
-   * 뷰 갈아끼우기는 하지 않는다 — 호출자가 필요하면 세션을 다시 연다.
-   * 켤 때는 한국어판이 기본 화면이 되도록 표시 모드를 번역 보기로 전환한다.
-   */
-  async setSessionPro(sessionFile: string, on: boolean): Promise<boolean> {
-    const session = await this.plugin.store.getSession(sessionFile);
-    if (!session) {
-      new Notice("세션을 불러올 수 없습니다.");
-      return false;
-    }
-    if (session.meta.mode === "chat") {
-      new Notice("집필 프로는 소설 세션 전용입니다.");
-      return false;
-    }
-    this.plugin.store.patchSessionMetadata(session, { proWriting: on ? true : undefined });
-    if (on) {
-      const translations =
-        await this.plugin.store.getSessionTranslations(sessionFile);
-      if (translations.displayMode !== "translation") {
-        this.plugin.store.requireTranslationCommand(sessionFile, translations, { operations: [{ type: "display", mode: "translation" }] });
-        await this.plugin.store.saveSessionTranslations(sessionFile, translations);
-      }
-    }
-    await this.plugin.store.saveSession(sessionFile, session, {
-      kinds: ["settings"],
-    });
-    return true;
-  }
-
-  /**
-   * 마크다운 미러 조회 API (스펙 §4, P3) — 개인 플러그인과의 접점 3종 중 "조회".
-   *
-   * markdown = 한국어판 활성 경로 전문: 번역 보기와 같은 규칙(번역된 문단은 번역,
-   * 미번역 문단은 원문 — `buildReadingMarkdown` 재사용)에 frontmatter(세션 id/이름/
-   * 시나리오/시리즈)를 얹는다. 삽화는 넣지 않는다 — 미러/메모보드가 쓰는 건 본문.
-   * 변경 신호는 기존 store 이벤트(`session-changed`/`session-translations-changed`)
-   * 그대로 — 새 이벤트를 만들지 않는다.
-   *
-   * 세션이 없으면 null. 챗 세션도 대화록 마크다운으로 동작한다(제한하지 않음).
-   */
-  async getManuscript(sessionFile: string): Promise<ProManuscript | null> {
-    const session = await this.plugin.store.getSession(sessionFile);
-    if (!session) return null;
-    const translations =
-      await this.plugin.store.getSessionTranslations(sessionFile);
-    const sessionFolder = sessionFile.replace(/\/session\.json$/, "");
-
-    const body = buildReadingMarkdown({
-      session,
-      sessionFolder,
-      illustrations: null,
-      translations,
-      mode: "translated",
-      title: "",
-    });
-
-    const meta: ProManuscriptMeta = {
-      sessionId: session.meta.id,
-      sessionName: session.meta.name,
-      sessionFile,
-      scenarioId: session.meta.scenarioId,
-      scenarioName:
-        sessionFile.match(/(?:^|\/)SCENARIOS\/([^/]+)\//)?.[1] ?? "",
-      series: session.meta.series
-        ? {
-            id: session.meta.series.id,
-            name: session.meta.series.name,
-            index: session.meta.series.index,
-          }
-        : undefined,
-      proWriting: session.meta.proWriting === true,
-      modifiedAt: session.meta.modifiedAt,
-    };
-
-    const fm: string[] = ["---"];
-    const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-    fm.push(`stella-session: ${q(meta.sessionId)}`);
-    fm.push(`name: ${q(meta.sessionName)}`);
-    fm.push(`scenarioId: ${q(meta.scenarioId)}`);
-    if (meta.scenarioName) fm.push(`scenarioName: ${q(meta.scenarioName)}`);
-    if (meta.series) {
-      fm.push(`seriesId: ${q(meta.series.id)}`);
-      fm.push(`seriesName: ${q(meta.series.name)}`);
-      fm.push(`episode: ${meta.series.index}`);
-    }
-    fm.push(`sourcePath: ${q(sessionFile)}`);
-    fm.push("---");
-
-    return { markdown: `${fm.join("\n")}\n\n${body}`, meta };
-  }
-
-  /**
-   * 저자의 한국어를 영어판에 접합한다 — 스펙 §3.1 의 핵심 프리미티브 "변환-접합-페어링".
+   * 저자의 한국어를 영어판에 접합한다 — 핵심 프리미티브 "변환-접합-페어링".
    * 전송(끝에 덧붙임)/문단 수정/통째 붙여넣기가 전부 이 한 함수를 지난다.
    *
    *  1. 영어판 꼬리(문체 참조) + 각 op 의 한국어 문단들로 집필 변환 호출 (문단 1:1)
@@ -582,7 +416,7 @@ export class ProService {
     | { ok: true; assemblies: ProConvertAssembly[] }
     | { ok: false; errors: string[]; cancelled?: boolean }
   > {
-    // 문체 예시 — 최근 authored 문단 쌍 (양방향 자기강화, 스펙 §3.4).
+    // 문체 예시 — 최근 authored 문단 쌍 (양방향 자기강화).
     const pairsText = formatStylePairs(
       collectStylePairs(
         args.styleHead,

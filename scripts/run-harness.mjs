@@ -11,6 +11,7 @@ const testNames = [
   "session-edit-command",
   "session-message-command",
   "session-pro-command",
+  "pro-glossary-gate",
   "session-seed-command",
   "session-tree-command",
   "session-control-command",

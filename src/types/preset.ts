@@ -45,9 +45,9 @@ export interface MediaPromptLibrary {
   phoneVision?: MediaPromptItem[];
   /** 작가노트 전용 프레이밍 프롬프트 — 작가노트를 {{MAIN}} 자리에 감싼다. */
   authorNote?: MediaPromptItem[];
-  /** 집필 프로 — 한국어 입력을 영어판 문체를 이어받은 영어 문단으로 변환. */
+  /** 양방향 번역 — 한국어 입력을 영어판 문체를 이어받은 영어 문단으로 변환. */
   proConvert?: MediaPromptItem[];
-  /** 집필 프로 — 문단 쌍에서 번역 용어(고유명사 표기/말투) 자동 수집. */
+  /** 양방향 번역 — 문단 쌍에서 번역 용어(고유명사 표기/말투) 자동 수집. */
   translationGlossary?: MediaPromptItem[];
   /** 자동·수동 세션 제목 생성 지시문. */
   sessionTitle?: MediaPromptItem[];
@@ -210,8 +210,8 @@ export interface StellaPreset {
 
 /** 활성 설정 — 세션 또는 PluginData.current 에 박히는 형태. */
 /**
- * 집필 프로(PRO) 활성 설정 — 한→영 집필 변환 파이프라인.
- * PRO 활성 환경의 "집필 프로" 패널에서만 노출·편집된다.
+ * 양방향 번역의 한→영 변환·용어집 수집 설정.
+ * 번역 패널에서 '양방향 번역'을 켰을 때 노출·편집된다.
  */
 export interface ProActiveSettings {
   /** 집필 변환 모델 프로필. 미지정 시 기본 생성 프로필. */
@@ -249,7 +249,7 @@ export interface ActiveSettings {
   lorebookPlus?: LorebookPlusActiveSettings;
   /** 빠른 답장(QR) — 이 세션에서 켜 둔 세트. */
   quickReply?: QuickReplyActiveSettings;
-  /** 집필 프로(PRO) — 한→영 집필 변환 설정. PRO 활성 환경에서만 쓰인다. */
+  /** 양방향 번역의 한→영 변환·용어집 수집 설정. */
   pro?: ProActiveSettings;
   /** NAI 형식으로 보내기 — 텍스트 컴플리션 전송 시 역할 토큰으로 감싼다. */
   naiFormat?: boolean;

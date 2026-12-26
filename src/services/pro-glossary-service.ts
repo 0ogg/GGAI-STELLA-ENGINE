@@ -1,5 +1,5 @@
 /**
- * ProGlossaryService — 집필 프로 번역 용어집 자동 수집 (P6, 집필 프로 스펙.md §8).
+ * ProGlossaryService — 양방향 번역의 번역 용어집 자동 수집.
  *
  * 원천 데이터 = 저자가 승인한 문단 짝(authored: 내 한국어 ↔ 영어판). 미스캔 짝이
  * 주기만큼 쌓이면 모델에게 보내 "영↔한 표기 대응, 말투 특징" 항목을 JSON 으로 받아
@@ -27,6 +27,7 @@ import {
   loadMediaLorebooks,
   mergeLorebookIds,
 } from "../util/media-lorebook";
+import { isBidirectionalActive } from "../util/extension-gates";
 import { collectUnscannedAuthoredPairs } from "../util/pro-convert";
 import { uuidv4 } from "../util/uuid";
 
@@ -57,12 +58,10 @@ export class ProGlossaryService {
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
     const pro = settings.pro ?? {};
     if (pro.glossaryEnabled === false) return skip();
+    // 양방향 번역을 지금 쓰는 세션에서만 자동 수집.
+    if (!isBidirectionalActive(this.plugin, settings)) return skip();
     const session = await this.plugin.store.getSession(sessionFile);
-    // 집필 프로 세션 또는 양방향 번역이 켜진 세션에서만 자동 수집.
-    const bidirectional =
-      session?.meta.proWriting === true ||
-      session?.meta.translation?.bidirectional === true;
-    if (!session || !bidirectional) return skip();
+    if (!session) return skip();
     const translations =
       await this.plugin.store.getSessionTranslations(sessionFile);
     const scan = collectUnscannedAuthoredPairs(

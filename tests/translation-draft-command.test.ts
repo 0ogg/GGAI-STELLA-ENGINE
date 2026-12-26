@@ -40,7 +40,7 @@ vm.runInNewContext(ts.transpileModule(`export class StoreProbe {
 }
 export class ViewProbe {
   ${methods("src/views/session-view.ts", ["commitProDraft", "flushTranslationEdits", "syncBidirectionalDraft", "handleExternalTranslationsChange", "applyProConversionResult",
-    "proWritingMode", "translationOn", "resolveTranslationView", "resolveOutputMode", "syncTranslationOn", "bidirectionalWriting", "runProConvert", "applySettingsOnlyChange"])}
+    "translationOn", "resolveTranslationView", "resolveOutputMode", "syncTranslationOn", "bidirectionalWriting", "runProConvert", "applySettingsOnlyChange"])}
 }`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, scope);
 
 async function main() {

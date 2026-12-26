@@ -169,12 +169,6 @@ export interface SessionMeta {
   mode: SessionMode;
   /** Display choice only. Legacy mode continues to own generation/interaction semantics. */
   presentation?: { viewId?: string };
-  /**
-   * 집필 프로(PRO) 세션 표시 — mode 는 "novel" 그대로 두고 이 플래그로만 구분한다.
-   * PRO 가 비활성인 환경(개인 플러그인 없음)에서는 무시되어 일반 소설 세션으로 열린다
-   * (우아한 강등, 집필 프로 스펙.md §2).
-   */
-  proWriting?: boolean;
   createdAt: number;
   modifiedAt: number;
   lastPlayedAt: number;
@@ -201,10 +195,10 @@ export interface SessionMeta {
   lorebookPlus?: LorebookPlusActiveSettings;
   /** 빠른 답장(QR) — 이 세션에서 켜 둔 세트. */
   quickReply?: QuickReplyActiveSettings;
-  /** 집필 프로(PRO) 활성 설정 — proWriting 세션의 한→영 집필 변환. */
+  /** 양방향 번역의 한→영 변환 설정. */
   pro?: ProActiveSettings;
   /**
-   * 집필 프로 — 번역 용어집 자동 수집이 마지막으로 스캔한 authored 짝의 createdAt.
+   * 양방향 번역 — 번역 용어집 자동 수집이 마지막으로 스캔한 authored 짝의 createdAt.
    * 이보다 새 짝이 주기만큼 쌓이면 다시 스캔한다 (실패 시 갱신하지 않아 재시도).
    */
   glossaryScanAt?: number;

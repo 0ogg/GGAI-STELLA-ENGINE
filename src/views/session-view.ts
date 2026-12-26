@@ -395,7 +395,7 @@ export class SessionView extends ItemView {
   /** 번역 패널을 다시 만드는 중 — 자기 자신을 재귀 호출하지 않기 위한 표식. */
   private translationRendering = false;
 
-  // ── 집필 프로(PRO) 대기 문단 모델 — proWritingMode() 서브클래스 전용 ──
+  // ── 양방향 번역 대기 문단 모델 — bidirectionalWriting() 일 때만 ──
   /** 번역 뷰 끝의 이어쓰기(초고) 영역 — 아직 영어판에 없는 한국어. */
   private proPendingEl: HTMLElement | null = null;
   /** 이어쓰기 영역 텍스트 (재렌더 생존). */
@@ -529,8 +529,7 @@ export class SessionView extends ItemView {
     if (document.visibilityState === "visible") void this.handleExternalChange();
   };
 
-  // 집필 프로 뷰(ProSessionView)가 상속해 쓰므로 protected — 소설 뷰 내부 규약은 동일.
-  protected plugin: StellaEnginePlugin;
+  private plugin: StellaEnginePlugin;
   private store: StellaStore;
   private ai: AIService;
 
@@ -644,7 +643,7 @@ export class SessionView extends ItemView {
    */
   async flushPendingEdits(opts?: { convert?: boolean }): Promise<void> {
     await this.commitPending({ force: true });
-    // 집필 프로 — 대기 초고/문단을 영어판에 반영 (소설 뷰는 no-op). 미리보기 =
+    // 양방향 번역 — 대기 초고/문단을 영어판에 반영 (꺼져 있으면 no-op). 미리보기 =
     // 전송본 불변식에 초고도 포함되어야 하므로 여기서 함께 flush 한다. 실패해도
     // 여기서는 막지 않는다(호출자 다수) — 생성 시작 차단은 handleContinue 몫.
     this.flushTranslationEdits();
@@ -1223,12 +1222,9 @@ export class SessionView extends ItemView {
     this.renderInlineIllustrations();
   }
 
-  /**
-   * 번역 화면을 쓸 수 있는가 — 번역 확장이 켜져 있거나, 번역 화면이 곧
-   * 원고인 집필 프로 세션.
-   */
+  /** 번역 화면을 쓸 수 있는가 — 번역 확장이 켜져 있을 때. */
   private translationOn(): boolean {
-    return this.proWritingMode() || isTranslationActive(this.plugin);
+    return isTranslationActive(this.plugin);
   }
 
   /**
@@ -1361,22 +1357,14 @@ export class SessionView extends ItemView {
     });
   }
 
-  /** 집필 프로 뷰(ProSessionView)가 true 로 오버라이드 — 대기 문단(pending) 모델 게이트. */
-  protected proWritingMode(): boolean {
-    return false;
-  }
-
   /**
    * 양방향 집필 게이트 — 대기 문단 모델(번역 화면 직접 쓰기/수정 → 원장 반영) 전체가
-   * 이 게이트를 본다. 집필 프로 세션(뷰 오버라이드)이거나, 번역 설정의 '양방향 번역'
-   * 토글이 켜진 소설 세션이면 참. 번역이 꺼져 있으면 토글이 켜져 있어도 거짓이다 — 대기분은
+   * 이 게이트를 본다. 번역 설정의 '양방향 번역' 토글이 켜진 세션이면 참.
+   * 번역이 꺼져 있으면 토글이 켜져 있어도 거짓이다 — 대기분은
    * 변환하지 않고 대기함에 그대로 둔다. 상세는 `양방향 번역 스펙.md`.
    */
-  protected bidirectionalWriting(): boolean {
-    return (
-      this.proWritingMode() ||
-      isBidirectionalActive(this.plugin, this.session?.meta)
-    );
+  private bidirectionalWriting(): boolean {
+    return isBidirectionalActive(this.plugin, this.session?.meta);
   }
 
   /** 로비(대시보드)로 — 미저장 본문 편집을 커밋한 뒤 같은 탭에서 전환. */
@@ -3953,7 +3941,7 @@ export class SessionView extends ItemView {
         this.appendTranslationText(span, baseline, assetTags);
       }
       children.push(span);
-      // 집필 프로 — 직접 수정돼 영어판 반영을 기다리는 문단 표시(불변식: active=user-edit).
+      // 양방향 번역 — 직접 수정돼 영어판 반영을 기다리는 문단 표시(불변식: active=user-edit).
       span.toggleClass("ggai-tr-propending-block", this.bidirectionalWriting() && translated && active!.kind === "user-edit");
 
       const block = {
@@ -4182,7 +4170,7 @@ export class SessionView extends ItemView {
     }
   }
 
-  // ─── 집필 프로(PRO) — 대기 문단(pending) 모델 (proWritingMode() 전용) ───
+  // ─── 양방향 번역 — 대기 문단(pending) 모델 (bidirectionalWriting() 전용) ───
   //
   // 저자는 한국어 보기 본문에서 직접 쓴다/고친다. 아직 영어판에 없는 글은 "대기"로
   // 표시되고, 손을 멈추면(디바운스) plugin.pro.convertAndSplice 가 영어판에 접합한다.
@@ -4725,12 +4713,12 @@ export class SessionView extends ItemView {
     // 스크롤은 "보던 픽셀 그대로" 유지한다 — 변환은 화면 위쪽 높이를 바꾸지 않으므로
     // 스크롤을 건드릴 이유가 없다. 여기서 보던 지점을 화면 중앙으로 재정렬하면(구
     // preserveReadingPosition) 아래로 내려가며 수정하던 사용자를 위로 튕겨 올린다
-    // (집필 프로 스크롤 튕김). renderTranslationBlocks 는 자체적으로 scrollTop 을
+    // (양방향 번역 스크롤 튕김). renderTranslationBlocks 는 자체적으로 scrollTop 을
     // 보존하므로, 여기서는 본문(원문) 스크롤만 재렌더 앞뒤로 지켜 준다.
     const scroller = this.activeScroller();
     const keepTop = scroller?.scrollTop ?? 0;
     this.suppressEvents = true;
-    // scroll-owner: 바로 아래 keepTop 픽셀 복원 (재중앙 금지 — 집필 프로 튕김)
+    // scroll-owner: 바로 아래 keepTop 픽셀 복원 (재중앙 금지 — 양방향 번역 튕김)
     this.renderBodySpans();
     if (scroller) scroller.scrollTop = keepTop;
     this.suppressEvents = false;
@@ -4786,7 +4774,7 @@ export class SessionView extends ItemView {
    *  - 초고(pending) 영역에 걸친 선택 = 초고도 같이 잘림 (양방향 전용 영역)
    * 한 문단 안에서만 이루어지는 부분 삭제는 기존 문단 편집 흐름(기본 동작)에 맡긴다.
    *
-   * **양방향 번역 설정과 무관하게 동작한다.** 예전엔 집필 프로(양방향) 전용이라
+   * **양방향 번역 설정과 무관하게 동작한다.** 예전엔 양방향 전용이라
    * 양방향이 꺼져 있으면 지운 문단이 저장되지 않고 다음 재렌더에 되살아났다
    * (편집이 조용히 유실 — 회귀금지.md).
    */

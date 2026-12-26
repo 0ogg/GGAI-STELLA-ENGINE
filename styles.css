@@ -10548,7 +10548,7 @@ body.is-mobile .ggai-phone-homebar {
   border-bottom-color: var(--interactive-accent);
 }
 
-/* ─── 집필 프로(PRO) — 대기 문단(pending) 모델 ─── */
+/* ─── 양방향 번역 — 대기 문단(pending) 모델 ─── */
 /* 한국어 보기 본문 끝의 이어쓰기(초고) 영역 — 아직 영어판에 없는 글. */
 /* 줄 전체를 차지하되 블록 상자가 아니어야 한다 — 본문이 빈 줄로 끝나면 바로 앞이
    편집 불가 줄바꿈(문단 구분자)이고, 그 뒤가 블록이면 Chromium 이 빈 칸의 한글 조합
@@ -10574,83 +10574,6 @@ body.is-mobile .ggai-phone-homebar {
 /* 변환(영어판 반영) 진행 중 — 잠깐 잠긴 문단. 초고 영역은 잠그지 않는다(계속 쓸 수 있게). */
 .ggai-tr-paragraph.is-pro-converting {
   opacity: 0.55;
-}
-
-/* ─── 집필 프로(PRO) — 집중 설정 뷰 ─── */
-.ggai-pro-focus {
-  padding: var(--size-4-2, 0.5rem) var(--size-4-3, 0.75rem);
-  overflow-y: auto;
-}
-.ggai-focus-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.ggai-focus-target {
-  font-size: var(--font-ui-small);
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ggai-focus-edit-btn,
-.ggai-focus-pin-move {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: var(--radius-s, 6px);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.ggai-focus-edit-btn:hover,
-.ggai-focus-pin-move:hover:not(:disabled) {
-  background: var(--background-modifier-hover);
-  color: var(--text-normal);
-}
-.ggai-focus-pin-move:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-.ggai-focus-item {
-  padding: 4px 0 8px;
-  border-bottom: 1px solid var(--background-modifier-border);
-}
-.ggai-focus-item:last-child {
-  border-bottom: none;
-}
-.ggai-focus-placeholder {
-  color: var(--text-faint);
-  font-size: var(--font-ui-small);
-  padding: 8px 0;
-}
-.ggai-focus-textarea {
-  width: 100%;
-  min-height: 90px;
-  resize: vertical;
-  box-sizing: border-box;
-  padding: 6px 8px;
-  border-radius: var(--radius-m, 8px);
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
-  color: var(--text-normal);
-  font-size: var(--font-ui-small);
-  line-height: 1.5;
-}
-.ggai-focus-pin-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 2px;
-}
-.ggai-focus-pin-title {
-  flex: 1;
-  min-width: 0;
 }
 
 /* ─── 빠른 답장 (QR) ─────────────────────────────────────────────── */
