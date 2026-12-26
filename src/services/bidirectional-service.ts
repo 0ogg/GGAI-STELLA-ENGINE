@@ -131,9 +131,9 @@ export class BidirectionalService {
     }
 
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    const convertSettings = settings.pro ?? {};
+    const convertSettings = settings.bidirectional ?? {};
     const prompt = resolveMediaPrompt(
-      "proConvert",
+      "bidirectionalConvert",
       convertSettings.promptId,
       this.plugin.data.mediaPrompts
     );
@@ -168,7 +168,7 @@ export class BidirectionalService {
       collectParagraphs(baseline.slice(op.from, op.to), lastParagraphSource(baseline.slice(0, op.from))).map(p => p.hash));
     const expected = reflectedHashes.map(hash => ({ hash, stamp: translationStamp(translations, hash) }));
     const appendOp = sorted.find(op => op.from === baseline.length && op.to === baseline.length);
-    const initialDraft = translations.proDraft ?? "";
+    const initialDraft = translations.pendingDraft ?? "";
 
     // 장면 전환(***) 등 리터럴 문단만 있으면 변환할 write 세그먼트가 없다 —
     // AI 호출 없이 그대로 접합한다 (왕복 변환으로 씨름하지 않는다).
@@ -265,7 +265,7 @@ export class BidirectionalService {
     operations.push({ type: "resolve", hashes: reflectedHashes }, { type: "clear-pending", hashes: reflectedHashes });
     if (appendOp) {
       // A suffix added during conversion is safe; editing the submitted prefix is not.
-      if (initialDraft.startsWith(appendOp.ko) && !(translations.proDraft ?? "").startsWith(appendOp.ko))
+      if (initialDraft.startsWith(appendOp.ko) && !(translations.pendingDraft ?? "").startsWith(appendOp.ko))
         return fail("변환 중 초고가 수정되어 반영을 취소했습니다. 수정한 초고는 남아 있습니다.");
       operations.push({ type: "consume-draft", prefix: appendOp.ko });
     }
@@ -316,9 +316,9 @@ export class BidirectionalService {
     if (!session) return fail("세션을 불러올 수 없습니다.");
 
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    const convertSettings = settings.pro ?? {};
+    const convertSettings = settings.bidirectional ?? {};
     const prompt = resolveMediaPrompt(
-      "proConvert",
+      "bidirectionalConvert",
       convertSettings.promptId,
       this.plugin.data.mediaPrompts
     );

@@ -45,8 +45,8 @@ export interface MediaPromptLibrary {
   phoneVision?: MediaPromptItem[];
   /** 작가노트 전용 프레이밍 프롬프트 — 작가노트를 {{MAIN}} 자리에 감싼다. */
   authorNote?: MediaPromptItem[];
-  /** 저장 이름 — 옛 이름을 호환 때문에 유지. 뜻은 양방향 번역의 변환 프롬프트(한국어 입력 → 영어판 문체의 영어 문단). */
-  proConvert?: MediaPromptItem[];
+  /** 양방향 번역 — 변환 프롬프트(한국어 입력 → 영어판 문체의 영어 문단). */
+  bidirectionalConvert?: MediaPromptItem[];
   /** 양방향 번역 — 문단 쌍에서 번역 용어(고유명사 표기/말투) 자동 수집. */
   translationGlossary?: MediaPromptItem[];
   /** 자동·수동 세션 제목 생성 지시문. */
@@ -216,7 +216,7 @@ export interface StellaPreset {
 export interface BidirectionalConvertSettings {
   /** 변환 모델 프로필. 미지정 시 기본 생성 프로필. */
   modelProfileId?: string;
-  /** proConvert 버킷 프롬프트 id. 미지정 시 기본 프롬프트. */
+  /** bidirectionalConvert 버킷 프롬프트 id. 미지정 시 기본 프롬프트. */
   promptId?: string;
   /** 문체 참조로 첨부할 영어판 꼬리 글자 수. 미지정 시 기본값. */
   styleTailChars?: number;
@@ -249,8 +249,8 @@ export interface ActiveSettings {
   lorebookPlus?: LorebookPlusActiveSettings;
   /** 빠른 답장(QR) — 이 세션에서 켜 둔 세트. */
   quickReply?: QuickReplyActiveSettings;
-  /** 저장 이름 — 옛 이름을 호환 때문에 유지. 뜻은 양방향 번역의 변환 설정. */
-  pro?: BidirectionalConvertSettings;
+  /** 양방향 번역의 변환·용어집 설정. */
+  bidirectional?: BidirectionalConvertSettings;
   /** NAI 형식으로 보내기 — 텍스트 컴플리션 전송 시 역할 토큰으로 감싼다. */
   naiFormat?: boolean;
   /** 이어쓰기 이음새 보정 (챗 모델) — 마지막 문장 반복을 유도한 뒤 응답에서 제거. */
@@ -271,7 +271,7 @@ export type ActiveSettingsPatch =
  */
 export const ACTIVE_SETTINGS_KEYS: readonly (keyof ActiveSettings)[] = [
   "modelProfileId", "params", "promptSetId", "translation", "illustration", "summarize",
-  "lorebookPlus", "quickReply", "pro", "naiFormat", "continueAnchor", "trimIncomplete",
+  "lorebookPlus", "quickReply", "bidirectional", "naiFormat", "continueAnchor", "trimIncomplete",
 ];
 
 /** 활성 설정 값 하나를 독립 사본으로 — 객체는 얕게 복사해 원본과 참조를 끊는다. */

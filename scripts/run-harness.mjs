@@ -63,6 +63,7 @@ const testNames = [
   "st-lorebook-compat",
   "extension-switches",
   "settings-pins",
+  "legacy-names",
   "settings-target",
   "settings-panels-save",
   "settings-repaint",

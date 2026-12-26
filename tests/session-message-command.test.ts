@@ -351,7 +351,7 @@ async function main() {
     host.session.nodes.root.patches = [{ op: "append", spans: [{ author: "ai", text: "First\n\nSecond\n\nThird" }] }];
     host.baselineSpans = sessionText.buildSpans(host.session);
     host.baselineText = sessionText.spansToText(host.baselineSpans);
-    host.translations = { schemaVersion: 1, paragraphs: {}, proDraft: "초고", pendingReflections: { second: { source: "Second", text: "둘" } } };
+    host.translations = { schemaVersion: 1, paragraphs: {}, pendingDraft: "초고", pendingReflections: { second: { source: "Second", text: "둘" } } };
     host.savedDraft = "초고";
     host.store.applyTranslationCommand = (_f: string, doc: any, command: any, source: any) => {
       const prepared = translationCommands.prepareTranslationCommand(doc, command);

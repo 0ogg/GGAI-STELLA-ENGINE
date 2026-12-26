@@ -88,7 +88,7 @@ module.exports = async function run(app, engine, checkpoint) {
         assert((await c.navigate({ action: 'select', expectedLeafId: c.document().leafId, nodeId: original.leafId })).ok, 'restore retry branch');
         await pause(300);
         // Exercise the actual conversion service's cancellation classification and view cleanup.
-        const tr = await c.translations(); assert(!tr.document.proDraft, 'existing draft: refuse to replace');
+        const tr = await c.translations(); assert(!tr.document.pendingDraft, 'existing draft: refuse to replace');
         const draft = '취소 시 보존할 검증 초고입니다.';
         assert((await c.translate(tr.version, { operations: [{ type: 'draft', expectedDraft: '', draft }] })).ok, 'draft setup');
         const source = c.document(), beforeTr = await c.translations(), beforeNodes = JSON.stringify(session.nodes);
@@ -111,7 +111,7 @@ module.exports = async function run(app, engine, checkpoint) {
         if (now.leafId !== original.leafId) assert((await c.navigate({ action: 'select', expectedLeafId: now.leafId, nodeId: original.leafId })).ok, 'final branch restore');
         const tr = await c.translations();
         assert((await c.translate(tr.version, { operations: [
-          { type: 'draft', expectedDraft: tr.document.proDraft ?? '', draft: originalTr.document.proDraft ?? '' },
+          { type: 'draft', expectedDraft: tr.document.pendingDraft ?? '', draft: originalTr.document.pendingDraft ?? '' },
           { type: 'display', mode: originalTr.document.displayMode ?? 'source' },
         ] })).ok, 'final translation restore');
         c.dispose();

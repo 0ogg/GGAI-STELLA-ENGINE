@@ -31,7 +31,7 @@ export function usesBodyMacro(bucket: PromptBucket): boolean {
     bucket === "translation" ||
     bucket === "illustrationPromptGen" ||
     bucket === "summary" ||
-    bucket === "proConvert"
+    bucket === "bidirectionalConvert"
   );
 }
 
@@ -49,7 +49,7 @@ export function getBucketIoInstructions(bucket: PromptBucket): string | null {
   if (bucket === "phoneTube") return PHONE_TUBE_IO_INSTRUCTIONS;
   if (bucket === "phoneStreamDetect") return PHONE_STREAM_DETECT_IO_INSTRUCTIONS;
   if (bucket === "phoneCast") return PHONE_CAST_IO_INSTRUCTIONS;
-  if (bucket === "proConvert") return CONVERT_IO_INSTRUCTIONS;
+  if (bucket === "bidirectionalConvert") return CONVERT_IO_INSTRUCTIONS;
   return null;
 }
 

@@ -13,15 +13,15 @@ const translations = createEmptySessionTranslations();
 translations.pendingReflections = { key: { en: "en", ko: "ko", createdAt: 1, updatedAt: 1 } };
 const paragraphs = translations.paragraphs, pending = translations.pendingReflections;
 assert.deepEqual(setTranslationDraft(translations, { expectedDraft: "", draft: "한글😀\n\n" }), { ok: true, changed: true });
-assert.equal(translations.proDraft, "한글😀\n\n", "no trimming of draft whitespace");
+assert.equal(translations.pendingDraft, "한글😀\n\n", "no trimming of draft whitespace");
 const before = JSON.stringify(translations);
 assert.deepEqual(setTranslationDraft(translations, { expectedDraft: "", draft: "stale" }), { ok: false, reason: "stale-draft" });
 assert.equal(JSON.stringify(translations), before);
-assert.deepEqual(setTranslationDraft(translations, { expectedDraft: "", draft: translations.proDraft! }), { ok: true, changed: false });
+assert.deepEqual(setTranslationDraft(translations, { expectedDraft: "", draft: translations.pendingDraft! }), { ok: true, changed: false });
 assert.equal(translations.paragraphs, paragraphs);
 assert.equal(translations.pendingReflections, pending);
-assert.deepEqual(setTranslationDraft(translations, { expectedDraft: translations.proDraft!, draft: "" }), { ok: true, changed: true });
-assert.equal(Object.hasOwnProperty.call(translations, "proDraft"), false);
+assert.deepEqual(setTranslationDraft(translations, { expectedDraft: translations.pendingDraft!, draft: "" }), { ok: true, changed: true });
+assert.equal(Object.hasOwnProperty.call(translations, "pendingDraft"), false);
 assert.deepEqual((translations as any).future, { keep: [1] });
 assert.equal(setTranslationDraft({ ...translations, schemaVersion: 2 } as any, { expectedDraft: "", draft: "new" }).ok, false);
 assert.equal(setTranslationDraft(translations, { expectedDraft: "", draft: 3 } as any).ok, false);
@@ -62,8 +62,8 @@ async function main() {
     plugin: { isExtensionEnabled: () => true }, session: { meta: { translation: { enabled: true, bidirectional: true } } },
   });
   view.flushTranslationEdits();
-  assert.equal(translations.proDraft, "local\n"); assert.equal(view.savedDraft, "local\n"); assert.equal(saves, 1);
-  translations.proDraft = "other window";
+  assert.equal(translations.pendingDraft, "local\n"); assert.equal(view.savedDraft, "local\n"); assert.equal(saves, 1);
+  translations.pendingDraft = "other window";
   view.pendingDraft = "local continued";
   view.translationBlocks = [{ el: {} }];
   const preserved = JSON.stringify(translations);
@@ -82,13 +82,13 @@ async function main() {
   view.bidirectionalWriting = () => true;
   view.pendingDraft = view.savedDraft; view.translationBlocks = [];
   view.flushTranslationEdits();
-  assert.equal(translations.proDraft, "other window", "clean stale view never writes its old draft back");
+  assert.equal(translations.pendingDraft, "other window", "clean stale view never writes its old draft back");
   await view.handleExternalTranslationsChange();
   assert.equal(view.pendingDraft, "other window"); assert.equal(view.savedDraft, "other window");
   assert.equal(renders, 2, "clean view adopts external draft and refreshes once through each existing path");
   view.pendingDraft = "next"; exists = false;
   assert.throws(() => view.flushTranslationEdits(), /detached-document/);
-  assert.equal(translations.proDraft, "other window");
+  assert.equal(translations.pendingDraft, "other window");
   exists = true; store.translationsBySessionFile.set(file, createEmptySessionTranslations());
   assert.throws(() => view.flushTranslationEdits(), /detached-document/);
   store.translationsBySessionFile.set(file, translations);
@@ -96,14 +96,14 @@ async function main() {
   assert.throws(() => view.flushTranslationEdits(), /detached-document/);
   store.translationsBySessionFile.set("moved/session.json", translations); view.sessionFile = "moved/session.json";
   view.flushTranslationEdits();
-  assert.equal(translations.proDraft, "next"); assert.equal(view.savedDraft, "next");
+  assert.equal(translations.pendingDraft, "next"); assert.equal(view.savedDraft, "next");
   for (const [full, saved, accepted, wanted] of [
     ["초고", "초고", "", ""],
     ["초고", "초고", "다른 창이 덧붙인 꼬리", "다른 창이 덧붙인 꼬리"],
     ["초고로컬 꼬리", "초고", "", "로컬 꼬리"],
     ["수정한 초고", "초고", "", "수정한 초고"],
   ]) {
-    translations.proDraft = accepted;
+    translations.pendingDraft = accepted;
     const pendingEl = { textContent: full };
     Object.assign(view, { session: {}, inFlightTailPrefix: "초고", pendingDraft: full, savedDraft: saved,
       readPendingDraftText: () => pendingEl.textContent, pendingDraftEl: pendingEl,
@@ -115,12 +115,12 @@ async function main() {
     view.applyConversionResult(accepted);
     assert.equal(view.pendingDraft, wanted);
     assert.equal(pendingEl.textContent, wanted, "accepted draft reaches DOM before render flush rereads it");
-    assert.equal(translations.proDraft ?? "", wanted, "accepted prefix never overwrites remote suffix or loses local edits");
+    assert.equal(translations.pendingDraft ?? "", wanted, "accepted prefix never overwrites remote suffix or loses local edits");
   }
   // 번역 확장을 끄면: 원문 보기로 돌아가고, 대기분은 변환 없이 그대로 남으며, 이어쓰기를 막지 않는다.
   for (const output of ["replace", "split-h"]) {
     const doc = createEmptySessionTranslations();
-    doc.displayMode = "translation"; doc.proDraft = "쓰던 초고";
+    doc.displayMode = "translation"; doc.pendingDraft = "쓰던 초고";
     doc.pendingReflections = { key: { en: "en", ko: "고친 문단", createdAt: 1, updatedAt: 1 } };
     const queued = JSON.stringify(doc.pendingReflections);
     store.translationFiles.set(doc, file); store.translationsBySessionFile.set(file, doc);
@@ -142,7 +142,7 @@ async function main() {
     assert.equal(v.outputMode, "replace", `${output}: 나란히 보기도 접는다`);
     assert.equal(applied, 1, "보기 전환은 기존 경로 한 번");
     assert.equal(doc.displayMode, "translation", "저장된 보기는 바꾸지 않는다");
-    assert.equal(doc.proDraft, "쓰던 초고 + 방금 친 글", "화면의 초고를 대기함에 남기고 끈다");
+    assert.equal(doc.pendingDraft, "쓰던 초고 + 방금 친 글", "화면의 초고를 대기함에 남기고 끈다");
     assert.equal(JSON.stringify(doc.pendingReflections), queued);
     assert.equal(await v.runPendingConvert(), true, "대기분이 있어도 이어쓰기를 막지 않는다");
     assert.equal(converted, 0, "꺼짐: 변환 AI 호출 없음");

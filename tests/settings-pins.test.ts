@@ -6,7 +6,6 @@ import {
   hydrateSessionSettings,
   isModelSettingPath,
   isSettingPinned,
-  migrateProWriting,
   overlayCommonSettings,
   pickActiveSettings,
   readSettingLeaf,
@@ -14,6 +13,7 @@ import {
   visibleSettingPins,
   writeSettingLeaf,
 } from "../src/util/settings-pins";
+import { migrateProWriting } from "../src/util/legacy-names";
 import { createBlankSession } from "../src/util/new-session";
 import type { ActiveSettings } from "../src/types/preset";
 

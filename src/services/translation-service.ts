@@ -212,7 +212,7 @@ export class TranslationService {
       profile,
       books,
       retry: translation.retryOnFormatError === true,
-      stylePairsMax: settings.pro?.stylePairs ?? STYLE_PAIRS_DEFAULT,
+      stylePairsMax: settings.bidirectional?.stylePairs ?? STYLE_PAIRS_DEFAULT,
       contextSets: translation.contextSets ?? TRANSLATION_CONTEXT_SETS_DEFAULT,
     };
   }

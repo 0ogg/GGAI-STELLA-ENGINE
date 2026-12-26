@@ -52,7 +52,7 @@ import { createEmptySessionTranslations } from "../src/types/media";
     text: "아침이 왔다.",
     kind: "ai-translation",
   });
-  t.proDraft = "다음 장면 초고";
+  t.pendingDraft = "다음 장면 초고";
 
   assert.deepEqual(summarizePendingReflections(t), {
     paragraphs: 2,
@@ -70,12 +70,12 @@ import { createEmptySessionTranslations } from "../src/types/media";
     kind: "user-edit",
   });
   upsertPendingReflection(t, "h1", "The rain kept on.", "비는 그치지 않았다.");
-  t.proDraft = "초고";
+  t.pendingDraft = "초고";
 
   const summary = discardPendingReflections(t);
   assert.deepEqual(summary, { paragraphs: 1, draftChars: 2 });
   assert.equal(t.pendingReflections, undefined);
-  assert.equal(t.proDraft, undefined);
+  assert.equal(t.pendingDraft, undefined);
 
   const active = getActiveTranslation(t, "h1");
   assert.equal(active?.text, "비는 그치지 않았다."); // 사라지지 않는다

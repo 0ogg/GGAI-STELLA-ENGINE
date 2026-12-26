@@ -401,7 +401,7 @@ export class SessionView extends ItemView {
   /** 이어쓰기 영역 텍스트 (재렌더 생존). */
   private pendingDraft = "";
   /**
-   * 대기함(`translations.proDraft`)에 마지막으로 확정된 초고 — 외부에서 대기함이
+   * 대기함(`translations.pendingDraft`)에 마지막으로 확정된 초고 — 외부에서 대기함이
    * 바뀌었는지(설정 패널의 '반영 대기 취소') 판별하는 기준선. 뷰가 들고 있는 초고가
    * 이 값과 같으면 미저장 타이핑이 없다는 뜻이라 외부 값을 그대로 받아들인다.
    */
@@ -983,9 +983,9 @@ export class SessionView extends ItemView {
     this.nodeMeta = addons.nodeMeta;
     // 양방향 번역 — 반영 전에 닫았던 초고를 대기함에서 복원 (재시작 생존).
     this.pendingDraft = this.bidirectionalWriting()
-      ? this.translations.proDraft ?? ""
+      ? this.translations.pendingDraft ?? ""
       : "";
-    this.savedDraft = this.translations.proDraft ?? "";
+    this.savedDraft = this.translations.pendingDraft ?? "";
     this.renderedBidirectional = this.bidirectionalWriting();
     this.translationWasOn = this.translationOn();
     this.translationViewActive = this.resolveTranslationView();
@@ -1259,7 +1259,7 @@ export class SessionView extends ItemView {
     const next = this.bidirectionalWriting();
     if (next === this.renderedBidirectional) return false;
     if (next) {
-      this.pendingDraft = this.translations?.proDraft ?? "";
+      this.pendingDraft = this.translations?.pendingDraft ?? "";
       this.savedDraft = this.pendingDraft;
       this.renderedBidirectional = next;
       return true;
@@ -1293,7 +1293,7 @@ export class SessionView extends ItemView {
     // 외부에서 대기함이 비워졌으면(설정 패널의 '반영 대기 취소') 뷰가 들고 있는 초고도
     // 함께 비운다 — 안 그러면 다음 flush 가 초고를 대기함에 다시 써 넣어 취소가 되살아난다.
     // 미저장 타이핑이 있으면(뷰 초고 ≠ 마지막 확정본) 건드리지 않는다(저자 원고 유실 금지).
-    const fileDraft = this.translations.proDraft ?? "";
+    const fileDraft = this.translations.pendingDraft ?? "";
     const adoptDraft =
       fileDraft !== this.savedDraft && this.pendingDraft === this.savedDraft;
     if (adoptDraft) {

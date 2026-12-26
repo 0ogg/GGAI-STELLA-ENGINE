@@ -66,11 +66,11 @@ run({ operations: [{ type: "redo" }] }); assert.equal(doc.paragraphs[a.hash].act
 run({ operations: [{ type: "select", hash: a.hash, variantId: previous }] });
 assert.equal(doc.paragraphs[a.hash].activeVariantId, previous);
 run({ operations: [{ type: "draft", expectedDraft: "", draft: "초고\n추가😀" }, { type: "consume-draft", prefix: "초고" }] });
-assert.equal(doc.proDraft, "추가😀");
-run({ operations: [{ type: "consume-draft", prefix: "다른 초고" }] }); assert.equal(doc.proDraft, "추가😀");
+assert.equal(doc.pendingDraft, "추가😀");
+run({ operations: [{ type: "consume-draft", prefix: "다른 초고" }] }); assert.equal(doc.pendingDraft, "추가😀");
 const variants = Object.keys(doc.paragraphs[a.hash].variants).length;
 run({ operations: [{ type: "discard-pending" }] });
-assert.equal(doc.proDraft, undefined); assert.equal(doc.pendingReflections, undefined);
+assert.equal(doc.pendingDraft, undefined); assert.equal(doc.pendingReflections, undefined);
 assert.equal(Object.keys(doc.paragraphs[a.hash].variants).length, variants);
 assert.deepEqual((doc as any).future, { preserved: [1, 2] });
 const repeated = openTranslationEdit(a, doc); repeated.text = "one";

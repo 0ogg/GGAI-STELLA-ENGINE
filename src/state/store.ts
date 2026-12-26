@@ -49,6 +49,7 @@ import {
   normalizeSettingPins,
   writeSettingLeaf,
 } from "../util/settings-pins";
+import { renameLegacyTranslations } from "../util/legacy-names";
 import { safeRelativeAssetPath } from "../session/media-contributions";
 import { ADDON_FILES, copyAddonJson, projectSessionAddons, type AddonDocument } from "../session/addons";
 import { applySessionEdit, type SessionEditCommand, type SessionEditResult } from "../session/edit-command";
@@ -1792,7 +1793,7 @@ export class StellaStore extends Events {
     return Object.freeze({ snapshot, assessments });
   }
 
-  /** Read-only common addon snapshot. No normalization or implicit migration/write. */
+  /** Read-only common addon snapshot. No normalization or write; only the retired draft field name is read as its current name. */
   async getSessionAddons(sessionFile: string) {
     await this.waitForSessionFileOperations();
     const session = await this.getSession(sessionFile);
@@ -1806,7 +1807,10 @@ export class StellaStore extends Events {
       const file = this.vault.getAbstractFileByPath(`${folder}/${name}`);
       let doc: AddonDocument = { status: "missing" };
       if (file instanceof TFile) {
-        try { doc = { status: "loaded", value: JSON.parse(await this.vault.read(file)), source: "disk" }; }
+        try {
+          const raw = JSON.parse(await this.vault.read(file));
+          doc = { status: "loaded", value: name === "translations.json" ? renameLegacyTranslations(raw) : raw, source: "disk" };
+        }
         catch (error) { doc = { status: "error", message: String(error) }; }
       }
       // Pending user edits take priority, but never reinterpret an unsupported disk version.

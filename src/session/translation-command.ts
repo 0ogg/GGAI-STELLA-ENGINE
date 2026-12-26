@@ -65,7 +65,7 @@ export function prepareTranslationCommand(doc: SessionTranslations, command: Tra
       }
     }
   };
-  const value: TranslationOutcome = { variants: [], draft: doc.proDraft ?? "" };
+  const value: TranslationOutcome = { variants: [], draft: doc.pendingDraft ?? "" };
   try {
     for (const op of command.operations) {
       switch (op.type) {
@@ -99,11 +99,11 @@ export function prepareTranslationCommand(doc: SessionTranslations, command: Tra
           break;
         }
         case "consume-draft": {
-          if (typeof op.prefix !== "string" || (next.proDraft !== undefined && typeof next.proDraft !== "string")) throw Error("invalid-draft");
-          const draft = next.proDraft ?? "";
+          if (typeof op.prefix !== "string" || (next.pendingDraft !== undefined && typeof next.pendingDraft !== "string")) throw Error("invalid-draft");
+          const draft = next.pendingDraft ?? "";
           if (op.prefix && draft.startsWith(op.prefix)) {
             const rest = draft.slice(op.prefix.length).replace(/^\n+/, "");
-            if (rest) next.proDraft = rest; else delete next.proDraft;
+            if (rest) next.pendingDraft = rest; else delete next.pendingDraft;
           }
           break;
         }
@@ -126,11 +126,11 @@ export function prepareTranslationCommand(doc: SessionTranslations, command: Tra
       }
     }
   } catch (err) { return { ok: false, reason: err instanceof Error ? err.message : "invalid-command" }; }
-  value.draft = next.proDraft ?? "";
+  value.draft = next.pendingDraft ?? "";
   return { ok: true, next, value };
 }
 export function publishTranslationCommand(doc: SessionTranslations, prepared: Extract<PreparedTranslation, { ok: true }>): void {
-  for (const key of ["proDraft", "pendingReflections"] as const)
+  for (const key of ["pendingDraft", "pendingReflections"] as const)
     if (!(key in prepared.next)) delete doc[key];
   const { paragraphs, ...fields } = prepared.next;
   for (const [hash, entry] of Object.entries(paragraphs)) Object.defineProperty(doc.paragraphs, hash, {

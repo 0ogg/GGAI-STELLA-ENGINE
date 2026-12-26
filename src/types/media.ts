@@ -12,6 +12,8 @@
  * `session.json` 원문 노드는 불변.
  */
 
+import { renameLegacyTranslations } from "../util/legacy-names";
+
 export type TranslationVariantKind =
   | "ai-translation"
   | "translation-regen"
@@ -91,8 +93,8 @@ export interface SessionTranslations {
   redoStack?: TranslationUndoEntry[];
   /** 양방향 번역 — 영어판 반영 대기함. key = 대상 문단 원문(영어) 해시. */
   pendingReflections?: Record<string, PendingReflection>;
-  /** 저장 이름 — 옛 이름을 호환 때문에 유지. 뜻은 양방향 번역의 초고(본문 끝 이어쓰기, 한국어). 반영 성공 시 소비된 프리픽스만큼 잘린다. */
-  proDraft?: string;
+  /** 양방향 번역 — 초고(본문 끝 이어쓰기, 한국어). 반영 성공 시 소비된 프리픽스만큼 잘린다. */
+  pendingDraft?: string;
 }
 
 export function createEmptySessionTranslations(): SessionTranslations {
@@ -102,7 +104,7 @@ export function createEmptySessionTranslations(): SessionTranslations {
 export function normalizeSessionTranslations(raw: unknown): SessionTranslations {
   const empty = createEmptySessionTranslations();
   if (!raw || typeof raw !== "object") return empty;
-  const obj = raw as Partial<SessionTranslations>;
+  const obj = renameLegacyTranslations(raw) as Partial<SessionTranslations>;
   return {
     ...obj,
     schemaVersion: 1,
@@ -120,9 +122,9 @@ export function normalizeSessionTranslations(raw: unknown): SessionTranslations 
       obj.pendingReflections && typeof obj.pendingReflections === "object"
         ? obj.pendingReflections
         : undefined,
-    proDraft:
-      typeof obj.proDraft === "string" && obj.proDraft !== ""
-        ? obj.proDraft
+    pendingDraft:
+      typeof obj.pendingDraft === "string" && obj.pendingDraft !== ""
+        ? obj.pendingDraft
         : undefined,
   };
 }

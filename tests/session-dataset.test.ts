@@ -80,7 +80,7 @@ function makeDataset(root: string) {
     const docs: Record<string, unknown> = {
       "session.json": session,
       "translations.json": { schemaVersion: 1, future: { keep: true }, displayMode: "translation",
-        paragraphs: { [hash]: entry, [legacy]: entry }, proDraft: "  초안\n\n",
+        paragraphs: { [hash]: entry, [legacy]: entry }, pendingDraft: "  초안\n\n",
         pendingReflections: { [hash]: { hash, ko: "아니", en: "No.", createdAt: 1, updatedAt: 2, extra: 7 } },
         undoStack: [{ id: "u", createdAt: 1, items: [] }], redoStack: [{ id: "r", createdAt: 2, items: [] }] },
       "illustrations.json": { schemaVersion: 1, future: 1, nodes: { off: { activeVariantId: "v", variants: {

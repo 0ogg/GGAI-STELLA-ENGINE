@@ -104,8 +104,8 @@ async function main() {
   (session.meta.presentation as any).future = 7;
   assert.equal((await api.selectPresentation("example:plain", undefined)).ok, true);
   assert.equal((session.meta.presentation as any).future, 7);
-  const translation = await api.translations(); translation.document.proDraft = "not live";
-  assert.equal(tr.proDraft, undefined);
+  const translation = await api.translations(); translation.document.pendingDraft = "not live";
+  assert.equal(tr.pendingDraft, undefined);
   assert.equal((await api.translate(translation.version, { operations: [{ type: "draft", expectedDraft: "", draft: "tail" }] })).ok, true);
   assert.equal((await api.translate(translation.version, { operations: [{ type: "display", mode: "translation" }] })).ok, false);
   const anchor = api.createAnchor(0, 3); assert.ok(anchor);

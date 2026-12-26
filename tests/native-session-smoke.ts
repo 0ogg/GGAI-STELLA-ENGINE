@@ -104,7 +104,7 @@ export function createChecks(app: any, engine: any, PluginBase: any, checkpoint:
       const c = await connect(novel), session = await engine.store.getSession(novel);
       const old = JSON.parse(JSON.stringify(session.meta.translation ?? {}));
       const tr = await c.translations(), source = c.document().text;
-      check(!tr.document.proDraft, "기존 초고가 있어 검사 중단");
+      check(!tr.document.pendingDraft, "기존 초고가 있어 검사 중단");
       try {
         engine.store.patchSessionActiveSettings(session, { translation: { ...old, bidirectional: true } });
         await engine.store.saveSession(novel, session, { kinds: ["settings"] });
@@ -117,12 +117,12 @@ export function createChecks(app: any, engine: any, PluginBase: any, checkpoint:
         pending.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: draft }));
         await leaf.view.flushPendingEdits({ convert: false });
         const savedDraft = await c.translations();
-        check(savedDraft.document.proDraft === draft, "양방향 초고 저장 실패");
+        check(savedDraft.document.pendingDraft === draft, "양방향 초고 저장 실패");
         check(c.document().text === source, "명시 변환 전 원문 변경됨");
         passed("native-novel-bidirectional-draft-saved-source-unchanged");
         await leaf.view.flushPendingEdits({ convert: true });
         const converted = await c.translations();
-        check(c.document().text !== source && !converted.document.proDraft, "양방향 명시 변환 미완료");
+        check(c.document().text !== source && !converted.document.pendingDraft, "양방향 명시 변환 미완료");
         const variants = Object.values(converted.document.paragraphs).flatMap((p: any) => Object.values(p.variants)) as any[];
         check(variants.some(v => v.kind === "authored" && v.text.includes("양방향 원고 반영 검증")), "저자 초고 짝 보존 실패");
         passed("native-novel-bidirectional-api-convert-authored-preserved");

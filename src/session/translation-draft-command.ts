@@ -8,13 +8,13 @@ export type TranslationDraftResult =
 export function setTranslationDraft(translations: SessionTranslations, command: SetTranslationDraft): TranslationDraftResult {
   if (translations.schemaVersion !== 1) return { ok: false, reason: "unsupported-schema" };
   if (!command || typeof command.expectedDraft !== "string" || typeof command.draft !== "string"
-    || (translations.proDraft !== undefined && typeof translations.proDraft !== "string"))
+    || (translations.pendingDraft !== undefined && typeof translations.pendingDraft !== "string"))
     return { ok: false, reason: "invalid-command" };
-  const current = translations.proDraft ?? "";
+  const current = translations.pendingDraft ?? "";
   if (current === command.draft) return { ok: true, changed: false };
   if (current !== command.expectedDraft) return { ok: false, reason: "stale-draft" };
-  if (command.draft === "") delete translations.proDraft;
-  else translations.proDraft = command.draft;
+  if (command.draft === "") delete translations.pendingDraft;
+  else translations.pendingDraft = command.draft;
   return { ok: true, changed: true };
 }
 

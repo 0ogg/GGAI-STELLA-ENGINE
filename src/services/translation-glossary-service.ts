@@ -56,7 +56,7 @@ export class TranslationGlossaryService {
    */
   async scanIfNeeded(sessionFile: string): Promise<GlossaryScanResult> {
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    const convertSettings = settings.pro ?? {};
+    const convertSettings = settings.bidirectional ?? {};
     if (convertSettings.glossaryEnabled === false) return skip();
     // 양방향 번역을 지금 쓰는 세션에서만 자동 수집.
     if (!isBidirectionalActive(this.plugin, settings)) return skip();
@@ -87,7 +87,7 @@ export class TranslationGlossaryService {
     if (!session) return fail("세션을 불러올 수 없습니다.");
 
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    const convertSettings = settings.pro ?? {};
+    const convertSettings = settings.bidirectional ?? {};
     const promptItem = resolveMediaPrompt(
       "translationGlossary",
       convertSettings.glossaryPromptId,

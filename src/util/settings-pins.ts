@@ -12,12 +12,13 @@
 
 import { ACTIVE_SETTINGS_KEYS, type ActiveSettings } from "../types/preset";
 import type { PromptPresetParams } from "../types/prompt";
+import { migrateProWriting } from "./legacy-names";
 
 type Bag = Record<string, unknown>;
 
 /** 안의 항목 하나하나가 따로 공통값을 따라가거나 세션에 고정되는 묶음 키. */
 export const SETTING_GROUP_KEYS: readonly string[] = [
-  "params", "translation", "illustration", "summarize", "lorebookPlus", "quickReply", "pro",
+  "params", "translation", "illustration", "summarize", "lorebookPlus", "quickReply", "bidirectional",
 ];
 
 /**
@@ -223,20 +224,6 @@ export function followCommonSettings(
     changed = true;
   }
   return changed;
-}
-
-/**
- * 없어진 '집필 프로' 표시(`proWriting`)가 남은 세션을 양방향 번역이 그 세션에 고정으로 켜진
- * 세션으로 바꾼다(메타를 바꾼다). 챗은 원래 대상이 아니라 건드리지 않는다. 바뀌었으면 true.
- */
-export function migrateProWriting(meta: Bag): boolean {
-  if (meta.proWriting !== true || meta.mode === "chat") return false;
-  const path = "translation.bidirectional";
-  const pins = normalizeSettingPins(meta.pinnedSettings);
-  writeSettingLeaf(meta as ActiveSettings, path, true);
-  if (!isSettingPinned(pins, path)) meta.pinnedSettings = [...pins, path];
-  delete meta.proWriting;
-  return true;
 }
 
 /**

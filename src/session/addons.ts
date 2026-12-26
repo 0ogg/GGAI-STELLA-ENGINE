@@ -87,9 +87,9 @@ export function projectSessionAddons(session: StellaSession, revision: number,
         value, "translation", "none", object(value) && object(value.variants) && typeof value.activeVariantId === "string" && typeof value.source === "string"));
       entries("pendingReflections", (key, value) => add(file, ["pendingReflections", key], "stella.pending-reflection",
         { kind: "legacy-paragraph", key, ...(object(value) && typeof value.en === "string" ? { source: value.en } : {}) }, value, "draft"));
-      for (const field of ["proDraft", "undoStack", "redoStack", "displayMode"]) {
+      for (const field of ["pendingDraft", "undoStack", "redoStack", "displayMode"]) {
         if (Object.prototype.hasOwnProperty.call(raw, field)) add(file, [field], "stella.translation-" + field,
-          { kind: "session" }, raw[field], field === "proDraft" ? "draft" : "none");
+          { kind: "session" }, raw[field], field === "pendingDraft" ? "draft" : "none");
       }
     } else if (file === "illustrations.json") {
       entries("nodes", (key, value) => add(file, ["nodes", key], "stella.illustration",
@@ -111,7 +111,7 @@ export function projectSessionAddons(session: StellaSession, revision: number,
       entries("nodes", (key, value) => add(file, ["nodes", key], "stella.node-meta", { kind: "node", nodeId: key }, value, "speaker", "visibility", object(value)));
     }
     const fields: Record<string, string[]> = {
-      "translations.json": ["paragraphs", "pendingReflections", "proDraft", "undoStack", "redoStack", "displayMode"],
+      "translations.json": ["paragraphs", "pendingReflections", "pendingDraft", "undoStack", "redoStack", "displayMode"],
       "illustrations.json": ["nodes"], "summaries.json": ["anchors", "compactions", "pending"],
       "notes.json": ["notes"], "node-meta.json": ["nodes"],
     };

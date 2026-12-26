@@ -195,8 +195,8 @@ export interface SessionMeta {
   lorebookPlus?: LorebookPlusActiveSettings;
   /** 빠른 답장(QR) — 이 세션에서 켜 둔 세트. */
   quickReply?: QuickReplyActiveSettings;
-  /** 저장 이름 — 옛 이름을 호환 때문에 유지. 뜻은 양방향 번역의 변환 설정. */
-  pro?: BidirectionalConvertSettings;
+  /** 양방향 번역의 변환·용어집 설정. */
+  bidirectional?: BidirectionalConvertSettings;
   /**
    * 양방향 번역 — 번역 용어집 자동 수집이 마지막으로 스캔한 authored 짝의 createdAt.
    * 이보다 새 짝이 주기만큼 쌓이면 다시 스캔한다 (실패 시 갱신하지 않아 재시도).

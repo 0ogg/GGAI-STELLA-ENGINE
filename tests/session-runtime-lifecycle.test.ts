@@ -448,6 +448,38 @@ async function main() {
     assert.equal(detail.origin, "me");
     assert.deepEqual([...detail.kinds], ["settings"]);
   }
+  // 옛 저장 이름(pro·proDraft)이 남은 세션 — 읽기만으로는 파일을 쓰지 않고, 다시 읽어도 외부 변경으로 보지 않으며, 저장하면 옛 이름이 사라진다.
+  {
+    const legacy = await fixture();
+    const old = JSON.parse(legacy.vault.texts.get(path)!);
+    old.meta.pro = { modelProfileId: "mine" };
+    old.meta.pinnedSettings = ["pro.modelProfileId"];
+    const text = JSON.stringify(old);
+    legacy.vault.texts.set(path, text);
+    const draftPath = folder + "/SESSIONS/old/translations.json";
+    const draftText = JSON.stringify({ schemaVersion: 1, paragraphs: {}, proDraft: "쓰던 초고", future: 1 });
+    await legacy.vault.create(draftPath, draftText);
+    legacy.store.setSessionSettingsSource(() => ({ common: { bidirectional: { modelProfileId: "shared" } } }));
+    const loaded = await legacy.store.getSession(path);
+    assert.equal(loaded.meta.bidirectional.modelProfileId, "mine");
+    assert.equal(loaded.meta.pro, undefined);
+    assert.deepEqual([...loaded.meta.pinnedSettings], ["bidirectional.modelProfileId"]);
+    const revision = legacy.store.getSessionRuntimeState(loaded).revision;
+    noGrace(legacy.store);
+    legacy.store.onVaultChange(path, "modify");
+    await legacy.store.refreshSession(path);
+    assert.equal(legacy.store.getSessionRuntimeState(loaded).revision, revision, "옮긴 메모리본과 옛 파일을 다른 내용으로 보지 않는다");
+    const draft = await legacy.store.getSessionTranslations(path);
+    assert.equal(draft.pendingDraft, "쓰던 초고");
+    assert.equal(legacy.vault.texts.get(path), text);
+    assert.equal(legacy.vault.texts.get(draftPath), draftText);
+    await legacy.store.saveSession(path, loaded);
+    await legacy.store.saveSessionTranslations(path, draft);
+    const saved = JSON.parse(legacy.vault.texts.get(path)!).meta;
+    assert.equal("pro" in saved, false);
+    assert.equal(saved.bidirectional.modelProfileId, "mine");
+    assert.deepEqual(JSON.parse(legacy.vault.texts.get(draftPath)!), { schemaVersion: 1, paragraphs: {}, pendingDraft: "쓰던 초고", future: 1 });
+  }
   console.log("session-runtime-lifecycle: load/refresh races, identity, rename/move failures, retries, copy and terminal deletion passed");
 }
 void main().catch((error) => { console.error(error); process.exitCode = 1; });

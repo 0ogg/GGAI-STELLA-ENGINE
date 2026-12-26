@@ -5,7 +5,7 @@ import { rememberSessionPersona } from "../util/session-persona";
 const keys = [
   "autoTitleGenerated", "groupId", "personaFile", "personaIds", "series",
   "promptPresetId", "modelProfileId", "params", "promptSetId", "translation", "illustration",
-  "summarize", "lorebookPlus", "quickReply", "pro", "glossaryScanAt", "proactive",
+  "summarize", "lorebookPlus", "quickReply", "bidirectional", "glossaryScanAt", "proactive",
   "naiFormat", "continueAnchor", "trimIncomplete", "memory", "authorNote", "authorNoteTemplateId",
   "variables", "choiceValues", "enabledAgents", "agentResults", "timingStates",
   "disabledScenarioLorebookIds", "extraLorebookIds", "autoLorebookId", "lorebookGenAnchors",

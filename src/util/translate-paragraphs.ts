@@ -634,7 +634,7 @@ export function summarizePendingReflections(
 ): PendingReflectionSummary {
   return {
     paragraphs: pendingReflectionHashes(translations).size,
-    draftChars: (translations.proDraft ?? "").length,
+    draftChars: (translations.pendingDraft ?? "").length,
   };
 }
 
@@ -660,7 +660,7 @@ export function discardPendingReflections(
     if (active?.kind === "user-edit") active.kind = "authored";
   }
   delete translations.pendingReflections;
-  delete translations.proDraft;
+  delete translations.pendingDraft;
   return summary;
 }
 

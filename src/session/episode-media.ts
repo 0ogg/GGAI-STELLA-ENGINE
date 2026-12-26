@@ -134,7 +134,7 @@ export function planEpisodeMedia(source: StellaSession, target: StellaSession, n
       }
       raw.paragraphs = Object.fromEntries(pairs);
       // Live editing state stays owned by the previous episode; copying it would trigger unwanted work.
-      delete raw.proDraft; delete raw.pendingReflections; delete raw.undoStack; delete raw.redoStack;
+      delete raw.pendingDraft; delete raw.pendingReflections; delete raw.undoStack; delete raw.redoStack;
     }
     files[name] = raw;
   }

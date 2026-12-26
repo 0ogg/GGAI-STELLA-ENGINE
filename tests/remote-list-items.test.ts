@@ -247,9 +247,9 @@ async function main() {
   assert.equal(twice[0].id, "same");
   assert.notEqual(twice[1].id, "same");
 
-  // ─── 고정 목록 이름 — 양방향 번역 설정의 줄은 저장 자리(pro)와 무관하게 제 이름으로 ─────
+  // ─── 고정 목록 이름 — 양방향 번역 설정의 줄은 제 이름으로 ─────
   const source = fs.readFileSync("src/views/detail/bidirectional-settings.ts", "utf8");
-  const shown = [...source.matchAll(/label: "([^"]+)",(?:(?!label:)[\s\S])*?setting: "(pro\.\w+)"/g)];
+  const shown = [...source.matchAll(/label: "([^"]+)",(?:(?!label:)[\s\S])*?setting: "(bidirectional\.\w+)"/g)];
   assert.equal(shown.length, 8);
   const stub: any = new Proxy({}, { get: () => class {} });
   const code = ts.transpileModule(fs.readFileSync("src/settings/settings-tab.ts", "utf8"), {

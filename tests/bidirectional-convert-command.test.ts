@@ -34,7 +34,7 @@ async function main() {
         patches: [{ op: "append", spans: [{ author: "ai", text: "Old" }] }], future: { media: [1] } } },
     };
     const root = session.nodes.root;
-    const translations: any = { schemaVersion: 1, paragraphs: {}, proDraft: "초고\n추가", future: { keep: true } };
+    const translations: any = { schemaVersion: 1, paragraphs: {}, pendingDraft: "초고\n추가", future: { keep: true } };
     const oldHash = paragraphs.collectParagraphs("Old")[0].hash;
     paragraphs.recordTranslationVariant(translations, { hash: oldHash, source: "Old", text: "수정", kind: "user-edit" });
     paragraphs.upsertPendingReflection(translations, oldHash, "Old", "수정");
@@ -42,7 +42,7 @@ async function main() {
     const ops = [{ from: 0, to: 3, expect: "Old", ko: "수정" }, { from: 3, to: 3, ko: "초고" }];
     const plugin: any = {
       ai: { isAvailable: () => true, getProfileById: () => ({ id: "p" }) },
-      data: {}, resolveActiveSettings: async () => ({ pro: {} }),
+      data: {}, resolveActiveSettings: async () => ({ bidirectional: {} }),
       store: {
         getSession: async () => session, getSessionTranslations: async () => translations,
         applyTranslationCommand: (_file: string, doc: any, c: any, source: any) => {
@@ -73,8 +73,8 @@ async function main() {
         session.meta.activeLeafId = "branch";
       }
       if (mode === "changed-translation") paragraphs.upsertPendingReflection(translations, oldHash, "Old", "최신 수정");
-      if (mode === "changed-draft") translations.proDraft = "고친 초고";
-      if (mode === "extended-draft") translations.proDraft += "\n후속 입력";
+      if (mode === "changed-draft") translations.pendingDraft = "고친 초고";
+      if (mode === "extended-draft") translations.pendingDraft += "\n후속 입력";
       before = JSON.stringify(translations);
       ops[0].ko = "caller mutation must not change accepted author text";
       if (mode === "api-failed") return { ok: false, errors: ["provider"] };
@@ -95,7 +95,7 @@ async function main() {
     assert.deepEqual(session.future, { keep: true });
     if (accepted) {
       assert.equal(sessionText.spansToText(sessionText.buildSpans(session)), "New\nDraft");
-      assert.equal(translations.proDraft, mode === "extended-draft" ? "추가\n후속 입력" : "추가");
+      assert.equal(translations.pendingDraft, mode === "extended-draft" ? "추가\n후속 입력" : "추가");
       assert.ok(!translations.pendingReflections?.[oldHash]);
       const tokens = paragraphs.collectParagraphs("New\nDraft");
       assert.equal(paragraphs.getActiveTranslation(translations, tokens[0].hash)?.text, "수정");

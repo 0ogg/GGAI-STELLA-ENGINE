@@ -7,6 +7,7 @@ import * as addons from "../src/session/addons";
 import { assessSessionAddons } from "../src/session/addon-validity";
 import { createBlankSession } from "../src/util/new-session";
 import { normalizeSessionTranslations, normalizeSessionIllustrations } from "../src/types/media";
+import * as legacyNames from "../src/util/legacy-names";
 import { normalizeSessionSummaries } from "../src/types/summary";
 import { normalizeSessionNotes } from "../src/types/note";
 import { normalizeNodeMetaMap, patchNodeMeta } from "../src/types/node-meta";
@@ -30,7 +31,7 @@ session.nodes.off = { id: "off", parent: root, kind: "user-write", patches: [], 
 const translations = { schemaVersion: 1, future: { x: [1] }, displayMode: "translation", paragraphs: {
   key1: { source: "No.", activeVariantId: "v", variants: { v: { text: "아니", future: true }, old: { text: "아니오" } } },
   key2: { source: "No.", activeVariantId: "v2", variants: { v2: { text: "없어" } } },
-}, pendingReflections: { key1: { ko: "내 원고", en: "No." } }, proDraft: "초고", undoStack: [1], redoStack: [2] };
+}, pendingReflections: { key1: { ko: "내 원고", en: "No." } }, pendingDraft: "초고", undoStack: [1], redoStack: [2] };
 const illustrations = { schemaVersion: 1, future: { preserve: true }, nodes: { off: { activeVariantId: "a", variants: { a: { path: "assets/a.png" }, b: { path: "assets/b.png" } } }, gone: { activeVariantId: "", variants: {} } } };
 const summaries = { schemaVersion: 1, anchors: { off: { nodeId: "off", fromNodeId: root, events: "events", state: "state" } },
   compactions: { off: { throughNodeId: "off", events: "compact", state: "state" } }, pending: { old: true }, future: [1] };
@@ -52,7 +53,7 @@ assert.throws(() => { (tr[0].payload as any).source = "mutated"; });
 assert.equal(translations.paragraphs.key1.source, "No.");
 assert.ok(snapshot.addons.some(a => a.type === "stella.attachment" && a.target.kind === "node" && a.target.nodeId === "off"));
 assert.ok(snapshot.addons.some(a => a.type === "stella.summary-compaction"));
-assert.ok(snapshot.addons.some(a => a.type === "stella.translation-proDraft"));
+assert.ok(snapshot.addons.some(a => a.type === "stella.translation-pendingDraft"));
 assert.ok(snapshot.addons.some(a => a.type === "legacy.node-extension" && (a.payload as any).version === 72));
 assert.ok(snapshot.addons.filter(a => a.validity === "unsupported").every(a => a.contribution.prompt === "none" && a.contribution.display === "none"));
 assert.equal(new Set(snapshot.addons.map(a => a.id)).size, snapshot.addons.length);
@@ -84,7 +85,7 @@ const deps: Record<string, unknown> = {
   "../session/runtime": { SessionRuntime }, "../session/parse-session-document": { parseSessionDocument }, "../session/document-cache": { SessionDocumentCache },
   "../session/range-anchor": { SessionRangeSources }, "../session/navigation": { SessionNavigation },
   "../session/generation": { SessionGenerations }, "../session/work-coordinator": { SessionWorkCoordinator },
-  "./write-queue": { WriteQueue }, "../types/media": { normalizeSessionTranslations },
+  "./write-queue": { WriteQueue }, "../types/media": { normalizeSessionTranslations }, "../util/legacy-names": legacyNames,
 };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/state/store.ts", "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -120,9 +121,14 @@ async function main() {
   await assert.rejects(store.getSessionAddonState(file), /세션이 변경/);
   store.getSessionAddons = originalRead;
   assert.equal(writes, 0); assert.equal(projected.addons.length, snapshot.addons.length - 1);
+  const current = files.get(folder + "/translations.json")!;
+  files.set(folder + "/translations.json", current.replace('"pendingDraft"', '"proDraft"'));
+  const fromOld = await store.getSessionAddons(file);
+  assert.deepEqual(JSON.parse(JSON.stringify(fromOld.addons)), JSON.parse(JSON.stringify(projected.addons)), "디스크의 옛 초고 이름도 지금 이름으로 읽는다");
+  files.set(folder + "/translations.json", current);
   const cached = normalizeSessionTranslations(translations);
-  cached.proDraft = "unsaved"; store.cacheTranslations(file, cached);
-  assert.equal((await store.getSessionAddons(file)).documents["translations.json"].value.proDraft, "unsaved");
+  cached.pendingDraft = "unsaved"; store.cacheTranslations(file, cached);
+  assert.equal((await store.getSessionAddons(file)).documents["translations.json"].value.pendingDraft, "unsaved");
   assert.equal((await store.getSessionAddons(file)).documents["translations.json"].source, "memory");
   files.set(folder + "/translations.json", JSON.stringify({ schemaVersion: 99, payload: { keep: true } }));
   assert.equal((await store.getSessionAddons(file)).documents["translations.json"].value.schemaVersion, 99, "future disk version cannot be downgraded by old cache");

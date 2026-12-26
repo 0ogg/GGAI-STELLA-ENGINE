@@ -54,6 +54,7 @@ import { REMOTE_CHANGED } from "./views/detail/remote-config";
 import { migrateRemoteItemIds } from "./util/remote-item-ids";
 import { readExtensionSwitch, writeExtensionSwitch } from "./util/extension-gates";
 import { mergeExtensionSwitches } from "./util/extension-switch-migration";
+import { renameLegacyPluginData } from "./util/legacy-names";
 import { syncRemoteStars } from "./views/detail/remote-star";
 import { createRegexSettingsPanel } from "./views/detail/panels/regex-panel";
 import { createLorebookPlusSettingsPanel } from "./views/detail/panels/lorebook-plus-panel";
@@ -377,7 +378,7 @@ export default class StellaEnginePlugin extends Plugin {
 
   async onload(): Promise<void> {
     // 0. 영속 데이터
-    this.data = ((await this.loadData()) as StellaPluginData) ?? {};
+    this.data = renameLegacyPluginData((await this.loadData()) as StellaPluginData) ?? {};
     // 저장된 데이터가 전혀 없으면 처음 설치한 상태 — 최초 1회 온보딩(대시보드 자동 오픈) 트리거.
     // 아래 데이터 옮기기가 값을 채우기 전에 판정해야 한다.
     const isFreshInstall = Object.keys(this.data).length === 0;

@@ -34,7 +34,7 @@ for (const bad of ["../secret", "/absolute", "C:/x", "https://x", "a\\b", "a/../
 assert.equal(safeRelativeAssetPath("assets/한글.png"), true);
 
 const key = paragraphKey("Look", "First");
-const tr: any = { schemaVersion: 1, future: { preserved: true }, proDraft: "stay in source", pendingReflections: { [key]: { ko: "draft", en: "Look" } }, paragraphs: {
+const tr: any = { schemaVersion: 1, future: { preserved: true }, pendingDraft: "stay in source", pendingReflections: { [key]: { ko: "draft", en: "Look" } }, paragraphs: {
   [key]: { source: "Look", activeVariantId: "v", variants: { v: { id: "v", kind: "user-edit", text: "봐", sourceHash: key }, old: { id: "old", text: "보세요", sourceHash: key } } },
 } };
 assert.equal(getActiveTranslation(tr, key, "changed"), null);
@@ -63,7 +63,7 @@ assert.deepEqual(new Set(plan.assets), new Set(["assets/photo.png", "assets/pict
 const copied: any = plan.files;
 const newKey = paragraphKey("Look", "");
 assert.equal(copied["translations.json"].paragraphs[newKey].variants.old.sourceHash, newKey);
-assert.equal(copied["translations.json"].proDraft, undefined);
+assert.equal(copied["translations.json"].pendingDraft, undefined);
 assert.equal(copied["translations.json"].paragraphs[newKey].variants.v.kind, "authored", "copied user text must not auto-reflect into the next episode");
 assert.deepEqual(copied["translations.json"].future, { preserved: true });
 assert.equal(copied["illustrations.json"].nodes[built.nodeMap.user].variants.v.sourceNodeId, built.nodeMap.user);

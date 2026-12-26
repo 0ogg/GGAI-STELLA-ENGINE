@@ -22,7 +22,7 @@ export type MediaPromptBucket =
   | "phoneCast"
   | "phoneVision"
   | "authorNote"
-  | "proConvert" // 저장 이름 — 옛 이름을 호환 때문에 유지. 뜻은 양방향 번역의 변환 프롬프트
+  | "bidirectionalConvert" // 양방향 번역의 변환 프롬프트
   | "translationGlossary"
   | "sessionTitle"
   | "impersonate";
@@ -460,9 +460,9 @@ Cast:`,
     },
   ],
 
-  proConvert: [
+  bidirectionalConvert: [
     {
-      id: "builtin:proConvert:1",
+      id: "builtin:bidirectionalConvert:1",
       title: "Default",
       prompt:
         "{{main}}\n\n" +

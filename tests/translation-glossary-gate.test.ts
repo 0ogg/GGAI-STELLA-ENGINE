@@ -35,14 +35,14 @@ async function scans(input: { translationOn: boolean; settings: any; meta?: any 
 }
 
 async function main() {
-  const pro = { glossaryInterval: 1 };
-  const on = { translation: { bidirectional: true }, pro };
+  const bidirectional = { glossaryInterval: 1 };
+  const on = { translation: { bidirectional: true }, bidirectional };
   assert.equal(await scans({ translationOn: true, settings: on }), true, "공통값으로 켠 세션도 수집한다");
   assert.equal(await scans({ translationOn: false, settings: on, meta: { translation: { bidirectional: true } } }), false,
     "번역 확장을 끄면 세션 값이 켜져 있어도 수집하지 않는다");
-  assert.equal(await scans({ translationOn: true, settings: { translation: {}, pro }, meta: { proWriting: true } }), false,
+  assert.equal(await scans({ translationOn: true, settings: { translation: {}, bidirectional }, meta: { proWriting: true } }), false,
     "옛 집필 프로 표시는 판정에 쓰지 않는다");
-  assert.equal(await scans({ translationOn: true, settings: { ...on, pro: { ...pro, glossaryEnabled: false } } }), false);
+  assert.equal(await scans({ translationOn: true, settings: { ...on, bidirectional: { ...bidirectional, glossaryEnabled: false } } }), false);
   console.log("translation-glossary-gate: bidirectional gate is the only automatic scan condition");
 }
 void main().catch(error => { console.error(error); process.exitCode = 1; });

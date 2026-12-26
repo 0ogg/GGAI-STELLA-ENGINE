@@ -15,7 +15,7 @@ function fixture(text: string) {
       v: { id: "v", kind: "authored", sourceHash: token.hash, text: "번역 " + token.source + "\n두 줄😀", createdAt: 1, updatedAt: 1 },
     } };
   }
-  translations.proDraft = "보존할 초안\n\n";
+  translations.pendingDraft = "보존할 초안\n\n";
   translations.pendingReflections = { dormant: { en: "other branch", ko: "대기", createdAt: 1, updatedAt: 1 } };
   (translations as any).extension = { unknown: ["keep"] };
   return translations;
@@ -111,6 +111,6 @@ assert.equal(probe.syncTranslationBlocks(), true);
 assert.equal(writes, 2, "unchanged native paragraphs are not repainted");
 assert.equal(restores, 1, "caret restoration occurs only after a real text change");
 assert.equal(probe.translatedTextOf(small, ""), projectTranslationDocument(smallTokens, smallData).text);
-assert.equal(smallData.proDraft, "보존할 초안\n\n");
+assert.equal(smallData.pendingDraft, "보존할 초안\n\n");
 console.log("Translation document: 400 parity cases, scope/legacy/UTF-16/10k paragraphs, immutable read and actual novel/chat consumers passed");
 

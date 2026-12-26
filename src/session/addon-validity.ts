@@ -22,7 +22,7 @@ const policies: Record<string, string> = {
   "stella.translation": "legacy-paragraph", "stella.pending-reflection": "legacy-paragraph",
   "stella.illustration": "node", "stella.attachment": "node", "stella.note": "node", "stella.node-meta": "node",
   "stella.summary": "node-range", "stella.summary-compaction": "node-range",
-  "stella.translation-proDraft": "session", "stella.translation-undoStack": "session",
+  "stella.translation-pendingDraft": "session", "stella.translation-undoStack": "session",
   "stella.translation-redoStack": "session", "stella.translation-displayMode": "session",
 };
 
@@ -70,7 +70,7 @@ export function assessSessionAddons(session: StellaSession, snapshot: SessionAdd
     }
     if (policies[a.type] !== t.kind) return done("invalid", "target-type-mismatch");
     if (t.kind === "session") {
-      const valid = a.type.endsWith("proDraft") ? typeof value === "string"
+      const valid = a.type.endsWith("pendingDraft") ? typeof value === "string"
         : a.type.endsWith("displayMode") ? value === "source" || value === "translation" : Array.isArray(value);
       return valid ? done("valid", "session-owned", "session") : done("invalid", "invalid-payload");
     }

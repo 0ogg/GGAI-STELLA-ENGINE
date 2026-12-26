@@ -850,8 +850,7 @@ const GROUP_LABELS: Record<string, string> = {
   summarize: "요약",
   lorebookPlus: "로어북",
   quickReply: "빠른 답장",
-  // 저장 자리는 `pro` 묶음이지만 항목은 모두 양방향 번역 설정의 줄이다(`bidirectional-settings.ts`).
-  pro: "양방향 번역",
+  bidirectional: "양방향 번역",
 };
 
 const TOP_LABELS: Record<string, string> = {
@@ -909,7 +908,7 @@ const LEAF_LABELS: Record<string, Record<string, string>> = {
     autoGenMaxChars: "살펴볼 본문 길이",
   },
   quickReply: { setIds: "켜 둔 세트" },
-  pro: {
+  bidirectional: {
     modelProfileId: "변환 모델",
     promptId: "변환 프롬프트",
     styleTailChars: "문체 참고 길이",

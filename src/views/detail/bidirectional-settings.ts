@@ -11,7 +11,7 @@ import { renderEnableToggle, renderNumberRow } from "./setting-controls";
 /**
  * 양방향 번역 변환 + 번역 용어집 자동 수집 설정 렌더러.
  *
- * 번역 패널이 '양방향 번역'을 켰을 때 그린다. 저장 자리는 `ActiveSettings.pro`.
+ * 번역 패널이 '양방향 번역'을 켰을 때 그린다. 저장 자리는 `ActiveSettings.bidirectional`.
  */
 export function renderBidirectionalConvertSettings(
   body: HTMLElement,
@@ -24,9 +24,9 @@ export function renderBidirectionalConvertSettings(
     parent: body,
     label: "변환 모델",
     desc: "내가 쓴 글을 원문 언어로 바꾸는 모델",
-    setting: "pro.modelProfileId",
+    setting: "bidirectional.modelProfileId",
     profiles: plugin.ai.listGenerationProfiles(),
-    activeId: settings.pro?.modelProfileId,
+    activeId: settings.bidirectional?.modelProfileId,
     onSelect: (modelProfileId) => void patchConvertSettings(ctx, { modelProfileId }),
     emptyText: "GGAI Core에 등록된 글 모델이 없습니다.",
   });
@@ -35,13 +35,13 @@ export function renderBidirectionalConvertSettings(
     plugin,
     parent: body,
     label: "변환 프롬프트",
-    setting: "pro.promptId",
-    bucket: "proConvert",
-    activeId: settings.pro?.promptId,
+    setting: "bidirectional.promptId",
+    bucket: "bidirectionalConvert",
+    activeId: settings.bidirectional?.promptId,
     onSelect: (promptId) => void patchConvertSettings(ctx, { promptId }),
     onChanged: () => ctx.rerender(),
     onDeleted: (promptId) => {
-      if (settings.pro?.promptId === promptId) {
+      if (settings.bidirectional?.promptId === promptId) {
         void patchConvertSettings(ctx, { promptId: undefined });
       } else {
         ctx.rerender();
@@ -54,8 +54,8 @@ export function renderBidirectionalConvertSettings(
     parent: body,
     label: "문체 참고 길이",
     desc: "원문의 말투를 따라 하도록 보여 주는 원문 분량(글자 수). 0 = 끄기",
-    setting: "pro.styleTailChars",
-    value: settings.pro?.styleTailChars ?? STYLE_TAIL_CHARS_DEFAULT,
+    setting: "bidirectional.styleTailChars",
+    value: settings.bidirectional?.styleTailChars ?? STYLE_TAIL_CHARS_DEFAULT,
     fallback: STYLE_TAIL_CHARS_DEFAULT,
     min: 0,
     step: 500,
@@ -68,8 +68,8 @@ export function renderBidirectionalConvertSettings(
     parent: body,
     label: "문체 참고 쌍",
     desc: "내 글과 원문의 짝을 몇 개 예시로 보여 줄지. 0 = 끄기",
-    setting: "pro.stylePairs",
-    value: settings.pro?.stylePairs ?? STYLE_PAIRS_DEFAULT,
+    setting: "bidirectional.stylePairs",
+    value: settings.bidirectional?.stylePairs ?? STYLE_PAIRS_DEFAULT,
     fallback: STYLE_PAIRS_DEFAULT,
     min: 0,
     step: 1,
@@ -82,8 +82,8 @@ export function renderBidirectionalConvertSettings(
     parent: body,
     label: "용어집 자동 수집",
     desc: "고유명사 표기와 말투를 모아 번역이 일관되게 합니다",
-    setting: "pro.glossaryEnabled",
-    checked: settings.pro?.glossaryEnabled !== false,
+    setting: "bidirectional.glossaryEnabled",
+    checked: settings.bidirectional?.glossaryEnabled !== false,
     onChange: (glossaryEnabled) => void patchConvertSettings(ctx, { glossaryEnabled }),
     help:
       "내가 쓴 문장과 원문의 짝에서 고유명사 표기·말투를 모아 시나리오 전용 " +
@@ -94,8 +94,8 @@ export function renderBidirectionalConvertSettings(
     parent: body,
     label: "용어집 수집 주기",
     desc: "내 글과 원문의 짝이 몇 개 쌓일 때마다 모을지",
-    setting: "pro.glossaryInterval",
-    value: settings.pro?.glossaryInterval ?? DEFAULT_GLOSSARY_INTERVAL,
+    setting: "bidirectional.glossaryInterval",
+    value: settings.bidirectional?.glossaryInterval ?? DEFAULT_GLOSSARY_INTERVAL,
     fallback: DEFAULT_GLOSSARY_INTERVAL,
     min: 1,
     step: 1,
@@ -106,9 +106,9 @@ export function renderBidirectionalConvertSettings(
     plugin,
     parent: body,
     label: "용어집 모델",
-    setting: "pro.glossaryModelProfileId",
+    setting: "bidirectional.glossaryModelProfileId",
     profiles: plugin.ai.listGenerationProfiles(),
-    activeId: settings.pro?.glossaryModelProfileId,
+    activeId: settings.bidirectional?.glossaryModelProfileId,
     onSelect: (glossaryModelProfileId) =>
       void patchConvertSettings(ctx, { glossaryModelProfileId }),
     emptyText: "GGAI Core에 등록된 글 모델이 없습니다.",
@@ -117,13 +117,13 @@ export function renderBidirectionalConvertSettings(
     plugin,
     parent: body,
     label: "용어집 프롬프트",
-    setting: "pro.glossaryPromptId",
+    setting: "bidirectional.glossaryPromptId",
     bucket: "translationGlossary",
-    activeId: settings.pro?.glossaryPromptId,
+    activeId: settings.bidirectional?.glossaryPromptId,
     onSelect: (glossaryPromptId) => void patchConvertSettings(ctx, { glossaryPromptId }),
     onChanged: () => ctx.rerender(),
     onDeleted: (promptId) => {
-      if (settings.pro?.glossaryPromptId === promptId) {
+      if (settings.bidirectional?.glossaryPromptId === promptId) {
         void patchConvertSettings(ctx, { glossaryPromptId: undefined });
       } else {
         ctx.rerender();
@@ -223,5 +223,5 @@ async function patchConvertSettings(
   ctx: SettingsPanelContext,
   patch: Partial<BidirectionalConvertSettings>
 ): Promise<void> {
-  await ctx.patchSettings({ pro: patch }, { mergeGroups: true });
+  await ctx.patchSettings({ bidirectional: patch }, { mergeGroups: true });
 }

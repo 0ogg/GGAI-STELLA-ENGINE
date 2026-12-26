@@ -19,7 +19,7 @@ const key = ps[1].hash, otherKey = ps[3].hash, legacy = legacyParagraphKey(key);
 const snapshot = projectSessionAddons(session, revision, {
   "translations.json": { status: "loaded", source: "disk", value: { schemaVersion: 1,
     paragraphs: { [key]: entry("No."), [legacy]: entry("No."), bad: entry("Wrong") },
-    pendingReflections: { [key]: { en: "No.", ko: "초고" } }, proDraft: "보존할 초고" } },
+    pendingReflections: { [key]: { en: "No.", ko: "초고" } }, pendingDraft: "보존할 초고" } },
   "illustrations.json": { status: "loaded", source: "disk", value: { schemaVersion: 1, nodes: {
     [root]: { activeVariantId: "v", variants: { v: { path: "assets/a.png", sourceNodeId: root } } },
     gone: { activeVariantId: "v", variants: { v: { path: "assets/gone.png" } } } } } },
@@ -59,7 +59,7 @@ assert.equal(assess()[summary].status, "stale"); assert.equal(assess()[compact].
 assert.equal(assess()[ill].status, "valid", "wording edits do not invalidate node-owned illustration");
 assert.equal(assess(ranged)[tr].status, "stale");
 assert.equal(assess()[index("stella.pending-reflection")].status, "stale");
-assert.equal(assess()[index("stella.translation-proDraft")].status, "valid");
+assert.equal(assess()[index("stella.translation-pendingDraft")].status, "valid");
 session.meta.activeLeafId = root; revision++;
 assert.equal(assess()[tr].status, "valid", "Undo restores source/context applicability without writing media");
 assert.equal(assess(ranged)[tr].status, "valid");

@@ -1809,9 +1809,9 @@ const asyncTests: Promise<void>[] = [];
     assert.equal(t.pendingReflections![hashAA].createdAt, 10); // 최초 시각 유지
     assert.equal(t.pendingReflections![hashAA].updatedAt, 30);
     const roundtrip = normalizeSessionTranslations(
-      JSON.parse(JSON.stringify({ ...t, proDraft: "초고 남은 줄" }))
+      JSON.parse(JSON.stringify({ ...t, pendingDraft: "초고 남은 줄" }))
     );
-    assert.equal(roundtrip.proDraft, "초고 남은 줄");
+    assert.equal(roundtrip.pendingDraft, "초고 남은 줄");
     assert.equal(roundtrip.pendingReflections![hashAA].ko, "가가 재수정.");
     clearPendingReflections(t, [hashAA]);
     assert.equal(t.pendingReflections![hashAA], undefined);
@@ -4174,7 +4174,7 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
   assert.deepEqual(JSON.parse(block), [{ ko: "감마 한국어.", en: "Gamma en." }], "숨은 지시문 없이 데이터만");
   const { DEFAULT_MEDIA_PROMPTS } =
     require("../src/util/default-media-prompts") as typeof import("../src/util/default-media-prompts");
-  assert.ok(DEFAULT_MEDIA_PROMPTS.proConvert[0].prompt.includes("{{pairs}}"), "문체 예시 안내는 기본 프롬프트에 보인다");
+  assert.ok(DEFAULT_MEDIA_PROMPTS.bidirectionalConvert[0].prompt.includes("{{pairs}}"), "문체 예시 안내는 기본 프롬프트에 보인다");
   assert.ok(DEFAULT_MEDIA_PROMPTS.translation[0].prompt.includes("{{pairs}}"));
   // 언어를 못박지 않는다 — 출력 언어는 원고(context)가 정한다. 하드코딩 회귀 방지.
   const { CONVERT_IO_INSTRUCTIONS } =
