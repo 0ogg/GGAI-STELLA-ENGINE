@@ -39,8 +39,8 @@ vm.runInNewContext(ts.transpileModule(`export class StoreProbe {
   ${methods("src/state/store.ts", ["setSessionTranslationDraft", "applyTranslationCommand", "requireTranslationCommand"])}
 }
 export class ViewProbe {
-  ${methods("src/views/session-view.ts", ["commitProDraft", "flushTranslationEdits", "syncBidirectionalDraft", "handleExternalTranslationsChange", "applyProConversionResult",
-    "translationOn", "resolveTranslationView", "resolveOutputMode", "syncTranslationOn", "bidirectionalWriting", "runProConvert", "applySettingsOnlyChange"])}
+  ${methods("src/views/session-view.ts", ["commitPendingDraft", "flushTranslationEdits", "syncBidirectionalDraft", "handleExternalTranslationsChange", "applyConversionResult",
+    "translationOn", "resolveTranslationView", "resolveOutputMode", "syncTranslationOn", "bidirectionalWriting", "runPendingConvert", "applySettingsOnlyChange"])}
 }`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, scope);
 
 async function main() {
@@ -53,40 +53,40 @@ async function main() {
   store.translationFiles.set(translations, file); store.translationsBySessionFile.set(file, translations);
   const view = new scope.exports.ViewProbe();
   let saves = 0, paragraphCommits = 0, renders = 0;
-  Object.assign(view, { store, sessionFile: file, translations, proPendingDraft: "local\n", proSavedDraft: "",
-    proRenderedBidirectional: true, translationViewActive: false, translationCommitTimer: null,
+  Object.assign(view, { store, sessionFile: file, translations, pendingDraft: "local\n", savedDraft: "",
+    renderedBidirectional: true, translationViewActive: false, translationCommitTimer: null,
     translationBlocks: [], bidirectionalWriting: () => true, saveTranslationsSuppressed: async () => saves++,
     updateViewToggleBtn() {}, commitTranslationEditSync: () => { paragraphCommits++; return false; },
-    isProPendingBlock: () => false, deferWhileComposing: () => false, applyDisplayMode: () => renders++,
-    renderTranslationBlocks: () => renders++, readProPendingText: () => view.proPendingDraft,
+    isPendingDraftBlock: () => false, deferWhileComposing: () => false, applyDisplayMode: () => renders++,
+    renderTranslationBlocks: () => renders++, readPendingDraftText: () => view.pendingDraft,
     plugin: { isExtensionEnabled: () => true }, session: { meta: { translation: { enabled: true, bidirectional: true } } },
   });
   view.flushTranslationEdits();
-  assert.equal(translations.proDraft, "local\n"); assert.equal(view.proSavedDraft, "local\n"); assert.equal(saves, 1);
+  assert.equal(translations.proDraft, "local\n"); assert.equal(view.savedDraft, "local\n"); assert.equal(saves, 1);
   translations.proDraft = "other window";
-  view.proPendingDraft = "local continued";
+  view.pendingDraft = "local continued";
   view.translationBlocks = [{ el: {} }];
   const preserved = JSON.stringify(translations);
   await view.handleExternalTranslationsChange();
-  assert.equal(view.proSavedDraft, "local\n", "external dirty update must not silently advance CAS baseline");
+  assert.equal(view.savedDraft, "local\n", "external dirty update must not silently advance CAS baseline");
   assert.equal(renders, 0, "external dirty update must not rebuild the editor");
   assert.throws(() => view.flushTranslationEdits(), /stale-draft/);
   assert.equal(JSON.stringify(translations), preserved);
-  assert.equal(view.proPendingDraft, "local continued");
+  assert.equal(view.pendingDraft, "local continued");
   assert.equal(paragraphCommits, 0, "draft rejection precedes paragraph mutation");
   assert.equal(saves, 1);
   view.bidirectionalWriting = () => false;
   assert.throws(() => view.syncBidirectionalDraft(), /Translation draft conflict/);
-  assert.equal(view.proRenderedBidirectional, true, "failed mode transition does not abandon visible local draft");
-  assert.equal(view.proPendingDraft, "local continued");
+  assert.equal(view.renderedBidirectional, true, "failed mode transition does not abandon visible local draft");
+  assert.equal(view.pendingDraft, "local continued");
   view.bidirectionalWriting = () => true;
-  view.proPendingDraft = view.proSavedDraft; view.translationBlocks = [];
+  view.pendingDraft = view.savedDraft; view.translationBlocks = [];
   view.flushTranslationEdits();
   assert.equal(translations.proDraft, "other window", "clean stale view never writes its old draft back");
   await view.handleExternalTranslationsChange();
-  assert.equal(view.proPendingDraft, "other window"); assert.equal(view.proSavedDraft, "other window");
+  assert.equal(view.pendingDraft, "other window"); assert.equal(view.savedDraft, "other window");
   assert.equal(renders, 2, "clean view adopts external draft and refreshes once through each existing path");
-  view.proPendingDraft = "next"; exists = false;
+  view.pendingDraft = "next"; exists = false;
   assert.throws(() => view.flushTranslationEdits(), /detached-document/);
   assert.equal(translations.proDraft, "other window");
   exists = true; store.translationsBySessionFile.set(file, createEmptySessionTranslations());
@@ -96,7 +96,7 @@ async function main() {
   assert.throws(() => view.flushTranslationEdits(), /detached-document/);
   store.translationsBySessionFile.set("moved/session.json", translations); view.sessionFile = "moved/session.json";
   view.flushTranslationEdits();
-  assert.equal(translations.proDraft, "next"); assert.equal(view.proSavedDraft, "next");
+  assert.equal(translations.proDraft, "next"); assert.equal(view.savedDraft, "next");
   for (const [full, saved, accepted, wanted] of [
     ["초고", "초고", "", ""],
     ["초고", "초고", "다른 창이 덧붙인 꼬리", "다른 창이 덧붙인 꼬리"],
@@ -105,15 +105,15 @@ async function main() {
   ]) {
     translations.proDraft = accepted;
     const pendingEl = { textContent: full };
-    Object.assign(view, { session: {}, proInFlightTailPrefix: "초고", proPendingDraft: full, proSavedDraft: saved,
-      readProPendingText: () => pendingEl.textContent, proPendingEl: pendingEl,
+    Object.assign(view, { session: {}, inFlightTailPrefix: "초고", pendingDraft: full, savedDraft: saved,
+      readPendingDraftText: () => pendingEl.textContent, pendingDraftEl: pendingEl,
       translationEditEl: { querySelectorAll: () => [pendingEl], contains: () => false },
-      selectionStartWithin: () => false, setProPendingContent: (el: any, text: string) => { el.textContent = text; },
-      unlockProOps() {}, refreshDisplayBaseline() {},
+      selectionStartWithin: () => false, setPendingDraftContent: (el: any, text: string) => { el.textContent = text; },
+      unlockConvertOps() {}, refreshDisplayBaseline() {},
       activeScroller: () => null, renderBodySpans() { view.flushTranslationEdits(); }, updateToolbar() {}, translationViewActive: false });
     store.getSessionSpans = () => [];
-    view.applyProConversionResult(accepted);
-    assert.equal(view.proPendingDraft, wanted);
+    view.applyConversionResult(accepted);
+    assert.equal(view.pendingDraft, wanted);
     assert.equal(pendingEl.textContent, wanted, "accepted draft reaches DOM before render flush rereads it");
     assert.equal(translations.proDraft ?? "", wanted, "accepted prefix never overwrites remote suffix or loses local edits");
   }
@@ -128,13 +128,13 @@ async function main() {
     let extension = true, applied = 0, converted = 0;
     const v = new scope.exports.ViewProbe();
     Object.assign(v, { store, sessionFile: file, translations: doc, session: { meta: { translation } },
-      plugin: { isExtensionEnabled: () => extension }, proPendingDraft: "쓰던 초고 + 방금 친 글", proSavedDraft: "쓰던 초고",
-      proRenderedBidirectional: true, translationWasOn: true, translationViewActive: true, outputMode: output,
+      plugin: { isExtensionEnabled: () => extension }, pendingDraft: "쓰던 초고 + 방금 친 글", savedDraft: "쓰던 초고",
+      renderedBidirectional: true, translationWasOn: true, translationViewActive: true, outputMode: output,
       translationCommitTimer: null, translationBlocks: [], generation: null, saveTranslationsSuppressed: async () => {},
-      readProPendingText() { return v.proPendingDraft; }, updateToolbar() {}, updateViewToggleBtn() {}, renderInlineIllustrations() {},
+      readPendingDraftText() { return v.pendingDraft; }, updateToolbar() {}, updateViewToggleBtn() {}, renderInlineIllustrations() {},
       currentAnchor: () => null, applyDisplayMode() { applied++; v.flushTranslationEdits(); }, renderTranslationBlocks() {},
-      ensureTranslationPlan() {}, collectProOps: () => ({ ops: [{}], blockEls: [], tailPrefix: "" }),
-      performProConvert: async () => { converted++; return true; } });
+      ensureTranslationPlan() {}, collectConvertOps: () => ({ ops: [{}], blockEls: [], tailPrefix: "" }),
+      performPendingConvert: async () => { converted++; return true; } });
     const turn = (on: boolean) => { extension = on; v.applySettingsOnlyChange(); };
 
     turn(false);
@@ -144,7 +144,7 @@ async function main() {
     assert.equal(doc.displayMode, "translation", "저장된 보기는 바꾸지 않는다");
     assert.equal(doc.proDraft, "쓰던 초고 + 방금 친 글", "화면의 초고를 대기함에 남기고 끈다");
     assert.equal(JSON.stringify(doc.pendingReflections), queued);
-    assert.equal(await v.runProConvert(), true, "대기분이 있어도 이어쓰기를 막지 않는다");
+    assert.equal(await v.runPendingConvert(), true, "대기분이 있어도 이어쓰기를 막지 않는다");
     assert.equal(converted, 0, "꺼짐: 변환 AI 호출 없음");
     v.applySettingsOnlyChange();
     assert.equal(applied, 1, "바뀐 게 없으면 다시 그리지 않는다");
@@ -152,11 +152,11 @@ async function main() {
     turn(true);
     assert.equal(v.translationViewActive, true, "다시 켜면 보던 보기로");
     assert.equal(v.outputMode, output);
-    assert.equal(v.proPendingDraft, "쓰던 초고 + 방금 친 글", "다시 켜면 쓰던 초고가 이어진다");
-    assert.equal(await v.runProConvert(), true);
+    assert.equal(v.pendingDraft, "쓰던 초고 + 방금 친 글", "다시 켜면 쓰던 초고가 이어진다");
+    assert.equal(await v.runPendingConvert(), true);
     assert.equal(converted, 1, "켜짐: 기존대로 변환한다");
   }
-  console.log("Translation draft command: CAS, actual store/view ownership, conflict, rename, PRO local/remote suffix adoption passed");
+  console.log("Translation draft command: CAS, actual store/view ownership, conflict, rename, pending-draft local/remote suffix adoption passed");
 }
 void main().catch(error => { console.error(error); process.exitCode = 1; });
 

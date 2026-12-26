@@ -19,13 +19,13 @@ export async function testTranslationEditor() {
     Notice: class {}, IDLE_COMMIT_MS: 1500 };
   const view: any = (window as any).createTranslationProbe(deps);
   Object.assign(view, { translationEl: root, session: { meta: { activeLeafId: "root" } }, sessionFile: "s", translations: doc, outputMode: "split-h",
-    translationBlocks: [], translationEditEl: null, proPendingEl: null, proPendingDraft: "", proSavedDraft: "", translationCommitTimer: null,
+    translationBlocks: [], translationEditEl: null, pendingDraftEl: null, pendingDraft: "", savedDraft: "", translationCommitTimer: null,
     displayMacroCtx: {}, translationRendering: false, getParagraphTokens: () => tokenizeParagraphs(source),
     plugin: { isExtensionEnabled: () => false },
     bidirectionalWriting: () => false, appendMarkdownRun: (el: HTMLElement, text: string) => { el.append(document.createTextNode(text)); },
-    renderInlineWidgets() {}, renderAiStartMarkerTranslation() {}, updateViewToggleBtn() {}, isProPendingBlock: () => false,
-    restoreMissingProPending() {}, onTranslationDeleteKeydown() {}, onTranslationBeforeInput() {},
-    scheduleProConvert() {}, saveTranslationsSuppressed: async () => { saves++; },
+    renderInlineWidgets() {}, renderAiStartMarkerTranslation() {}, updateViewToggleBtn() {}, isPendingDraftBlock: () => false,
+    restoreMissingPendingDraft() {}, onTranslationDeleteKeydown() {}, onTranslationBeforeInput() {},
+    schedulePendingConvert() {}, saveTranslationsSuppressed: async () => { saves++; },
     deferWhileComposing: (_key: string, run: () => void) => { if (!composing) return false; deferred = run; return true; },
     store: { requireTranslationCommand: (_file: string, data: any, command: any) => {
       const result = prepareTranslationCommand(data, command);
@@ -120,9 +120,9 @@ export async function testTranslationEditor() {
   assert(boundaryBlocked && ambiguous.parentNode === host && JSON.stringify(doc) === savedBefore, "unknown boundary refuses save without discarding text or crossing widget");
   ambiguous.remove(); barrier.remove();
   const draftHost = document.createElement("div"), draft = document.createElement("span");
-  draft.className = "ggai-tr-propending"; draft.textContent = "초고"; draftHost.append(draft, document.createTextNode(" 뒤"));
+  draft.className = "ggai-tr-pending"; draft.textContent = "초고"; draftHost.append(draft, document.createTextNode(" 뒤"));
   adoptTranslationBoundaryText(draftHost, [draft], false);
-  assert(draft.textContent === "초고 뒤", "PRO draft tail retains its own ownership");
+  assert(draft.textContent === "초고 뒤", "pending draft tail retains its own ownership");
   source = "앞 {{img::photo_name.png}} 뒤\n{{img::missing.png}}";
   view.plugin.isExtensionEnabled = () => true;
   view.store.resolveCharacterAssetResource = (_folders: string[], name: string) => name === "photo_name.png" ? "image.png" : null;
@@ -166,12 +166,12 @@ export async function testTranslationEditor() {
     const draftSource = "문단 하나\n문단 둘\n\n";
     const draftView: any = (window as any).createTranslationProbe(deps);
     Object.assign(draftView, view, { translationEl: stage, translations: createEmptySessionTranslations(),
-      translationBlocks: [], translationEditEl: null, proPendingEl: null, proPendingDraft: "", translationCommitTimer: null,
+      translationBlocks: [], translationEditEl: null, pendingDraftEl: null, pendingDraft: "", translationCommitTimer: null,
       getParagraphTokens: () => tokenizeParagraphs(draftSource), bidirectionalWriting: () => true,
-      onProPendingInput() {}, scheduleTranslationCommit() {} });
+      onPendingDraftInput() {}, scheduleTranslationCommit() {} });
     Object.defineProperty(draftView, "baselineText", { get: () => draftSource });
     draftView.renderTranslationBlocks();
-    const draftEl = draftView.proPendingEl as HTMLElement;
+    const draftEl = draftView.pendingDraftEl as HTMLElement;
     (draftView.translationEditEl as HTMLElement).focus();
     document.getSelection()!.collapse(draftEl, 0);
     (window as any).readDraftImeProbe = () => ({
@@ -179,7 +179,7 @@ export async function testTranslationEditor() {
       empty: draftEl.childNodes.length === 0,
       draft: draftEl.textContent,
       paragraphs: draftView.translationBlocks.map((b: any) => b.el.textContent),
-      parts: (draftView.translationEditEl as HTMLElement).querySelectorAll(".ggai-tr-propending").length,
+      parts: (draftView.translationEditEl as HTMLElement).querySelectorAll(".ggai-tr-pending").length,
     });
     return (window as any).readDraftImeProbe();
   };

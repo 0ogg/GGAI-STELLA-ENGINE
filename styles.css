@@ -10553,7 +10553,7 @@ body.is-mobile .ggai-phone-homebar {
 /* 줄 전체를 차지하되 블록 상자가 아니어야 한다 — 본문이 빈 줄로 끝나면 바로 앞이
    편집 불가 줄바꿈(문단 구분자)이고, 그 뒤가 블록이면 Chromium 이 빈 칸의 한글 조합
    범위를 줄바꿈까지 넓혀 잡아 둘째 자모부터 입력·삭제가 통째로 거부된다(실측). */
-.ggai-tr-propending {
+.ggai-tr-pending {
   display: inline-block;
   width: 100%;
   vertical-align: top;
@@ -10562,17 +10562,17 @@ body.is-mobile .ggai-phone-homebar {
   color: var(--text-accent);
   margin-top: 0.35em;
 }
-.ggai-tr-propending:empty::before {
+.ggai-tr-pending:empty::before {
   content: "여기서 이어 쓰세요 — 이어쓰기(▶)를 누를 때 원고에 반영됩니다";
   color: var(--text-faint);
   pointer-events: none;
 }
 /* 직접 수정돼 영어판 반영을 기다리는 기존 문단. */
-.ggai-tr-propending-block {
+.ggai-tr-pending-block {
   color: var(--text-accent);
 }
 /* 변환(영어판 반영) 진행 중 — 잠깐 잠긴 문단. 초고 영역은 잠그지 않는다(계속 쓸 수 있게). */
-.ggai-tr-paragraph.is-pro-converting {
+.ggai-tr-paragraph.is-converting {
   opacity: 0.55;
 }
 

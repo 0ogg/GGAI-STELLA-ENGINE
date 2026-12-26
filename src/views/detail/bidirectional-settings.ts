@@ -1,15 +1,15 @@
 import { Notice } from "obsidian";
 import type { SettingsPanelContext } from "../../services/settings-panel-registry";
-import { DEFAULT_GLOSSARY_INTERVAL } from "../../services/pro-glossary-service";
-import type { ProActiveSettings } from "../../types/preset";
-import { PRO_STYLE_TAIL_CHARS_DEFAULT } from "../../services/pro-service";
-import { PRO_STYLE_PAIRS_DEFAULT } from "../../util/pro-convert";
+import { DEFAULT_GLOSSARY_INTERVAL } from "../../services/translation-glossary-service";
+import type { BidirectionalConvertSettings } from "../../types/preset";
+import { STYLE_TAIL_CHARS_DEFAULT } from "../../services/bidirectional-service";
+import { STYLE_PAIRS_DEFAULT } from "../../util/bidirectional-convert";
 import { summarizePendingReflections } from "../../util/translate-paragraphs";
 import { renderMediaModelPicker, renderMediaPromptPicker } from "./media-prompt-panel";
 import { renderEnableToggle, renderNumberRow } from "./setting-controls";
 
 /**
- * 양방향 집필 변환 + 번역 용어집 자동 수집 설정 렌더러.
+ * 양방향 번역 변환 + 번역 용어집 자동 수집 설정 렌더러.
  *
  * 번역 패널이 '양방향 번역'을 켰을 때 그린다. 저장 자리는 `ActiveSettings.pro`.
  */
@@ -27,7 +27,7 @@ export function renderBidirectionalConvertSettings(
     setting: "pro.modelProfileId",
     profiles: plugin.ai.listGenerationProfiles(),
     activeId: settings.pro?.modelProfileId,
-    onSelect: (modelProfileId) => void patchPro(ctx, { modelProfileId }),
+    onSelect: (modelProfileId) => void patchConvertSettings(ctx, { modelProfileId }),
     emptyText: "GGAI Core에 등록된 글 모델이 없습니다.",
   });
 
@@ -38,11 +38,11 @@ export function renderBidirectionalConvertSettings(
     setting: "pro.promptId",
     bucket: "proConvert",
     activeId: settings.pro?.promptId,
-    onSelect: (promptId) => void patchPro(ctx, { promptId }),
+    onSelect: (promptId) => void patchConvertSettings(ctx, { promptId }),
     onChanged: () => ctx.rerender(),
     onDeleted: (promptId) => {
       if (settings.pro?.promptId === promptId) {
-        void patchPro(ctx, { promptId: undefined });
+        void patchConvertSettings(ctx, { promptId: undefined });
       } else {
         ctx.rerender();
       }
@@ -55,12 +55,12 @@ export function renderBidirectionalConvertSettings(
     label: "문체 참고 길이",
     desc: "원문의 말투를 따라 하도록 보여 주는 원문 분량(글자 수). 0 = 끄기",
     setting: "pro.styleTailChars",
-    value: settings.pro?.styleTailChars ?? PRO_STYLE_TAIL_CHARS_DEFAULT,
-    fallback: PRO_STYLE_TAIL_CHARS_DEFAULT,
+    value: settings.pro?.styleTailChars ?? STYLE_TAIL_CHARS_DEFAULT,
+    fallback: STYLE_TAIL_CHARS_DEFAULT,
     min: 0,
     step: 500,
     integer: true,
-    onChange: (styleTailChars) => void patchPro(ctx, { styleTailChars }),
+    onChange: (styleTailChars) => void patchConvertSettings(ctx, { styleTailChars }),
   });
 
   // 문체 참고 쌍 — 내 초고↔원장 최근 짝을 변환·번역 프롬프트에 예시로 첨부.
@@ -69,12 +69,12 @@ export function renderBidirectionalConvertSettings(
     label: "문체 참고 쌍",
     desc: "내 글과 원문의 짝을 몇 개 예시로 보여 줄지. 0 = 끄기",
     setting: "pro.stylePairs",
-    value: settings.pro?.stylePairs ?? PRO_STYLE_PAIRS_DEFAULT,
-    fallback: PRO_STYLE_PAIRS_DEFAULT,
+    value: settings.pro?.stylePairs ?? STYLE_PAIRS_DEFAULT,
+    fallback: STYLE_PAIRS_DEFAULT,
     min: 0,
     step: 1,
     integer: true,
-    onChange: (stylePairs) => void patchPro(ctx, { stylePairs }),
+    onChange: (stylePairs) => void patchConvertSettings(ctx, { stylePairs }),
   });
 
   // ── 번역 용어집 자동 수집 — 내 문단 쌍에서 고유명사 표기/말투 수집.
@@ -84,7 +84,7 @@ export function renderBidirectionalConvertSettings(
     desc: "고유명사 표기와 말투를 모아 번역이 일관되게 합니다",
     setting: "pro.glossaryEnabled",
     checked: settings.pro?.glossaryEnabled !== false,
-    onChange: (glossaryEnabled) => void patchPro(ctx, { glossaryEnabled }),
+    onChange: (glossaryEnabled) => void patchConvertSettings(ctx, { glossaryEnabled }),
     help:
       "내가 쓴 문장과 원문의 짝에서 고유명사 표기·말투를 모아 시나리오 전용 " +
       "용어집 로어북에 자동으로 쌓습니다. 번역과 변환이 이 용어집을 함께 참고해 " +
@@ -100,7 +100,7 @@ export function renderBidirectionalConvertSettings(
     min: 1,
     step: 1,
     integer: true,
-    onChange: (glossaryInterval) => void patchPro(ctx, { glossaryInterval }),
+    onChange: (glossaryInterval) => void patchConvertSettings(ctx, { glossaryInterval }),
   });
   renderMediaModelPicker({
     plugin,
@@ -110,7 +110,7 @@ export function renderBidirectionalConvertSettings(
     profiles: plugin.ai.listGenerationProfiles(),
     activeId: settings.pro?.glossaryModelProfileId,
     onSelect: (glossaryModelProfileId) =>
-      void patchPro(ctx, { glossaryModelProfileId }),
+      void patchConvertSettings(ctx, { glossaryModelProfileId }),
     emptyText: "GGAI Core에 등록된 글 모델이 없습니다.",
   });
   renderMediaPromptPicker({
@@ -120,11 +120,11 @@ export function renderBidirectionalConvertSettings(
     setting: "pro.glossaryPromptId",
     bucket: "translationGlossary",
     activeId: settings.pro?.glossaryPromptId,
-    onSelect: (glossaryPromptId) => void patchPro(ctx, { glossaryPromptId }),
+    onSelect: (glossaryPromptId) => void patchConvertSettings(ctx, { glossaryPromptId }),
     onChanged: () => ctx.rerender(),
     onDeleted: (promptId) => {
       if (settings.pro?.glossaryPromptId === promptId) {
-        void patchPro(ctx, { glossaryPromptId: undefined });
+        void patchConvertSettings(ctx, { glossaryPromptId: undefined });
       } else {
         ctx.rerender();
       }
@@ -140,7 +140,7 @@ export function renderBidirectionalConvertSettings(
     });
     scanBtn.addEventListener("click", () => {
       scanBtn.disabled = true;
-      void plugin.pro.glossary
+      void plugin.bidirectional.glossary
         .scan(activeSessionFile)
         .then((r) => {
           if (!r.ok) new Notice("용어집 수집 실패: " + (r.errors[0] ?? ""));
@@ -157,7 +157,7 @@ export function renderBidirectionalConvertSettings(
 /**
  * 반영 대기 현황 + 일괄 취소 — **막혔을 때의 탈출구**.
  *
- * 집필 변환이 실패하면 대기함은 재시도를 위해 보존된다(성공해야 비운다). 그래서 그 건이
+ * 변환이 실패하면 대기함은 재시도를 위해 보존된다(성공해야 비운다). 그래서 그 건이
  * 끝내 반영될 수 없는 내용이면(잘못 쓴 초고, 원문 쪽에서 이미 다시 쓴 문단) 이어쓰기가
  * 계속 그 반영부터 시도하다 멈춰 **사용자가 풀 방법이 없었다**. 여기서 대기분을 통째로
  * 취소하면 원문은 지금 상태 그대로, 내가 쓴 문장도 화면에 그대로 남은 채 잠금만 풀린다.
@@ -219,9 +219,9 @@ function renderPendingReflectionRow(
   void refresh();
 }
 
-async function patchPro(
+async function patchConvertSettings(
   ctx: SettingsPanelContext,
-  patch: Partial<ProActiveSettings>
+  patch: Partial<BidirectionalConvertSettings>
 ): Promise<void> {
   await ctx.patchSettings({ pro: patch }, { mergeGroups: true });
 }

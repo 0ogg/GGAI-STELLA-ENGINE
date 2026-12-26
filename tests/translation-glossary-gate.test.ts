@@ -3,24 +3,24 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import * as extensionGates from "../src/util/extension-gates";
-import * as conversion from "../src/util/pro-convert";
+import * as conversion from "../src/util/bidirectional-convert";
 import { createEmptySessionTranslations } from "../src/types/media";
 import { recordTranslationVariant } from "../src/util/translate-paragraphs";
 
 // 번역 용어집 자동 수집은 양방향 번역을 "지금 쓰는" 세션에서만 돈다 — 판정은 isBidirectionalActive 하나.
 const deps: Record<string, unknown> = {
   "../util/extension-gates": extensionGates,
-  "../util/pro-convert": conversion,
+  "../util/bidirectional-convert": conversion,
 };
 const exportsObject: any = {};
-vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/services/pro-glossary-service.ts", "utf8"), {
+vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/services/translation-glossary-service.ts", "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText, { exports: exportsObject, console, require: (name: string) => deps[name] ?? {} });
 
 async function scans(input: { translationOn: boolean; settings: any; meta?: any }): Promise<boolean> {
   const translations = createEmptySessionTranslations();
   recordTranslationVariant(translations, { hash: "h", source: "New", text: "새 글", kind: "authored" });
-  const service = new exportsObject.ProGlossaryService({
+  const service = new exportsObject.TranslationGlossaryService({
     isExtensionEnabled: (id: string) => id === "stella:translation" && input.translationOn,
     resolveActiveSettings: async () => input.settings,
     store: {
@@ -43,6 +43,6 @@ async function main() {
   assert.equal(await scans({ translationOn: true, settings: { translation: {}, pro }, meta: { proWriting: true } }), false,
     "옛 집필 프로 표시는 판정에 쓰지 않는다");
   assert.equal(await scans({ translationOn: true, settings: { ...on, pro: { ...pro, glossaryEnabled: false } } }), false);
-  console.log("pro-glossary-gate: bidirectional gate is the only automatic scan condition");
+  console.log("translation-glossary-gate: bidirectional gate is the only automatic scan condition");
 }
 void main().catch(error => { console.error(error); process.exitCode = 1; });

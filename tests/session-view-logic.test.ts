@@ -1796,7 +1796,7 @@ const asyncTests: Promise<void>[] = [];
     []
   );
 
-  // 양방향(집필) 반영 대기함 — 같은 문단 재수정은 갱신(createdAt 유지), 성공 정리 시
+  // 양방향 번역 반영 대기함 — 같은 문단 재수정은 갱신(createdAt 유지), 성공 정리 시
   // 해당 건만 제거, 마지막 건 제거 시 맵 자체가 사라진다. 라운드트립도 보존.
   {
     const t = createEmptySessionTranslations();
@@ -4020,16 +4020,16 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
   assert.deepEqual(parseLorebookSelectionResponse("3", 5), [3]);
 }
 
-// ─── 집필 프로 — 한→영 변환 프로토콜 (util/pro-convert) ───
+// ─── 양방향 번역 — 한→영 변환 프로토콜 (util/bidirectional-convert) ───
 {
   const {
-    buildProSpliceRequest,
-    assembleProConversion,
+    buildSpliceRequest,
+    assembleConversion,
     sliceStyleTail,
-  } = require("../src/util/pro-convert") as typeof import("../src/util/pro-convert");
+  } = require("../src/util/bidirectional-convert") as typeof import("../src/util/bidirectional-convert");
 
   // 요청 조립 — 문체 꼬리는 context, 각 op 의 한국어 문단은 위치 id 의 write.
-  const req = buildProSpliceRequest(
+  const req = buildSpliceRequest(
     ["첫 문단.\n\n둘째 문단.", "고친 문단."],
     "English tail one.\nEnglish tail two."
   );
@@ -4052,19 +4052,19 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
     ["w1_2", "Second\nparagraph."],
     ["w2_1", "Revised paragraph."],
   ]);
-  const ok = assembleProConversion(req.perOp[0], byId);
+  const ok = assembleConversion(req.perOp[0], byId);
   assert.equal(ok.ok, true);
   assert.equal(ok.englishText, "First paragraph.\n\nSecond paragraph.");
   assert.deepEqual(ok.pairs, [
     { en: "First paragraph.", ko: "첫 문단." },
     { en: "Second paragraph.", ko: "둘째 문단." },
   ]);
-  const ok2 = assembleProConversion(req.perOp[1], byId);
+  const ok2 = assembleConversion(req.perOp[1], byId);
   assert.equal(ok2.ok, true);
   assert.equal(ok2.englishText, "Revised paragraph.");
 
   // 누락 응답 = 그 op 전체 실패 (부분 접합 금지 — 원고 어긋남 방지).
-  const missing = assembleProConversion(
+  const missing = assembleConversion(
     req.perOp[0],
     new Map([["w1_1", "Only one."]])
   );
@@ -4078,14 +4078,14 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
   assert.equal(sliceStyleTail("abcdef", 0), "");
 }
 
-// ─── 집필 프로 — 장면 전환(***)은 변환 없이 그대로 통과 (util/pro-convert) ───
+// ─── 양방향 번역 — 장면 전환(***)은 변환 없이 그대로 통과 (util/bidirectional-convert) ───
 {
   const {
     isSceneBreakParagraph,
     endsWithSceneBreak,
-    buildProSpliceRequest,
-    assembleProConversion,
-  } = require("../src/util/pro-convert") as typeof import("../src/util/pro-convert");
+    buildSpliceRequest,
+    assembleConversion,
+  } = require("../src/util/bidirectional-convert") as typeof import("../src/util/bidirectional-convert");
 
   // 별표 3개 이상(공백 무시)만 장면 전환. 별표 2개/일반 문단은 대상 아님.
   assert.equal(isSceneBreakParagraph("***"), true);
@@ -4101,19 +4101,19 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
   assert.equal(endsWithSceneBreak("보통 문단."), false);
 
   // ***만 있는 op = write 세그먼트 0개 (AI 로 보낼 게 없음).
-  const only = buildProSpliceRequest(["***"], "");
+  const only = buildSpliceRequest(["***"], "");
   assert.equal(only.segments.filter((s) => s.role === "write").length, 0);
   assert.deepEqual(only.perOp[0].writeIds, []);
   // 빈 map(=AI 미호출)으로도 원문 그대로 접합 + 짝은 en=ko.
-  const litOnly = assembleProConversion(only.perOp[0], new Map());
+  const litOnly = assembleConversion(only.perOp[0], new Map());
   assert.equal(litOnly.ok, true);
   assert.equal(litOnly.englishText, "***");
   assert.deepEqual(litOnly.pairs, [{ en: "***", ko: "***" }]);
 
   // 본문 사이에 낀 *** = 앞뒤 문단만 write, 장면 전환은 통과.
-  const mixed = buildProSpliceRequest(["앞 문단.\n\n***\n\n뒤 문단."], "");
+  const mixed = buildSpliceRequest(["앞 문단.\n\n***\n\n뒤 문단."], "");
   assert.deepEqual(mixed.perOp[0].writeIds, ["w1_1", "w1_2"]);
-  const asm = assembleProConversion(
+  const asm = assembleConversion(
     mixed.perOp[0],
     new Map([
       ["w1_1", "Before."],
@@ -4129,12 +4129,12 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
   ]);
 }
 
-// ─── 집필 프로 — 문체 예시 쌍 수집/포맷 (util/pro-convert) ───
+// ─── 양방향 번역 — 문체 예시 쌍 수집/포맷 (util/bidirectional-convert) ───
 {
   const {
     collectStylePairs,
     formatStylePairs,
-  } = require("../src/util/pro-convert") as typeof import("../src/util/pro-convert");
+  } = require("../src/util/bidirectional-convert") as typeof import("../src/util/bidirectional-convert");
   const { hashText } = require("../src/util/translate-paragraphs") as typeof import("../src/util/translate-paragraphs");
   const { createEmptySessionTranslations } = require("../src/types/media") as typeof import("../src/types/media");
 
@@ -4177,18 +4177,18 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
   assert.ok(DEFAULT_MEDIA_PROMPTS.proConvert[0].prompt.includes("{{pairs}}"), "문체 예시 안내는 기본 프롬프트에 보인다");
   assert.ok(DEFAULT_MEDIA_PROMPTS.translation[0].prompt.includes("{{pairs}}"));
   // 언어를 못박지 않는다 — 출력 언어는 원고(context)가 정한다. 하드코딩 회귀 방지.
-  const { PRO_CONVERT_IO_INSTRUCTIONS } =
-    require("../src/util/pro-convert") as typeof import("../src/util/pro-convert");
-  for (const text of [block, PRO_CONVERT_IO_INSTRUCTIONS]) {
+  const { CONVERT_IO_INSTRUCTIONS } =
+    require("../src/util/bidirectional-convert") as typeof import("../src/util/bidirectional-convert");
+  for (const text of [block, CONVERT_IO_INSTRUCTIONS]) {
     assert.ok(!/\bEnglish\b|\bKorean\b/.test(text));
   }
 }
 
-// ─── 양방향 번역(챗) — 말풍선 수정 → 구간 교체 op 환산 (util/pro-convert) ───
+// ─── 양방향 번역(챗) — 말풍선 수정 → 구간 교체 op 환산 (util/bidirectional-convert) ───
 {
   const {
     collectChatReflectionOps,
-  } = require("../src/util/pro-convert") as typeof import("../src/util/pro-convert");
+  } = require("../src/util/bidirectional-convert") as typeof import("../src/util/bidirectional-convert");
   const { hashText } = require("../src/util/translate-paragraphs") as typeof import("../src/util/translate-paragraphs");
   const { CHAT_MESSAGE_SEPARATOR } = require("../src/util/chat-messages") as typeof import("../src/util/chat-messages");
 
@@ -4239,11 +4239,11 @@ function regexScript(overrides: Partial<RegexScript>): RegexScript {
   );
 }
 
-// ─── 집필 프로 — 용어집 스캔 대상 수집 (util/pro-convert) ───
+// ─── 양방향 번역 — 용어집 스캔 대상 수집 (util/bidirectional-convert) ───
 {
   const {
     collectUnscannedAuthoredPairs,
-  } = require("../src/util/pro-convert") as typeof import("../src/util/pro-convert");
+  } = require("../src/util/bidirectional-convert") as typeof import("../src/util/bidirectional-convert");
   const { hashText } = require("../src/util/translate-paragraphs") as typeof import("../src/util/translate-paragraphs");
   const { createEmptySessionTranslations } = require("../src/types/media") as typeof import("../src/types/media");
 

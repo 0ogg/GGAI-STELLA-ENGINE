@@ -92,18 +92,18 @@ module.exports = async function run(app, engine, checkpoint) {
         const draft = '취소 시 보존할 검증 초고입니다.';
         assert((await c.translate(tr.version, { operations: [{ type: 'draft', expectedDraft: '', draft }] })).ok, 'draft setup');
         const source = c.document(), beforeTr = await c.translations(), beforeNodes = JSON.stringify(session.nodes);
-        const callModel = engine.pro.callModel; let calls = 0, result;
+        const callModel = engine.bidirectional.callModel; let calls = 0, result;
         const notices = new Set(document.querySelectorAll('.notice'));
         try {
-          engine.pro.callModel = async () => { calls++; throw Object.assign(Error('controlled conversion cancel'), { code: 'cancelled' }); };
+          engine.bidirectional.callModel = async () => { calls++; throw Object.assign(Error('controlled conversion cancel'), { code: 'cancelled' }); };
           const ops = mode === 'novel' ? [{ from: source.length, to: source.length, ko: draft }]
             : [{ from: 0, to: Math.min(5, source.length), expect: source.text.slice(0, 5), ko: draft }];
-          result = mode === 'novel' ? await v.performProConvert(ops, [], draft) : await v.performBidiReflect(ops);
-        } finally { engine.pro.callModel = callModel; }
+          result = mode === 'novel' ? await v.performPendingConvert(ops, [], draft) : await v.performBidiReflect(ops);
+        } finally { engine.bidirectional.callModel = callModel; }
         assert(calls === 1 && result === false, 'conversion cancel not classified');
         assert(c.document().text === source.text && JSON.stringify(session.nodes) === beforeNodes, 'cancel changed source');
         assert((await c.translations()).version === beforeTr.version, 'cancel consumed draft or translations');
-        assert(!v.proInFlightTailPrefix && !(v.proLockedBlockEls?.length), 'conversion UI lock remained');
+        assert(!v.inFlightTailPrefix && !(v.lockedBlockEls?.length), 'conversion UI lock remained');
         passed(mode + '-bidirectional-cancel', { sourcePreserved: true, translationsAndDraftPreserved: true,
           notices: [...document.querySelectorAll('.notice')].filter(n => !notices.has(n)).map(n => n.textContent) });
       } finally {

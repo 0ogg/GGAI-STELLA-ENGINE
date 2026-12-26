@@ -1,5 +1,5 @@
 /**
- * 양방향 번역의 한→영 변환 실행기 (`plugin.pro`).
+ * 양방향 번역의 한→영 변환 실행기 (`plugin.bidirectional`).
  *
  * `convertAndSplice` — 저자의 한국어(새 초고/문단 수정)를 영어판 문체를 이어받은 영어
  * 문단으로 변환해 임의 구간에 접합하고, 한국어를 문단 짝(`authored` variant)으로
@@ -11,7 +11,7 @@
 
 import { translationStamp, type TranslationOperation } from "../session/translation-command";
 import type StellaEnginePlugin from "../main";
-import { ProGlossaryService } from "./pro-glossary-service";
+import { TranslationGlossaryService } from "./translation-glossary-service";
 import type { Patch, SessionNode, TurnKind } from "../types/session";
 import type { SessionTranslations } from "../types/media";
 import { isCancelledError } from "./ai-service";
@@ -31,26 +31,26 @@ import {
   tokenizeParagraphs,
 } from "../util/translate-paragraphs";
 import {
-  assembleProConversion,
-  buildProSpliceRequest,
+  assembleConversion,
+  buildSpliceRequest,
   collectStylePairs,
   endsWithSceneBreak,
   formatStylePairs,
-  PRO_CONVERT_IO_INSTRUCTIONS,
-  PRO_STYLE_PAIRS_DEFAULT,
+  CONVERT_IO_INSTRUCTIONS,
+  STYLE_PAIRS_DEFAULT,
   sliceStyleTail,
-  type ProConvertAssembly,
-  type ProSpliceRequest,
-} from "../util/pro-convert";
+  type ConvertAssembly,
+  type SpliceRequest,
+} from "../util/bidirectional-convert";
 import { uuidv4 } from "../util/uuid";
 
 /** 문체 참조 첨부 기본값 (글자 수) — 설정 UI 로 조절. */
-export const PRO_STYLE_TAIL_CHARS_DEFAULT = 3000;
+export const STYLE_TAIL_CHARS_DEFAULT = 3000;
 
 /** 변환 형식 오류 시 총 시도 횟수 (첫 호출 포함). */
 const CONVERT_MAX_ATTEMPTS = 2;
 
-export interface ProConvertResult {
+export interface ConvertResult {
   ok: boolean;
   errors: string[];
   /** 사용자가/Core 가 취소한 경우 true (오류 아님 — 입력을 보존하고 조용히 멈춤). */
@@ -64,26 +64,26 @@ export interface ProConvertResult {
  * from === to === 본문 길이 = 끝에 덧붙임(새로 쓰기). expect 는 안전 검증용 —
  * 그 구간의 현재 영어 원문과 다르면(그 사이 본문이 바뀜) 전체 반영을 취소한다.
  */
-export interface ProSpliceOp {
+export interface SpliceOp {
   from: number;
   to: number;
   ko: string;
   expect?: string;
 }
 
-export class ProService {
+export class BidirectionalService {
   /** 번역 용어집 자동 수집 — 변환 성공 훅 + 패널 [지금 스캔]이 쓴다. */
-  readonly glossary: ProGlossaryService;
+  readonly glossary: TranslationGlossaryService;
 
   constructor(private plugin: StellaEnginePlugin) {
-    this.glossary = new ProGlossaryService(plugin);
+    this.glossary = new TranslationGlossaryService(plugin);
   }
 
   /**
    * 저자의 한국어를 영어판에 접합한다 — 핵심 프리미티브 "변환-접합-페어링".
    * 전송(끝에 덧붙임)/문단 수정/통째 붙여넣기가 전부 이 한 함수를 지난다.
    *
-   *  1. 영어판 꼬리(문체 참조) + 각 op 의 한국어 문단들로 집필 변환 호출 (문단 1:1)
+   *  1. 영어판 꼬리(문체 참조) + 각 op 의 한국어 문단들로 변환 호출 (문단 1:1)
    *  2. 변환 성공 후 공통 편집 명령으로 원문 접합 승인 (교체 = replace / 끝 = append)
    *  3. 승인 뒤 한국어 authored 짝/대기함 반영, 번역 → 원문 순으로 저장 시도.
    * 변환 실패/취소·명령 거절 시 세션·번역은 불변. 저장 실패는 승인된 메모리를
@@ -92,9 +92,9 @@ export class ProService {
    */
   async convertAndSplice(
     sessionFile: string,
-    ops: ProSpliceOp[],
+    ops: SpliceOp[],
     opts?: { origin?: string; beforeCommit?: () => void | Promise<void>; onAccepted?: (draft: string) => void }
-  ): Promise<ProConvertResult> {
+  ): Promise<ConvertResult> {
     if (ops.length === 0) return fail("반영할 내용이 없습니다.");
     if (!this.plugin.ai.isAvailable()) {
       return fail("GGAI Core 가 설치/활성화되어 있지 않습니다.");
@@ -131,17 +131,17 @@ export class ProService {
     }
 
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    const proSettings = settings.pro ?? {};
+    const convertSettings = settings.pro ?? {};
     const prompt = resolveMediaPrompt(
       "proConvert",
-      proSettings.promptId,
+      convertSettings.promptId,
       this.plugin.data.mediaPrompts
     );
     if (!prompt) return fail("변환 프롬프트가 선택되어 있지 않습니다.");
     const profile =
-      this.plugin.ai.getProfileById(proSettings.modelProfileId) ??
+      this.plugin.ai.getProfileById(convertSettings.modelProfileId) ??
       this.plugin.ai.getDefaultGenerationProfile();
-    if (!profile) return fail("집필 변환에 사용할 모델 프로필이 없습니다.");
+    if (!profile) return fail("양방향 변환에 사용할 모델 프로필이 없습니다.");
 
     // 문체 맥락은 "가장 앞선 접합 지점" 앞을 기준으로 자른다. 끝쓰기(append)면
     // earliestFrom === baseline.length 라 문서 끝(기존 동작 그대로), 중간 문단 수정이면
@@ -150,9 +150,9 @@ export class ProService {
     const styleHead = baseline.slice(0, earliestFrom);
     const styleTail = sliceStyleTail(
       styleHead,
-      proSettings.styleTailChars ?? PRO_STYLE_TAIL_CHARS_DEFAULT
+      convertSettings.styleTailChars ?? STYLE_TAIL_CHARS_DEFAULT
     );
-    const request = buildProSpliceRequest(
+    const request = buildSpliceRequest(
       sorted.map((o) => o.ko),
       styleTail
     );
@@ -172,12 +172,12 @@ export class ProService {
 
     // 장면 전환(***) 등 리터럴 문단만 있으면 변환할 write 세그먼트가 없다 —
     // AI 호출 없이 그대로 접합한다 (왕복 변환으로 씨름하지 않는다).
-    let assemblies: ProConvertAssembly[];
+    let assemblies: ConvertAssembly[];
     if (request.segments.some((s) => s.role === "write")) {
       const converted = await this.convertWriteSegments({
         sessionFile,
         translationLorebookIds: settings.translation?.lorebookIds,
-        stylePairs: proSettings.stylePairs,
+        stylePairs: convertSettings.stylePairs,
         prompt,
         profile,
         translations,
@@ -188,7 +188,7 @@ export class ProService {
       if (!converted.ok) return converted;
       assemblies = converted.assemblies;
     } else {
-      assemblies = request.perOp.map((p) => assembleProConversion(p, new Map()));
+      assemblies = request.perOp.map((p) => assembleConversion(p, new Map()));
     }
 
     // patch 는 뒤(from 큰 쪽)부터 — 앞선 patch 가 뒤 구간의 offset 을 바꾸지 않게.
@@ -200,7 +200,7 @@ export class ProService {
       if (op.from === baseline.length && op.to === baseline.length) {
         const prefix =
           baseline.length === 0 || baseline.endsWith("\n") ? "" : "\n";
-        // 끝이 장면 전환(***)이면 문단 구분 줄바꿈 한 줄을 붙인다 — 뒤이을 생성/집필이
+        // 끝이 장면 전환(***)이면 문단 구분 줄바꿈 한 줄을 붙인다 — 뒤이을 생성/이어쓰기가
         // 구분선에 한 문단으로 들러붙지 않고 새 문단으로 시작하게(끝 접합 전용).
         // 일반 문단은 붙이지 않는다(대기영역이 이미 다음 줄이라, 붙이면 빈 줄만 생긴다).
         const suffix = !en.endsWith("\n") && endsWithSceneBreak(en) ? "\n" : "";
@@ -245,7 +245,7 @@ export class ProService {
       );
       assemblies[i].pairs.forEach((pair, k) => {
         const token = tokens[k];
-        // 토큰과 짝은 assembleProConversion 에서 1:1 로 만들어진다 — 어긋나면
+        // 토큰과 짝은 assembleConversion 에서 1:1 로 만들어진다 — 어긋나면
         // 잘못된 자리에 기록하느니 건너뛴다.
         if (!token || token.kind !== "paragraph" || token.source !== pair.en) return;
         if (seen.has(token.hash)) return;
@@ -316,17 +316,17 @@ export class ProService {
     if (!session) return fail("세션을 불러올 수 없습니다.");
 
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    const proSettings = settings.pro ?? {};
+    const convertSettings = settings.pro ?? {};
     const prompt = resolveMediaPrompt(
       "proConvert",
-      proSettings.promptId,
+      convertSettings.promptId,
       this.plugin.data.mediaPrompts
     );
     if (!prompt) return fail("변환 프롬프트가 선택되어 있지 않습니다.");
     const profile =
-      this.plugin.ai.getProfileById(proSettings.modelProfileId) ??
+      this.plugin.ai.getProfileById(convertSettings.modelProfileId) ??
       this.plugin.ai.getDefaultGenerationProfile();
-    if (!profile) return fail("집필 변환에 사용할 모델 프로필이 없습니다.");
+    if (!profile) return fail("양방향 변환에 사용할 모델 프로필이 없습니다.");
 
     const expectedLeafId = session.meta.activeLeafId;
     // body-raw: source revision check and persisted translation keys, never AI prompt context.
@@ -336,21 +336,21 @@ export class ProService {
     const baseline = await sendableTextOf(this.plugin.store, sessionFile, session);
     const styleTail = sliceStyleTail(
       baseline,
-      proSettings.styleTailChars ?? PRO_STYLE_TAIL_CHARS_DEFAULT
+      convertSettings.styleTailChars ?? STYLE_TAIL_CHARS_DEFAULT
     );
-    const request = buildProSpliceRequest([ko], styleTail);
+    const request = buildSpliceRequest([ko], styleTail);
     if (!request.perOp[0]?.koTokens.some((t) => t.kind === "paragraph")) {
       return fail("변환할 내용이 없습니다.");
     }
     const translations =
       await this.plugin.store.getSessionTranslations(sessionFile);
 
-    let assemblies: ProConvertAssembly[];
+    let assemblies: ConvertAssembly[];
     if (request.segments.some((s) => s.role === "write")) {
       const converted = await this.convertWriteSegments({
         sessionFile,
         translationLorebookIds: settings.translation?.lorebookIds,
-        stylePairs: proSettings.stylePairs,
+        stylePairs: convertSettings.stylePairs,
         prompt,
         profile,
         translations,
@@ -361,7 +361,7 @@ export class ProService {
       if (!converted.ok) return converted;
       assemblies = converted.assemblies;
     } else {
-      assemblies = request.perOp.map((p) => assembleProConversion(p, new Map()));
+      assemblies = request.perOp.map((p) => assembleConversion(p, new Map()));
     }
 
     // body-raw: reject stale async pairing before any translation mutation.
@@ -407,13 +407,13 @@ export class ProService {
     prompt: { prompt: string };
     profile: { id: string; kind: "chat" | "text" };
     translations: SessionTranslations;
-    request: ProSpliceRequest;
+    request: SpliceRequest;
     /** 문체 예시 수집 기준 원장 텍스트 (접합 지점 앞 / 챗은 로그 전체). */
     styleHead: string;
     /** 로어북 키워드 매칭 스캔 대상 (저자 입력 전체). */
     scanText: string;
   }): Promise<
-    | { ok: true; assemblies: ProConvertAssembly[] }
+    | { ok: true; assemblies: ConvertAssembly[] }
     | { ok: false; errors: string[]; cancelled?: boolean }
   > {
     // 문체 예시 — 최근 authored 문단 쌍 (양방향 자기강화).
@@ -421,11 +421,11 @@ export class ProService {
       collectStylePairs(
         args.styleHead,
         args.translations,
-        args.stylePairs ?? PRO_STYLE_PAIRS_DEFAULT
+        args.stylePairs ?? STYLE_PAIRS_DEFAULT
       )
     );
 
-    // 로어북(용어집)은 번역 설정과 공유한다 — 고유명사 표기의 단일 소스 (스펙 §8).
+    // 로어북(용어집)은 번역 설정과 공유한다 — 고유명사 표기의 단일 소스 (양방향 번역 스펙.md §5).
     const scenarioIds = await getScenarioMediaLorebookIds(
       this.plugin.store,
       args.sessionFile,
@@ -440,7 +440,7 @@ export class ProService {
       books,
       scanText: args.scanText,
       taskPrompt: args.prompt.prompt,
-      taskLabel: "집필 변환",
+      taskLabel: "양방향 변환",
     });
 
     let lastError = "";
@@ -460,7 +460,7 @@ export class ProService {
         }
         const byId = new Map(parsed.map((r) => [r.id, r.translation]));
         const candidates = args.request.perOp.map((p) =>
-          assembleProConversion(p, byId)
+          assembleConversion(p, byId)
         );
         const bad = candidates.find((c) => !c.ok);
         if (!bad) return { ok: true, assemblies: candidates };
@@ -478,35 +478,35 @@ export class ProService {
   private async callModel(
     profile: { id: string; kind: "chat" | "text" },
     instruction: string,
-    request: ProSpliceRequest,
+    request: SpliceRequest,
     lorebookText: string,
     pairsText: string
   ): Promise<string> {
     const payload = JSON.stringify(request.segments);
     // 본문(JSON 페이로드)은 지침의 {{main}}, 로어북은 {{lorebook}}, 문체 예시 쌍은
-    // {{pairs}} 위치에 결합. JSON 입출력 규약(PRO_CONVERT_IO_INSTRUCTIONS)은 엔진 고정 프로토콜.
+    // {{pairs}} 위치에 결합. JSON 입출력 규약(CONVERT_IO_INSTRUCTIONS)은 엔진 고정 프로토콜.
     const combined = composeMediaPrompt(instruction, payload, lorebookText, pairsText);
     if (profile.kind === "text") {
       const r = await this.plugin.ai.generate({
         profileId: profile.id,
-        prompt: `${PRO_CONVERT_IO_INSTRUCTIONS}\n\n${combined}`,
-        label: "집필 변환",
+        prompt: `${CONVERT_IO_INSTRUCTIONS}\n\n${combined}`,
+        label: "양방향 변환",
       });
       return r.text;
     }
     const r = await this.plugin.ai.chat({
       profileId: profile.id,
       messages: [
-        { role: "system", content: PRO_CONVERT_IO_INSTRUCTIONS },
+        { role: "system", content: CONVERT_IO_INSTRUCTIONS },
         { role: "user", content: combined },
       ],
-      label: "집필 변환",
+      label: "양방향 변환",
     });
     return r.text;
   }
 }
 
-// 리터럴 ok:false 타입 — ProConvertResult 와 판별 유니언 반환 타입 양쪽에 대입 가능.
+// 리터럴 ok:false 타입 — ConvertResult 와 판별 유니언 반환 타입 양쪽에 대입 가능.
 function fail(message: string): { ok: false; errors: string[]; cancelled?: boolean } {
   return { ok: false, errors: [message] };
 }

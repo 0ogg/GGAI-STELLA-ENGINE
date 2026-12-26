@@ -8,7 +8,7 @@ import { getDefaultPrompts, isBuiltinMediaPrompt } from "../../util/default-medi
 import { TRANSLATION_IO_INSTRUCTIONS } from "../../util/translate-paragraphs";
 import { SUMMARY_IO_INSTRUCTIONS } from "../../util/summarize-session";
 import { PARAGRAPH_REGEN_IO_INSTRUCTIONS } from "../../util/paragraph-regen";
-import { PRO_CONVERT_IO_INSTRUCTIONS } from "../../util/pro-convert";
+import { CONVERT_IO_INSTRUCTIONS } from "../../util/bidirectional-convert";
 import {
   PHONE_CAST_IO_INSTRUCTIONS,
   PHONE_SNS_IO_INSTRUCTIONS,
@@ -49,7 +49,7 @@ export function getBucketIoInstructions(bucket: PromptBucket): string | null {
   if (bucket === "phoneTube") return PHONE_TUBE_IO_INSTRUCTIONS;
   if (bucket === "phoneStreamDetect") return PHONE_STREAM_DETECT_IO_INSTRUCTIONS;
   if (bucket === "phoneCast") return PHONE_CAST_IO_INSTRUCTIONS;
-  if (bucket === "proConvert") return PRO_CONVERT_IO_INSTRUCTIONS;
+  if (bucket === "proConvert") return CONVERT_IO_INSTRUCTIONS;
   return null;
 }
 

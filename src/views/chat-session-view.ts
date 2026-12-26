@@ -119,11 +119,11 @@ import {
   lastParagraphSource,
   tokenizeParagraphs,
 } from "../util/translate-paragraphs";
-import type { ProSpliceOp } from "../services/pro-service";
+import type { SpliceOp } from "../services/bidirectional-service";
 import {
   collectChatReflectionOps,
-  PRO_CONVERT_IDLE_MS,
-} from "../util/pro-convert";
+  CONVERT_IDLE_MS,
+} from "../util/bidirectional-convert";
 import { uuidv4 } from "../util/uuid";
 import { clampSessionViewStyle, type SessionViewStyle } from "../util/view-style";
 import { removeIllustrationVariant } from "../util/illustrations";
@@ -3385,7 +3385,7 @@ export class ChatSessionView extends ItemView {
     this.bidiReflectTimer = window.setTimeout(() => {
       this.bidiReflectTimer = null;
       void this.runBidiReflect();
-    }, PRO_CONVERT_IDLE_MS);
+    }, CONVERT_IDLE_MS);
   }
 
   /**
@@ -3406,10 +3406,10 @@ export class ChatSessionView extends ItemView {
     });
   }
 
-  private async performBidiReflect(ops: ProSpliceOp[]): Promise<boolean> {
+  private async performBidiReflect(ops: SpliceOp[]): Promise<boolean> {
     const sessionFile = this.sessionFile;
     if (!sessionFile) return false;
-    const r = await this.plugin.pro.convertAndSplice(sessionFile, ops, {
+    const r = await this.plugin.bidirectional.convertAndSplice(sessionFile, ops, {
       origin: this.storeOrigin,
     });
     if (!r.ok) {
@@ -3428,7 +3428,7 @@ export class ChatSessionView extends ItemView {
   }
 
   /** 반영할 구간 수집 — 순수 로직은 util (오프셋 규칙은 commitBubbleEdit 과 동일). */
-  private collectBidiOps(): ProSpliceOp[] {
+  private collectBidiOps(): SpliceOp[] {
     if (!this.session) return [];
     return collectChatReflectionOps(
       buildChatMessages(this.session),
@@ -3784,7 +3784,7 @@ export class ChatSessionView extends ItemView {
       this.bidiSending = true;
       let conv;
       try {
-        conv = await this.plugin.pro.convertChatMessage(this.sessionFile, text, {
+        conv = await this.plugin.bidirectional.convertChatMessage(this.sessionFile, text, {
           origin: this.storeOrigin,
         });
       } finally {

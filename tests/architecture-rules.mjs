@@ -282,7 +282,7 @@ for (const [filename, methods] of [
 }
 
 {
-  const source = readFileSync(path.join(root, "src", "services", "pro-service.ts"), "utf8");
+  const source = readFileSync(path.join(root, "src", "services", "bidirectional-service.ts"), "utf8");
   assert.match(source, /\.store\.applyTranslationCommand\(/);
   assert.doesNotMatch(source, /session\.nodes\[[^\]]+\]\s*=|session\.meta\.activeLeafId\s*=/);
 }
@@ -404,7 +404,7 @@ for (const file of [
 }
 // Session translation writers share store approval; utility mutation is internal staging only.
 for (const relative of ["src/views/session-view.ts", "src/views/chat-session-view.ts",
-  "src/services/pro-service.ts", "src/services/translation-service.ts",
+  "src/services/bidirectional-service.ts", "src/services/translation-service.ts",
   "src/views/detail/bidirectional-settings.ts", "src/extensions/translation-extension.ts"]) {
   const source = readFileSync(path.join(root, relative), "utf8");
   assert.doesNotMatch(source, /\b(?:recordTranslationVariant|setActiveTranslationVariant|resolvePendingEditVariants|discardPendingReflections|upsertPendingReflection|pushTranslationUndoEntry|undoLastTranslation|redoLastTranslation)\s*\(/,

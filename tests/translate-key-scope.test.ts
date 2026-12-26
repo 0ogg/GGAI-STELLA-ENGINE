@@ -21,7 +21,7 @@ import {
   recordTranslationVariant,
   tokenizeParagraphs,
 } from "../src/util/translate-paragraphs";
-import { collectChatReflectionOps } from "../src/util/pro-convert";
+import { collectChatReflectionOps } from "../src/util/bidirectional-convert";
 import { createEmptySessionTranslations } from "../src/types/media";
 import { SessionDocumentCache } from "../src/session/document-cache";
 import { applySessionEdit } from "../src/session/edit-command";

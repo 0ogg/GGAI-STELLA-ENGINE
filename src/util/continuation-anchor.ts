@@ -34,7 +34,7 @@ const CLOSERS = /["'’”」』）】〕》〉］)\]»›]/;
 const OPENERS = /["'“‘「『（【〔《〈［(\[«‹]/;
 /**
  * 장면 구분선 한 줄 — 공백 무시 별표 3개 이상(`***`, `* * *`).
- * util/pro-convert 의 isSceneBreakParagraph 와 같은 정의(순수 모듈 유지를 위해 로컬 상수).
+ * util/bidirectional-convert 의 isSceneBreakParagraph 와 같은 정의(순수 모듈 유지를 위해 로컬 상수).
  */
 const SCENE_BREAK = /^\*{3,}$/;
 

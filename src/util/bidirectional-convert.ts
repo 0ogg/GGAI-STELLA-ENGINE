@@ -1,8 +1,8 @@
 /**
- * 양방향 번역 — 한→영 집필 변환 순수 로직.
+ * 양방향 번역 — 한→영 변환 순수 로직.
  *
  * 이 파일은 **순수 함수**만 담는다 (vault/AI 의존성 없음). 실제 AI 호출과 세션/번역
- * 저장은 services/pro-service.ts 가 담당한다.
+ * 저장은 services/bidirectional-service.ts 가 담당한다.
  *
  * 프로토콜은 번역 세그먼트(JSON 배열, id 1:1)와 같은 모양을 쓴다 — 응답 파싱은
  * translate-paragraphs 의 `parseTranslationResponse` 를 그대로 재사용한다.
@@ -26,10 +26,10 @@ import {
 } from "./translate-paragraphs";
 
 /** 문체 예시로 첨부할 문단 쌍 수 기본값 (0 = 끄기). 설정 UI 로 조절. */
-export const PRO_STYLE_PAIRS_DEFAULT = 3;
+export const STYLE_PAIRS_DEFAULT = 3;
 
-/** 양방향 — 수정/초고가 멈춘 뒤 원장 반영(집필 변환)까지의 대기(소설·챗 공용). */
-export const PRO_CONVERT_IDLE_MS = 3000;
+/** 양방향 — 수정/초고가 멈춘 뒤 원장 반영(변환)까지의 대기(소설·챗 공용). */
+export const CONVERT_IDLE_MS = 3000;
 
 /**
  * 챗 — 반영 대기함에 올라온 말풍선 수정을 접합 연산(구간 교체)으로 환산한다.
@@ -82,7 +82,7 @@ export function collectChatReflectionOps(
 
 /**
  * 장면 전환 구분선(`***` 류) 문단인가. 저자가 장면 전환용으로 넣은 별표 줄은
- * 언어 중립이라 집필 변환이 필요 없다 — 영어판에도 같은 기호를 그대로 넣는다.
+ * 언어 중립이라 변환이 필요 없다 — 영어판에도 같은 기호를 그대로 넣는다.
  * 공백을 무시하고 별표 3개 이상(`***`, `* * *`)이면 참 (문단 토큰은 줄바꿈이 없다).
  */
 export function isSceneBreakParagraph(source: string): boolean {
@@ -91,7 +91,7 @@ export function isSceneBreakParagraph(source: string): boolean {
 
 /**
  * 접합 텍스트의 마지막 문단이 장면 전환(***)인가 — 끝(append)에 붙는데 뒤 줄바꿈이
- * 없으면, 이어질 생성/집필이 그 구분선에 한 문단으로 들러붙는다. 호출자가 이 경우
+ * 없으면, 이어질 생성/이어쓰기가 그 구분선에 한 문단으로 들러붙는다. 호출자가 이 경우
  * 문단 구분 줄바꿈을 덧붙여 다음 내용이 새 문단으로 시작하게 한다.
  */
 export function endsWithSceneBreak(text: string): boolean {
@@ -105,7 +105,7 @@ export function endsWithSceneBreak(text: string): boolean {
 }
 
 /** 엔진 고정 IO 규약 — 사용자 프롬프트 앞(시스템 지시 자리)에 결합된다. */
-export const PRO_CONVERT_IO_INSTRUCTIONS = [
+export const CONVERT_IO_INSTRUCTIONS = [
   "Input is a JSON array of segments:",
   '[{ "id": string, "role": "context" | "write", "source": string }]',
   '"context" segments are the tail of the existing manuscript — style reference only; never return them.',
@@ -120,24 +120,24 @@ export const PRO_CONVERT_IO_INSTRUCTIONS = [
   "Keep each id exactly as given in the input.",
 ].join("\n");
 
-export interface ProConvertSegment {
+export interface ConvertSegment {
   id: string;
   role: "context" | "write";
   source: string;
 }
 
 /** 접합 연산 하나의 조립 재료 — 응답을 원래 문단 구조로 되돌릴 때 쓴다. */
-export interface ProConvertOpPlan {
+export interface ConvertOpPlan {
   /** 이 op 의 write 세그먼트 id (문서 순서). */
   writeIds: string[];
   /** 이 op 한국어의 토큰 분해 — 구분자 구조를 그대로 재현한다. */
   koTokens: ParagraphToken[];
 }
 
-export interface ProSpliceRequest {
-  segments: ProConvertSegment[];
+export interface SpliceRequest {
+  segments: ConvertSegment[];
   /** 입력 ops 와 같은 순서. */
-  perOp: ProConvertOpPlan[];
+  perOp: ConvertOpPlan[];
 }
 
 /**
@@ -145,18 +145,18 @@ export interface ProSpliceRequest {
  *  - styleTail: 영어판 꼬리(호출자가 글자 수 제한/문단 경계 정리) → context 세그먼트.
  *  - kos: 접합 연산별 한국어(양끝 공백 제거) → write 세그먼트 (문단별, 위치 id).
  */
-export function buildProSpliceRequest(
+export function buildSpliceRequest(
   kos: string[],
   styleTail: string
-): ProSpliceRequest {
-  const segments: ProConvertSegment[] = [];
+): SpliceRequest {
+  const segments: ConvertSegment[] = [];
   let ctx = 0;
   for (const token of tokenizeParagraphs(styleTail)) {
     if (token.kind !== "paragraph") continue;
     ctx++;
     segments.push({ id: `ctx${ctx}`, role: "context", source: token.source });
   }
-  const perOp: ProConvertOpPlan[] = [];
+  const perOp: ConvertOpPlan[] = [];
   kos.forEach((ko, opIdx) => {
     const koTokens = tokenizeParagraphs(ko.trim());
     const writeIds: string[] = [];
@@ -173,19 +173,19 @@ export function buildProSpliceRequest(
   return { segments, perOp };
 }
 
-export interface ProConvertPair {
+export interface ConvertPair {
   /** 변환된 영어 문단 (내부 줄바꿈 없음). */
   en: string;
   /** 저자가 쓴 한국어 문단 원문. */
   ko: string;
 }
 
-export interface ProConvertAssembly {
+export interface ConvertAssembly {
   ok: boolean;
   /** 이 op 자리에 들어갈 영어 텍스트 — 한국어 입력의 구분자 구조를 그대로 재현. */
   englishText: string;
   /** 문단 짝 (문서 순서) — authored variant 기록용. */
-  pairs: ProConvertPair[];
+  pairs: ConvertPair[];
   errors: string[];
 }
 
@@ -193,12 +193,12 @@ export interface ProConvertAssembly {
  * 응답(id→영어)을 한 op 의 입력 토큰 구조에 접합한다.
  * write 세그먼트가 하나라도 비거나 누락되면 실패 (부분 접합은 원고를 어긋나게 한다).
  */
-export function assembleProConversion(
-  plan: ProConvertOpPlan,
+export function assembleConversion(
+  plan: ConvertOpPlan,
   translationById: Map<string, string>
-): ProConvertAssembly {
+): ConvertAssembly {
   const errors: string[] = [];
-  const pairs: ProConvertPair[] = [];
+  const pairs: ConvertPair[] = [];
   let englishText = "";
   let writeIndex = 0;
   for (const token of plan.koTokens) {
@@ -238,10 +238,10 @@ export function collectStylePairs(
   baselineText: string,
   translations: SessionTranslations,
   max: number
-): ProConvertPair[] {
+): ConvertPair[] {
   if (max <= 0) return [];
   const seen = new Set<string>();
-  const collected: ProConvertPair[] = [];
+  const collected: ConvertPair[] = [];
   const tokens = tokenizeParagraphs(baselineText);
   for (let i = tokens.length - 1; i >= 0 && collected.length < max; i--) {
     const token = tokens[i];
@@ -261,14 +261,14 @@ export function collectStylePairs(
  * `{{pairs}}` 앞 문장)에 둔다 — 엔진이 몰래 붙이는 지시문을 두지 않는다.
  * en/ko 는 데이터 키 이름일 뿐 언어를 못박지 않는다 — 실제 언어는 짝 내용이 보여준다.
  */
-export function formatStylePairs(pairs: ProConvertPair[]): string {
+export function formatStylePairs(pairs: ConvertPair[]): string {
   if (pairs.length === 0) return "";
   return JSON.stringify(pairs.map((p) => ({ ko: p.ko, en: p.en })));
 }
 
 export interface AuthoredPairScan {
   /** 스캔 대상 짝 (오래된 것부터 — 상한 초과분은 다음 스캔으로 넘어간다). */
-  pairs: ProConvertPair[];
+  pairs: ConvertPair[];
   /** 포함된 마지막 짝의 createdAt — 성공 시 다음 scanAt. 짝이 없으면 sinceAt 그대로. */
   lastAt: number;
   /** 상한에 걸려 이번에 못 실은 미스캔 짝 수. */
@@ -284,7 +284,7 @@ export function collectUnscannedAuthoredPairs(
   sinceAt: number,
   max: number
 ): AuthoredPairScan {
-  const candidates: Array<ProConvertPair & { at: number }> = [];
+  const candidates: Array<ConvertPair & { at: number }> = [];
   for (const entry of Object.values(translations.paragraphs)) {
     const active = entry.variants[entry.activeVariantId];
     if (active?.kind !== "authored" || active.text.trim() === "") continue;

@@ -221,7 +221,7 @@ async function main() {
       store: { ownsSessionWork: () => true, getSessionText: () => "원문",
         appendSessionMessage: (session: StellaSession, c: AppendSessionMessage) => appendSessionMessage(session, c) },
       plugin: { isExtensionEnabled: () => active, extensions: { runUserText: () => {} },
-        pro: { convertChatMessage: async () => { calls.push("convert"); return { ok: true, text: "converted" }; } } },
+        bidirectional: { convertChatMessage: async () => { calls.push("convert"); return { ok: true, text: "converted" }; } } },
       flushPendingEdits: async () => {}, cancelAutoChain: () => {}, autosizeInput: () => {}, persistSession: async () => true,
       renderMessages: () => {}, updateToolbar: () => {}, isGroupChat: () => false, chooseSpeakerForNext: () => undefined,
       runGeneration: async () => { calls.push("generate"); },
@@ -352,7 +352,7 @@ async function main() {
     host.baselineSpans = sessionText.buildSpans(host.session);
     host.baselineText = sessionText.spansToText(host.baselineSpans);
     host.translations = { schemaVersion: 1, paragraphs: {}, proDraft: "초고", pendingReflections: { second: { source: "Second", text: "둘" } } };
-    host.proSavedDraft = "초고";
+    host.savedDraft = "초고";
     host.store.applyTranslationCommand = (_f: string, doc: any, command: any, source: any) => {
       const prepared = translationCommands.prepareTranslationCommand(doc, command);
       if (!prepared.ok) return prepared;
@@ -360,7 +360,7 @@ async function main() {
       translationCommands.publishTranslationCommand(doc, prepared);
       return { ok: true, value: prepared.value };
     };
-    host.proPendingDraft = "초고"; host.proPendingEl = { textContent: "초고" };
+    host.pendingDraft = "초고"; host.pendingDraftEl = { textContent: "초고" };
     host.rangeCoversElement = (_r: unknown, el: any) => el.full;
     host.selectionOffsetsWithin = () => ({ start: 0, end: 1 });
     host.bidirectionalWriting = () => true;
@@ -375,7 +375,7 @@ async function main() {
     await hostMethod("src/views/session-view.ts", "performTranslationStructuralDelete").call(host, {}, blocks, true);
     assert.equal(host.translationFlushes, 1, "other paragraphs' translation edits are confirmed before the source changes");
     assert.equal(sessionText.spansToText(sessionText.buildSpans(host.session)), rejected ? host.baselineText : "First\n\nThird");
-    assert.equal(host.proPendingDraft, rejected ? "초고" : "고");
+    assert.equal(host.pendingDraft, rejected ? "초고" : "고");
     assert.equal(blocks[0].baseline, rejected ? "첫글" : "글");
     if (rejected) {
       assert.equal(JSON.stringify(host.translations), before);

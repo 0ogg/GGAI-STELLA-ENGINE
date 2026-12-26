@@ -14,7 +14,7 @@ import {
 } from "../constants";
 import type StellaEnginePlugin from "../main";
 import { AIService, type GenerationProfileLite } from "../services/ai-service";
-import type { ProSpliceOp } from "../services/pro-service";
+import type { SpliceOp } from "../services/bidirectional-service";
 import { StellaStore, type SessionChangeDetail } from "../state/store";
 import { projectTranslationDocument } from "../session/translation-document";
 import { openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, type LinkedTranslationEdit } from "../session/translation-editor";
@@ -397,25 +397,25 @@ export class SessionView extends ItemView {
 
   // ── 양방향 번역 대기 문단 모델 — bidirectionalWriting() 일 때만 ──
   /** 번역 뷰 끝의 이어쓰기(초고) 영역 — 아직 영어판에 없는 한국어. */
-  private proPendingEl: HTMLElement | null = null;
+  private pendingDraftEl: HTMLElement | null = null;
   /** 이어쓰기 영역 텍스트 (재렌더 생존). */
-  private proPendingDraft = "";
+  private pendingDraft = "";
   /**
    * 대기함(`translations.proDraft`)에 마지막으로 확정된 초고 — 외부에서 대기함이
    * 바뀌었는지(설정 패널의 '반영 대기 취소') 판별하는 기준선. 뷰가 들고 있는 초고가
    * 이 값과 같으면 미저장 타이핑이 없다는 뜻이라 외부 값을 그대로 받아들인다.
    */
-  private proSavedDraft = "";
+  private savedDraft = "";
   /**
    * 지금 화면에 그려져 있는 양방향 상태 — 설정 패널에서 '양방향 번역'을 켜고 끄면
    * kinds=["settings"] 이벤트만 오므로, 이 값과 달라진 순간에 번역 보기를 다시 그려
    * 초고 입력란을 즉시 띄우거나 없앤다 (설정 저장 → 화면 반영 사이의 공백 제거).
    */
-  private proRenderedBidirectional = false;
+  private renderedBidirectional = false;
   /** 진행 중 변환 — flush 가 완료를 기다렸다가 잔여분을 이어 변환한다. */
-  private proConvertPromise: Promise<boolean> | null = null;
+  private convertPromise: Promise<boolean> | null = null;
   /** 변환 중 잠근 문단들 — 성공/실패 시 해제. */
-  private proLockedBlockEls: HTMLElement[] = [];
+  private lockedBlockEls: HTMLElement[] = [];
   /**
    * 지금 변환에 보낸 초고 프리픽스(원문 그대로). 성공하면 이만큼을 초고에서 덜어낸다.
    *
@@ -423,10 +423,10 @@ export class SessionView extends ItemView {
    * 가는 경우(커서가 초고 밖일 때·이어쓰기 flush) **초고 영역에 커서를 놓을 자리가
    * 없어져** 사용자가 친 글자가 바로 앞 문단 속으로 들어갔다(그 문단이 수정본으로
    * 커밋 → 다음 변환이 그 문단을 통째로 다시 씀 = "사이에 다른 문장이 끼어듦").
-   * 변환은 수 초~수십 초라 그동안 글을 못 쓰는 것도 집필 도구로선 치명적이다.
+   * 변환은 수 초~수십 초라 그동안 글을 못 쓰는 것도 글쓰기 도구로선 치명적이다.
    * → 잠그지 않고, 덜어낼 구간을 이 문자열로 기억한다.
    */
-  private proInFlightTailPrefix = "";
+  private inFlightTailPrefix = "";
   /** 번역 실행 중 — 중복 실행 방지 + 버튼 busy 표시. */
   private translating = false;
   /**
@@ -512,7 +512,7 @@ export class SessionView extends ItemView {
     lastRaw?: unknown;
   } | null = null;
   /**
-   * 생성 준비 중(집필 변환 / 자동 QR / 로어북 AI 선별 / 컨텍스트 조립) 여부.
+   * 생성 준비 중(변환 / 자동 QR / 로어북 AI 선별 / 컨텍스트 조립) 여부.
    *
    * `generation` 은 전송본이 확정된 **뒤에야** 세팅되는데, 그 앞의 준비 단계만도
    * AI 호출을 여러 번 한다(수 초~수십 초). 그동안 버튼이 멀쩡히 눌리면 두 번째
@@ -600,7 +600,7 @@ export class SessionView extends ItemView {
 
   /** AI 생성(스트리밍) 진행 중 — 이 탭은 다른 세션으로 갈아끼우면 안 된다 (session-host 규약). */
   isGenerating(): boolean {
-    return !!(this.sessionFile && this.plugin.isSessionChanging?.(this.sessionFile)) || this.generation != null || this.preparing || this.proConvertPromise != null || this.translating || this.illustrating;
+    return !!(this.sessionFile && this.plugin.isSessionChanging?.(this.sessionFile)) || this.generation != null || this.preparing || this.convertPromise != null || this.translating || this.illustrating;
   }
 
   /**
@@ -648,7 +648,7 @@ export class SessionView extends ItemView {
     // 여기서는 막지 않는다(호출자 다수) — 생성 시작 차단은 handleContinue 몫.
     this.flushTranslationEdits();
     if (this.sessionFile) await this.store.retrySessionWrites(this.sessionFile);
-    if (opts?.convert !== false && this.bidirectionalWriting()) await this.runProConvert();
+    if (opts?.convert !== false && this.bidirectionalWriting()) await this.runPendingConvert();
   }
 
   /**
@@ -949,8 +949,8 @@ export class SessionView extends ItemView {
       this.cachedScenario = null;
       this.translations = null;
       this.translationViewActive = false;
-      this.proPendingDraft = "";
-      this.proRenderedBidirectional = false;
+      this.pendingDraft = "";
+      this.renderedBidirectional = false;
       return;
     }
     // 재실행/세션 전환 시 마지막 읽던 노드 위치 복원 준비 (render 끝에서 적용).
@@ -981,12 +981,12 @@ export class SessionView extends ItemView {
     this.illustrations = addons.illustrations;
     this.notes = addons.notes;
     this.nodeMeta = addons.nodeMeta;
-    // 집필 — 반영 전에 닫았던 초고를 대기함에서 복원 (재시작 생존).
-    this.proPendingDraft = this.bidirectionalWriting()
+    // 양방향 번역 — 반영 전에 닫았던 초고를 대기함에서 복원 (재시작 생존).
+    this.pendingDraft = this.bidirectionalWriting()
       ? this.translations.proDraft ?? ""
       : "";
-    this.proSavedDraft = this.translations.proDraft ?? "";
-    this.proRenderedBidirectional = this.bidirectionalWriting();
+    this.savedDraft = this.translations.proDraft ?? "";
+    this.renderedBidirectional = this.bidirectionalWriting();
     this.translationWasOn = this.translationOn();
     this.translationViewActive = this.resolveTranslationView();
     this.outputMode = this.resolveOutputMode();
@@ -1257,19 +1257,19 @@ export class SessionView extends ItemView {
    */
   private syncBidirectionalDraft(): boolean {
     const next = this.bidirectionalWriting();
-    if (next === this.proRenderedBidirectional) return false;
+    if (next === this.renderedBidirectional) return false;
     if (next) {
-      this.proPendingDraft = this.translations?.proDraft ?? "";
-      this.proSavedDraft = this.proPendingDraft;
-      this.proRenderedBidirectional = next;
+      this.pendingDraft = this.translations?.proDraft ?? "";
+      this.savedDraft = this.pendingDraft;
+      this.renderedBidirectional = next;
       return true;
     }
-    const draft = this.readProPendingText();
-    if (this.commitProDraft(draft)) {
+    const draft = this.readPendingDraftText();
+    if (this.commitPendingDraft(draft)) {
       void this.saveTranslationsSuppressed();
     }
-    this.proRenderedBidirectional = next;
-    this.proPendingDraft = "";
+    this.renderedBidirectional = next;
+    this.pendingDraft = "";
     return true;
   }
 
@@ -1295,11 +1295,11 @@ export class SessionView extends ItemView {
     // 미저장 타이핑이 있으면(뷰 초고 ≠ 마지막 확정본) 건드리지 않는다(저자 원고 유실 금지).
     const fileDraft = this.translations.proDraft ?? "";
     const adoptDraft =
-      fileDraft !== this.proSavedDraft && this.proPendingDraft === this.proSavedDraft;
+      fileDraft !== this.savedDraft && this.pendingDraft === this.savedDraft;
     if (adoptDraft) {
-      this.proPendingDraft = fileDraft;
-      this.proSavedDraft = fileDraft;
-    } else if (fileDraft !== this.proSavedDraft && this.proPendingDraft !== this.proSavedDraft) {
+      this.pendingDraft = fileDraft;
+      this.savedDraft = fileDraft;
+    } else if (fileDraft !== this.savedDraft && this.pendingDraft !== this.savedDraft) {
       // Keep the original compare-and-set baseline and local text. A later flush
       // must report conflict, not silently adopt a new baseline and overwrite it.
       return;
@@ -1334,8 +1334,8 @@ export class SessionView extends ItemView {
     this.cachedScenario = null;
     this.translations = null;
     this.translationViewActive = false;
-    this.proPendingDraft = "";
-    this.proRenderedBidirectional = false;
+    this.pendingDraft = "";
+    this.renderedBidirectional = false;
     this.translating = false;
     this.illustrations = null;
     this.illustrating = false;
@@ -1358,7 +1358,7 @@ export class SessionView extends ItemView {
   }
 
   /**
-   * 양방향 집필 게이트 — 대기 문단 모델(번역 화면 직접 쓰기/수정 → 원장 반영) 전체가
+   * 양방향 번역 게이트 — 대기 문단 모델(번역 화면 직접 쓰기/수정 → 원장 반영) 전체가
    * 이 게이트를 본다. 번역 설정의 '양방향 번역' 토글이 켜진 세션이면 참.
    * 번역이 꺼져 있으면 토글이 켜져 있어도 거짓이다 — 대기분은
    * 변환하지 않고 대기함에 그대로 둔다. 상세는 `양방향 번역 스펙.md`.
@@ -2921,7 +2921,7 @@ export class SessionView extends ItemView {
       // "필요한 걸 전부 하고 생성"이라, 직전 실패가 있어도 누를 때마다 다시 시도한다.
       // 지금 이 시도가 실패했을 때만 멈춘다 — 알림은 반영 실행부가 이미 띄웠고
       // (중복 토스트 금지) 초고는 대기 상태로 남는다.
-      if (this.bidirectionalWriting() && !(await this.runProConvert())) return;
+      if (this.bidirectionalWriting() && !(await this.runPendingConvert())) return;
       if (this.session !== session) return;
       // Keep authored node identities: attachments and external addons can target
       // any intermediate node. Document caching, not destructive merging, owns
@@ -3407,7 +3407,7 @@ export class SessionView extends ItemView {
       } else {
         setIcon(this.continueBtn, "play");
         this.continueBtn.removeClass("ggai-cta-generating");
-        // 준비 중(집필 변환/로어북 선별/컨텍스트 조립)에는 아직 정지할 스트림이
+        // 준비 중(변환/로어북 선별/컨텍스트 조립)에는 아직 정지할 스트림이
         // 없으므로 재생 아이콘 그대로 두되 눌리지 않게 한다 — 두 번째 이어쓰기가
         // 나란히 시작되던 문제.
         this.continueBtn.setAttr(
@@ -3773,7 +3773,7 @@ export class SessionView extends ItemView {
    *  ① 위젯(삽화·노트·이름표·AI 마커) 삽입 기준 노드가 편집면의 자식이 아니게 되어
    *     `insertBefore` 가 예외를 던지고, 그 예외가 렌더를 타고 올라가 **이어쓰기 자체가
    *     시작되지 못했다**("Failed to execute 'insertBefore'" 토스트).
-   *  ② 집필 변환이 옛 구간으로 op 를 만들어 매번 "그 사이 본문이 바뀌어 반영을
+   *  ② 변환이 옛 구간으로 op 를 만들어 매번 "그 사이 본문이 바뀌어 반영을
    *     취소했습니다"에 걸렸다 — 대기함은 성공해야 비므로 영구 고장이 된다.
    */
   private translationPlanMatches(): boolean {
@@ -3818,7 +3818,7 @@ export class SessionView extends ItemView {
   /**
    * 계획이 어긋났으면 번역 패널을 다시 만든다 — **번역 보기가 숨어 있어도** 한다
    * (원문 보기로 돌아가 이어 쓰는 동안에도 계획은 계속 낡는다).
-   * 계획을 소비하는 경로(위젯 배치 · 집필 변환 수집)는 먼저 이걸 부른다.
+   * 계획을 소비하는 경로(위젯 배치 · 변환 수집)는 먼저 이걸 부른다.
    */
   private ensureTranslationPlan(): void {
     if (this.translationRendering || this.generation) return;
@@ -3870,7 +3870,7 @@ export class SessionView extends ItemView {
       list.push(el); separators.set(key, list);
     }
     const children: HTMLElement[] = [];
-    const oldPending = this.proPendingEl;
+    const oldPending = this.pendingDraftEl;
     this.translationBlocks = [];
 
     // 번역 뷰 전체가 하나의 편집 영역 — 문단을 넘는 드래그 선택이 되고, 편집도
@@ -3889,9 +3889,9 @@ export class SessionView extends ItemView {
       const focus = root.ownerDocument.getSelection()?.focusNode;
       const block = focus ? this.translationBlocks.find(b => b.el.contains(focus)) : undefined;
       if (block) block.edit.text = block.el.textContent ?? block.edit.text;
-      this.restoreMissingProPending();
+      this.restoreMissingPendingDraft();
       this.scheduleTranslationCommit();
-      if (this.bidirectionalWriting()) this.onProPendingInput();
+      if (this.bidirectionalWriting()) this.onPendingDraftInput();
     });
     editEl.addEventListener("blur", () => {
       try { this.flushTranslationEdits(); } catch (err) { new Notice(err instanceof Error ? err.message : String(err)); }
@@ -3942,7 +3942,7 @@ export class SessionView extends ItemView {
       }
       children.push(span);
       // 양방향 번역 — 직접 수정돼 영어판 반영을 기다리는 문단 표시(불변식: active=user-edit).
-      span.toggleClass("ggai-tr-propending-block", this.bidirectionalWriting() && translated && active!.kind === "user-edit");
+      span.toggleClass("ggai-tr-pending-block", this.bidirectionalWriting() && translated && active!.kind === "user-edit");
 
       const block = {
         edit: openTranslationEdit(token, this.translations, baseline),
@@ -3961,11 +3961,11 @@ export class SessionView extends ItemView {
     // (보기 전환·재렌더 같은 "내가 시키지 않은" 순간에 AI 가 도는 원인이었다) —
     // 대기함에 그대로 있다가 이어쓰기를 누를 때 한 번에 반영된다.
     if (this.bidirectionalWriting()) {
-      if (oldPending && oldPending.textContent === this.proPendingDraft) this.proPendingEl = oldPending;
-      else this.renderProPendingRegion(editEl);
-      if (this.proPendingEl) children.push(this.proPendingEl);
+      if (oldPending && oldPending.textContent === this.pendingDraft) this.pendingDraftEl = oldPending;
+      else this.renderPendingDraftRegion(editEl);
+      if (this.pendingDraftEl) children.push(this.pendingDraftEl);
     } else {
-      this.proPendingEl = null;
+      this.pendingDraftEl = null;
     }
     // Reconcile in place. Existing paragraph nodes and the editing host stay connected.
     const wanted = new Set<Node>(children);
@@ -3994,7 +3994,7 @@ export class SessionView extends ItemView {
     const blocks = this.translationBlocks;
     if (blocks.length === 0) return false;
     // 양방향 초고 영역의 유무가 바뀌면 구조가 달라진다 — 전체 재구성.
-    if (this.bidirectionalWriting() !== (this.proPendingEl != null)) return false;
+    if (this.bidirectionalWriting() !== (this.pendingDraftEl != null)) return false;
     // 문단 구성/DOM 이 하나라도 어긋나면 국소 갱신은 안전하지 않다.
     if (!this.translationPlanMatches()) return false;
 
@@ -4015,7 +4015,7 @@ export class SessionView extends ItemView {
       if ((block.el.textContent ?? "") !== block.baseline) continue;
       block.stamp = this.translations ? translationStamp(this.translations, block.hash) : "";
       block.edit = openTranslationEdit(paragraph, this.translations, next);
-      block.el.toggleClass("ggai-tr-propending-block", pending);
+      block.el.toggleClass("ggai-tr-pending-block", pending);
       const assetTags = this.translationAssetTags(next);
       if (next === block.baseline && block.el.dataset.assetSignature === JSON.stringify(assetTags)) continue;
       block.el.empty();
@@ -4060,7 +4060,7 @@ export class SessionView extends ItemView {
     const range = sel.getRangeAt(0);
     if (!edit.contains(range.startContainer)) return null;
     const focused = edit.contains(document.activeElement);
-    const pending = this.proPendingEl;
+    const pending = this.pendingDraftEl;
     if (pending && pending.contains(range.startContainer)) {
       return { focused, draft: this.caretOffsetWithin(pending) };
     }
@@ -4085,7 +4085,7 @@ export class SessionView extends ItemView {
       if (this.translationEditEl) beginEdit(this.translationEditEl);
     }
     if ("draft" in caret) {
-      this.setCaretInProPending(caret.draft);
+      this.setCaretInPendingDraft(caret.draft);
       return;
     }
     const block = this.translationBlocks.find(b => b.el === caret.element)
@@ -4102,7 +4102,7 @@ export class SessionView extends ItemView {
     }
     this.translationBlocks = [];
     this.translationEditEl = null;
-    this.proPendingEl = null;
+    this.pendingDraftEl = null;
   }
 
   /** 편집 영역 입력 → 디바운스 후 바뀐 문단만 커밋. */
@@ -4118,16 +4118,16 @@ export class SessionView extends ItemView {
   }
 
   /** Preserve the local draft/baseline on rejection so callers cannot redraw it away. */
-  private commitProDraft(draft: string): boolean {
-    if (!this.translations || !this.sessionFile || draft === this.proSavedDraft) return false;
+  private commitPendingDraft(draft: string): boolean {
+    if (!this.translations || !this.sessionFile || draft === this.savedDraft) return false;
     const result = this.store.setSessionTranslationDraft(this.sessionFile, this.translations, {
-      expectedDraft: this.proSavedDraft, draft,
+      expectedDraft: this.savedDraft, draft,
     });
     if (!result.ok) {
       new Notice("다른 곳에서 초고가 변경되었거나 세션 연결이 바뀌어 덮어쓰지 않았습니다. 작성 중인 초고를 복사해 보관한 뒤 최신 내용과 비교해 주세요.");
       throw new Error("Translation draft conflict: " + result.reason);
     }
-    this.proSavedDraft = draft;
+    this.savedDraft = draft;
     return result.changed;
   }
 
@@ -4140,30 +4140,30 @@ export class SessionView extends ItemView {
     if (!this.sessionFile || !this.translations) return;
     if (this.translationEditEl) {
       const pending = this.bidirectionalWriting()
-        ? Array.from(this.translationEditEl.querySelectorAll<HTMLElement>(":scope > .ggai-tr-propending")) : [];
+        ? Array.from(this.translationEditEl.querySelectorAll<HTMLElement>(":scope > .ggai-tr-pending")) : [];
       adoptTranslationBoundaryText(this.translationEditEl, [...this.translationBlocks.map(b => b.el), ...pending], isImeComposing());
-      if (pending.length) this.proPendingDraft = this.readProPendingText();
+      if (pending.length) this.pendingDraft = this.readPendingDraftText();
     }
     const edits = this.translationBlocks.filter(b => this.translationEditEl?.contains(b.el));
     for (const b of edits) b.edit.text = b.el.textContent ?? b.edit.text;
     const command = buildTranslationEditCommand(edits.map(b => b.edit), this.bidirectionalWriting());
     if (command.operations.length) command.source = this.translationEditSource;
-    const draftChanged = this.bidirectionalWriting() && this.proPendingDraft !== this.proSavedDraft;
-    if (draftChanged) command.operations.unshift({ type: "draft", expectedDraft: this.proSavedDraft, draft: this.proPendingDraft });
+    const draftChanged = this.bidirectionalWriting() && this.pendingDraft !== this.savedDraft;
+    if (draftChanged) command.operations.unshift({ type: "draft", expectedDraft: this.savedDraft, draft: this.pendingDraft });
     if (!command.operations.length) return;
     this.store.requireTranslationCommand(this.sessionFile, this.translations, command);
     acceptTranslationEdits(edits.map(b => b.edit), this.translations);
     for (const b of edits) { b.baseline = b.edit.baseline; b.stamp = b.edit.stamp; }
-    if (draftChanged) this.proSavedDraft = this.proPendingDraft;
+    if (draftChanged) this.savedDraft = this.pendingDraft;
     {
       void this.saveTranslationsSuppressed();
       this.updateViewToggleBtn();
       // 양방향 — 방금 커밋된 수정 문단을 "반영 대기"로 표시만 한다. 실제 반영은
-      // 이어쓰기를 누를 때(runProConvert) 한 번에.
+      // 이어쓰기를 누를 때(runPendingConvert) 한 번에.
       if (this.bidirectionalWriting()) {
         for (const block of this.translationBlocks) {
-          if (this.isProPendingBlock(block)) {
-            block.el.addClass("ggai-tr-propending-block");
+          if (this.isPendingDraftBlock(block)) {
+            block.el.addClass("ggai-tr-pending-block");
           }
         }
       }
@@ -4173,7 +4173,7 @@ export class SessionView extends ItemView {
   // ─── 양방향 번역 — 대기 문단(pending) 모델 (bidirectionalWriting() 전용) ───
   //
   // 저자는 한국어 보기 본문에서 직접 쓴다/고친다. 아직 영어판에 없는 글은 "대기"로
-  // 표시되고, 손을 멈추면(디바운스) plugin.pro.convertAndSplice 가 영어판에 접합한다.
+  // 표시되고, 이어쓰기·미리보기를 요청할 때 plugin.bidirectional.convertAndSplice 가 영어판에 접합한다.
   // IME 안전 원칙: 커서가 있는 문단/초고 줄은 강제 flush 외엔 건드리지 않고,
   // 변환 중인 구간은 contenteditable=false 로 잠가 경합 자체를 없앤다.
 
@@ -4186,19 +4186,19 @@ export class SessionView extends ItemView {
    * 재렌더가 아니라 span 만 다시 붙이므로(초고 문자열은 뷰가 들고 있다) 문단 편집
    * 상태·커서는 건드리지 않는다.
    */
-  private restoreMissingProPending(): void {
+  private restoreMissingPendingDraft(): void {
     const edit = this.translationEditEl;
     if (!edit || !this.bidirectionalWriting()) return;
-    if (this.proPendingParts().length > 0) return;
+    if (this.pendingDraftParts().length > 0) return;
     if (isImeComposing()) return; // 조합 중 DOM 삽입 금지 (입력 마비 회귀 방지)
-    this.renderProPendingRegion(edit);
+    this.renderPendingDraftRegion(edit);
   }
 
   /** 번역 뷰 끝의 이어쓰기(초고) 영역 — 여기 쓴 한국어가 잠시 후 영어판으로 확정된다. */
-  private renderProPendingRegion(editEl: HTMLElement): void {
-    const pending = editEl.createEl("span", { cls: "ggai-tr-propending" });
-    this.setProPendingContent(pending, this.proPendingDraft, null);
-    this.proPendingEl = pending;
+  private renderPendingDraftRegion(editEl: HTMLElement): void {
+    const pending = editEl.createEl("span", { cls: "ggai-tr-pending" });
+    this.setPendingDraftContent(pending, this.pendingDraft, null);
+    this.pendingDraftEl = pending;
   }
 
   /**
@@ -4208,13 +4208,13 @@ export class SessionView extends ItemView {
    * 물려 두었던 편집/IME 상태가 끊겨 바로 다음 글자(한글은 조합 첫 글자)가 삼켜진다.
    * 재렌더·정리처럼 어차피 DOM 을 새로 만드는 자리에서만 호출한다.
    */
-  private setProPendingContent(
+  private setPendingDraftContent(
     pending: HTMLElement,
     text: string,
     caret: number | null
   ): void {
     pending.setText(text);
-    this.syncProPendingFiller(pending);
+    this.syncPendingDraftFiller(pending);
     if (caret == null) return;
     const sel = document.getSelection();
     if (!sel) return;
@@ -4233,7 +4233,7 @@ export class SessionView extends ItemView {
    * "…\n" + "이어쓴 글" 두 노드). 그래서 "첫 노드 + 영역 offset"으로 계산하면 개행이
    * 엉뚱한 자리에 들어간다. 노드를 합치지 않고(합치면 IME 상태가 끊긴다) 위치만 환산한다.
    */
-  private proPendingCaretTarget(
+  private pendingDraftCaretTarget(
     pending: HTMLElement,
     offset: number
   ): { node: Text; offset: number } {
@@ -4257,7 +4257,7 @@ export class SessionView extends ItemView {
    * 끝 개행은 레이아웃에서 접혀 커서가 다음 줄로 안 내려가므로, 브라우저가 빈 줄에
    * 쓰는 것과 같은 필러를 둔다(`textContent` 에는 안 잡혀 초고를 읽는 값은 그대로).
    */
-  private syncProPendingFiller(pending: HTMLElement): void {
+  private syncPendingDraftFiller(pending: HTMLElement): void {
     const needs = (pending.textContent ?? "").endsWith("\n");
     const last = pending.lastChild;
     const hasFiller = !!last && last.nodeName === "BR";
@@ -4266,10 +4266,10 @@ export class SessionView extends ItemView {
   }
 
   /** 초고 영역 조각들 — 브라우저가 줄바꿈에서 span 을 쪼개면 여러 개가 된다. */
-  private proPendingParts(): HTMLElement[] {
+  private pendingDraftParts(): HTMLElement[] {
     const edit = this.translationEditEl;
-    if (!edit) return this.proPendingEl ? [this.proPendingEl] : [];
-    return Array.from(edit.querySelectorAll<HTMLElement>(".ggai-tr-propending"));
+    if (!edit) return this.pendingDraftEl ? [this.pendingDraftEl] : [];
+    return Array.from(edit.querySelectorAll<HTMLElement>(".ggai-tr-pending"));
   }
 
   /**
@@ -4279,18 +4279,18 @@ export class SessionView extends ItemView {
    * (클래스까지 복제). 첫 조각만 읽던 예전 코드에서는 **둘째 줄부터 쓴 글이
    * 어디에도 저장되지 않고** 다음 재렌더에 통째로 사라졌다.
    */
-  private readProPendingText(): string {
-    const parts = this.proPendingParts();
-    if (parts.length === 0) return this.proPendingDraft;
+  private readPendingDraftText(): string {
+    const parts = this.pendingDraftParts();
+    if (parts.length === 0) return this.pendingDraft;
     return parts.map((p) => p.textContent ?? "").join("\n");
   }
 
   /** 쪼개진 조각을 한 span + 진짜 개행으로 되돌린다 (커서 유지, 붙여넣기 대비). */
-  private normalizeProPending(): void {
-    const parts = this.proPendingParts();
+  private normalizePendingDraft(): void {
+    const parts = this.pendingDraftParts();
     if (parts.length <= 1) return;
     // 조합 중에는 DOM 을 재구성하지 않는다 (한글 입력 마비 회귀금지) — 읽는 값은
-    // readProPendingText 가 이미 조각을 합쳐 주므로 정리는 조합이 끝난 뒤로 미룬다.
+    // readPendingDraftText 가 이미 조각을 합쳐 주므로 정리는 조합이 끝난 뒤로 미룬다.
     if (isImeComposing()) return;
     const text = parts.map((p) => p.textContent ?? "").join("\n");
     let caret: number | null = null;
@@ -4303,8 +4303,8 @@ export class SessionView extends ItemView {
       acc += (part.textContent ?? "").length + 1; // + 조각 사이 개행
     }
     for (let i = 1; i < parts.length; i++) parts[i].remove();
-    this.proPendingEl = parts[0];
-    this.setProPendingContent(parts[0], text, caret);
+    this.pendingDraftEl = parts[0];
+    this.setPendingDraftContent(parts[0], text, caret);
   }
 
   /**
@@ -4322,14 +4322,14 @@ export class SessionView extends ItemView {
     if (!edit || !sel || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
     if (!edit.contains(range.commonAncestorContainer)) return;
-    const pending = this.bidirectionalWriting() ? this.proPendingEl : null;
+    const pending = this.bidirectionalWriting() ? this.pendingDraftEl : null;
 
     // 초고 영역 안 → 커서 자리에. 마지막 문단 끝(초고 바로 앞) → 초고 머리에
     // (본문 끝에서 줄을 바꾸면 새 줄은 초고에서 쓰는 것이다).
     if (pending && pending.contains(range.startContainer)) {
       e.preventDefault();
       range.deleteContents();
-      this.insertProPendingNewline(sel, {
+      this.insertPendingDraftNewline(sel, {
         node: range.startContainer,
         offset: range.startOffset,
       });
@@ -4337,11 +4337,11 @@ export class SessionView extends ItemView {
     }
     if (
       pending &&
-      (this.caretAtProPendingStart(range, pending) ||
-        this.caretAtParagraphEnd(range, this.paragraphBeforeProPending()))
+      (this.caretAtPendingDraftStart(range, pending) ||
+        this.caretAtParagraphEnd(range, this.paragraphBeforePendingDraft()))
     ) {
       e.preventDefault();
-      this.insertProPendingNewline(sel, null);
+      this.insertPendingDraftNewline(sel, null);
       return;
     }
 
@@ -4367,16 +4367,16 @@ export class SessionView extends ItemView {
    * 삼켜진다**(한글은 조합 첫 글자). 커서도 removeAllRanges 로 잠깐 비우지 않고
    * collapse 로 바로 옮긴다 — 선택이 비는 순간에도 조합이 깨진다.
    */
-  private insertProPendingNewline(
+  private insertPendingDraftNewline(
     sel: Selection,
     at: { node: Node; offset: number } | null
   ): void {
-    const pending = this.proPendingEl;
+    const pending = this.pendingDraftEl;
     if (!pending) return;
     const target =
       at && at.node.nodeType === Node.TEXT_NODE
         ? { node: at.node as Text, offset: at.offset }
-        : this.proPendingCaretTarget(
+        : this.pendingDraftCaretTarget(
             pending,
             at ? this.caretOffsetWithin(pending) : 0
           );
@@ -4384,11 +4384,11 @@ export class SessionView extends ItemView {
     sel.collapse(target.node, target.offset + 1);
     // 끝 개행은 줄이 안 생겨 커서가 제자리처럼 보인다 — 필러를 둔다(이어 쓰기
     // 시작하면 브라우저가 스스로 치운다, 실측).
-    this.syncProPendingFiller(pending);
+    this.syncPendingDraftFiller(pending);
     // beforeinput 을 막았으므로 input 이벤트가 안 온다 — 평소 타이핑과 같은 뒷처리를
     // 여기서 직접 한다(초고 저장 디바운스 + 변환 예약).
     this.scheduleTranslationCommit();
-    this.onProPendingInput();
+    this.onPendingDraftInput();
   }
 
   /**
@@ -4403,28 +4403,28 @@ export class SessionView extends ItemView {
    *
    * @returns 우리가 처리했으면 true (호출자는 더 진행하지 않는다).
    */
-  private handleProPendingBoundaryDelete(e: Event, range: Range): boolean {
-    const pending = this.proPendingEl;
+  private handlePendingDraftBoundaryDelete(e: Event, range: Range): boolean {
+    const pending = this.pendingDraftEl;
     if (!pending || !this.bidirectionalWriting()) return false;
     if (!range.collapsed) return false; // 선택 삭제는 구조 삭제 경로가 맡는다
     const backward = deleteIsBackward(e);
     if (backward == null) return false;
-    const paraBefore = this.paragraphBeforeProPending();
+    const paraBefore = this.paragraphBeforePendingDraft();
 
     if (backward) {
-      if (!this.caretAtProPendingStart(range, pending)) return false;
+      if (!this.caretAtPendingDraftStart(range, pending)) return false;
       e.preventDefault();
       if (paraBefore) this.deleteLastCharOfBlock(paraBefore.el);
       return true;
     }
     if (
-      !this.caretAtProPendingStart(range, pending) &&
+      !this.caretAtPendingDraftStart(range, pending) &&
       !this.caretAtParagraphEnd(range, paraBefore)
     ) {
       return false;
     }
     e.preventDefault();
-    this.deleteFirstCharOfProPending();
+    this.deleteFirstCharOfPendingDraft();
     return true;
   }
 
@@ -4432,7 +4432,7 @@ export class SessionView extends ItemView {
    * 초고 바로 앞 문단 — 본문이 개행으로 끝나면 사이에 구분자(구조)가 있으므로 null
    * (경계에서의 한 글자 삭제 대상은 문단 글자뿐, 구조는 건드리지 않는다).
    */
-  private paragraphBeforeProPending(): TranslationBlock | null {
+  private paragraphBeforePendingDraft(): TranslationBlock | null {
     if (/\n$/.test(this.baselineText)) return null;
     return this.translationBlocks[this.translationBlocks.length - 1] ?? null;
   }
@@ -4452,7 +4452,7 @@ export class SessionView extends ItemView {
    * 빈 초고를 클릭하면 커서가 span 안이 아니라 편집 영역 레벨(초고 앞/뒤 인덱스)에
    * 놓이기도 한다 — 실측: 그 자리에서의 Backspace 가 초고 span 을 통째로 지웠다.
    */
-  private caretAtProPendingStart(range: Range, pending: HTMLElement): boolean {
+  private caretAtPendingDraftStart(range: Range, pending: HTMLElement): boolean {
     if (pending.contains(range.startContainer)) {
       return this.caretOffsetWithin(pending) === 0;
     }
@@ -4480,26 +4480,26 @@ export class SessionView extends ItemView {
   }
 
   /** 초고 첫 글자 삭제 (마지막 문단 끝 Delete 대행) — 초고 영역은 그대로 살려 둔다. */
-  private deleteFirstCharOfProPending(): void {
-    const pending = this.proPendingEl;
+  private deleteFirstCharOfPendingDraft(): void {
+    const pending = this.pendingDraftEl;
     if (!pending) return;
     const node = Array.from(pending.childNodes).find(
       (n) => n.nodeType === Node.TEXT_NODE && (n as Text).length > 0
     ) as Text | undefined;
     if (!node) return; // 초고가 비었으면 지울 것이 없다 (영역만 지킨다)
     node.deleteData(0, leadingCharLength(node.data));
-    this.syncProPendingFiller(pending);
+    this.syncPendingDraftFiller(pending);
     this.scheduleTranslationCommit();
-    this.onProPendingInput();
+    this.onPendingDraftInput();
   }
 
   /** editEl input 위임 — 초고 영역 텍스트 변화를 draft 에 반영하고 변환을 예약. */
-  private onProPendingInput(): void {
-    if (!this.proPendingEl) return;
-    this.normalizeProPending();
-    const text = this.readProPendingText();
+  private onPendingDraftInput(): void {
+    if (!this.pendingDraftEl) return;
+    this.normalizePendingDraft();
+    const text = this.readPendingDraftText();
     // 반영은 예약하지 않는다 — 초고는 대기함에만 쌓이고, 이어쓰기 때 한 번에 나간다.
-    this.proPendingDraft = text;
+    this.pendingDraft = text;
   }
 
   /**
@@ -4508,7 +4508,7 @@ export class SessionView extends ItemView {
    * user-edit)은 폴백 추론으로 계속 잡는다. 반영이 성공하면 대기함에서 빠지고
    * 새 영어 해시의 active 는 authored 가 되므로 자동으로 대기에서 벗어난다.
    */
-  private isProPendingBlock(block: { hash: string }): boolean {
+  private isPendingDraftBlock(block: { hash: string }): boolean {
     const queued = getPendingReflection(
       this.translations?.pendingReflections,
       block.hash
@@ -4541,15 +4541,15 @@ export class SessionView extends ItemView {
    * 이번에 원고에 반영할 연산 수집 — 대기 중인 것 전부(수정 문단 + 초고 전체).
    * 생성 직전에만 호출되므로 "쓰다 만 줄"을 가릴 이유가 없다(쓰던 것까지 다 반영).
    */
-  private collectProOps(): {
-    ops: ProSpliceOp[];
+  private collectConvertOps(): {
+    ops: SpliceOp[];
     blockEls: HTMLElement[];
     tailPrefix: string;
   } {
-    const ops: ProSpliceOp[] = [];
+    const ops: SpliceOp[] = [];
     const blockEls: HTMLElement[] = [];
     for (const block of this.translationBlocks) {
-      if (!this.isProPendingBlock(block)) continue;
+      if (!this.isPendingDraftBlock(block)) continue;
       // 한국어 원문은 대기함이 1순위 (파일 실체), 폴백은 active user-edit variant.
       const queued = getPendingReflection(
         this.translations!.pendingReflections,
@@ -4567,7 +4567,7 @@ export class SessionView extends ItemView {
       blockEls.push(block.el);
     }
     let tailPrefix = "";
-    const draft = this.readProPendingText();
+    const draft = this.readPendingDraftText();
     if (draft.trim() !== "") {
       tailPrefix = draft;
       ops.push({
@@ -4584,22 +4584,22 @@ export class SessionView extends ItemView {
    * 초고 프리픽스는 **잠그지 않고** 문자열만 기억한다 — 잠그면 변환이 끝날 때까지
    * 초고 영역에 커서를 놓을 자리가 없어져 타이핑이 앞 문단으로 새어 들어갔다.
    */
-  private lockProOps(blockEls: HTMLElement[], tailPrefix: string): void {
+  private lockConvertOps(blockEls: HTMLElement[], tailPrefix: string): void {
     for (const el of blockEls) {
       el.setAttr("contenteditable", "false");
-      el.addClass("is-pro-converting");
-      this.proLockedBlockEls.push(el);
+      el.addClass("is-converting");
+      this.lockedBlockEls.push(el);
     }
-    this.proInFlightTailPrefix = tailPrefix;
+    this.inFlightTailPrefix = tailPrefix;
   }
 
-  private unlockProOps(): void {
-    for (const el of this.proLockedBlockEls) {
+  private unlockConvertOps(): void {
+    for (const el of this.lockedBlockEls) {
       el.removeAttribute("contenteditable");
-      el.removeClass("is-pro-converting");
+      el.removeClass("is-converting");
     }
-    this.proLockedBlockEls = [];
-    this.proInFlightTailPrefix = "";
+    this.lockedBlockEls = [];
+    this.inFlightTailPrefix = "";
   }
 
   /**
@@ -4611,9 +4611,9 @@ export class SessionView extends ItemView {
    * 모르겠고 오류 같다"(2026-08-01 사용자 제보). 쓰는 동안엔 아무것도 안 하고,
    * 이어쓰기를 누를 때 한 번에 반영한다(잘못 쓴 문장으로 요청이 새어 나가지도 않는다).
    */
-  private async runProConvert(): Promise<boolean> {
+  private async runPendingConvert(): Promise<boolean> {
     if (!this.bidirectionalWriting() || !this.session || !this.sessionFile) return true;
-    if (this.proConvertPromise) await this.proConvertPromise;
+    if (this.convertPromise) await this.convertPromise;
     // 생성 중엔 본문 소유권이 생성 플로우에 있다 — 반영은 다음 요청 때로.
     if (this.generation) return false;
     // DOM 편집을 variant 로 확정해야 수집 재료(active variant)가 최신이 된다.
@@ -4621,39 +4621,39 @@ export class SessionView extends ItemView {
     // op 의 구간(from/to/expect)은 번역 계획에서 나온다 — 계획이 본문보다 낡아 있으면
     // 반영이 "그 사이 본문이 바뀌어 취소"로 매번 튕겨 이어쓰기가 영영 막힌다.
     this.ensureTranslationPlan();
-    const { ops, blockEls, tailPrefix } = this.collectProOps();
+    const { ops, blockEls, tailPrefix } = this.collectConvertOps();
     if (ops.length === 0) return true;
-    const run = this.performProConvert(ops, blockEls, tailPrefix);
-    this.proConvertPromise = run;
+    const run = this.performPendingConvert(ops, blockEls, tailPrefix);
+    this.convertPromise = run;
     return await run.finally(() => {
-      this.proConvertPromise = null;
+      this.convertPromise = null;
     });
   }
 
-  private async performProConvert(
-    ops: ProSpliceOp[],
+  private async performPendingConvert(
+    ops: SpliceOp[],
     blockEls: HTMLElement[],
     tailPrefix: string
   ): Promise<boolean> {
     if (!this.session || !this.sessionFile) return false;
-    this.lockProOps(blockEls, tailPrefix);
+    this.lockConvertOps(blockEls, tailPrefix);
     try {
-      const r = await this.plugin.pro.convertAndSplice(this.sessionFile, ops, {
+      const r = await this.plugin.bidirectional.convertAndSplice(this.sessionFile, ops, {
         origin: this.storeOrigin,
         beforeCommit: () => new Promise<void>((resolve, reject) => runWhenImeIdle(() => {
-          try { this.onProPendingInput(); this.flushTranslationEdits(); resolve(); } catch (err) { reject(err); }
+          try { this.onPendingDraftInput(); this.flushTranslationEdits(); resolve(); } catch (err) { reject(err); }
         })),
-        onAccepted: draft => this.applyProConversionResult(draft),
+        onAccepted: draft => this.applyConversionResult(draft),
       });
       if (!r.ok) {
-        this.unlockProOps();
+        this.unlockConvertOps();
         // 취소도 알린다 — 이 경로는 우리가 취소 신호를 준 적이 없으므로 사실상
         // Core 의 요청 시간 초과다. 조용히 넘기면 이어쓰기까지 함께 멈춘 이유가
         // 화면에도 로그에도 남지 않는다.
         new Notice(
           r.cancelled
-            ? "집필 변환이 중단됐습니다(요청 시간 초과/취소) — 초고는 대기 상태로 남아 있습니다."
-            : "집필 변환 실패: " +
+            ? "양방향 변환이 중단됐습니다(요청 시간 초과/취소) — 초고는 대기 상태로 남아 있습니다."
+            : "양방향 변환 실패: " +
               (r.errors[0] ?? "알 수 없는 오류") +
               " — 초고는 대기 상태로 남아 있습니다."
         );
@@ -4661,9 +4661,9 @@ export class SessionView extends ItemView {
       }
       return true;
     } catch (err) {
-      this.unlockProOps();
+      this.unlockConvertOps();
       new Notice(
-        "집필 변환 실패: " + (err instanceof Error ? err.message : String(err))
+        "양방향 변환 실패: " + (err instanceof Error ? err.message : String(err))
       );
       return false;
     }
@@ -4674,15 +4674,15 @@ export class SessionView extends ItemView {
    * (origin = 이 뷰라 외부 이벤트로는 안 돌아온다). 여기서 baseline 재계산 + 재렌더
    * + 남은 초고/커서 복원까지 마친다 (afterLeafChange 의 로컬 재구성 패턴).
    */
-  private applyProConversionResult(draftAfter?: string): void {
+  private applyConversionResult(draftAfter?: string): void {
     if (!this.session) return;
     // 남은 초고와 커서 위치 회수 — 변환에 실려 간 프리픽스만 덜어낸다. 변환 중에도
     // 초고 영역은 편집 가능하므로(잠그지 않는다) 그 사이 이어 쓴 꼬리가 그대로 남는다.
     // 프리픽스가 그대로 붙어 있지 않으면(그 구간을 직접 고쳤다) 덜어내지 않는다 —
     // 반영된 내용이 사라지는 것보다 한 번 더 보이는 쪽이 복구 가능하다.
-    const pending = this.proPendingEl;
-    const prefix = this.proInFlightTailPrefix;
-    const full = this.readProPendingText();
+    const pending = this.pendingDraftEl;
+    const prefix = this.inFlightTailPrefix;
+    const full = this.readPendingDraftText();
     const consumed = full.startsWith(prefix) ? prefix.length : 0;
     let remainder = full.slice(consumed);
     let caretInRemainder: number | null = null;
@@ -4693,19 +4693,19 @@ export class SessionView extends ItemView {
     if (consumed > 0) remainder = remainder.replace(/^\n+/, "");
     // A clean local buffer adopts the accepted remainder (which may include another window\'s suffix).
     // Never rewrite that newer shared draft with the old local copy after a successful conversion.
-    if (draftAfter !== undefined && full === this.proSavedDraft) remainder = draftAfter;
-    this.proPendingDraft = remainder;
+    if (draftAfter !== undefined && full === this.savedDraft) remainder = draftAfter;
+    this.pendingDraft = remainder;
     // Rebuild flushes the live editor before reconciling its blocks. Publish the
     // accepted remainder to that editor first, or it saves the consumed prefix again.
     // beforeCommit has settled IME; this is conversion completion, not typing.
-    if (pending && full !== remainder) this.setProPendingContent(pending, remainder, caretInRemainder);
+    if (pending && full !== remainder) this.setPendingDraftContent(pending, remainder, caretInRemainder);
     // 대기함의 초고도 남은 분량으로 맞춘다 (서비스가 소비 프리픽스를 잘랐지만,
     // 변환 중 이어 쓴 꼬리는 뷰만 안다). 저장은 다음 flush 가 맡는다.
     if (this.translations && draftAfter !== undefined) {
-      this.proSavedDraft = draftAfter;
-      if (this.commitProDraft(remainder)) void this.saveTranslationsSuppressed();
+      this.savedDraft = draftAfter;
+      if (this.commitPendingDraft(remainder)) void this.saveTranslationsSuppressed();
     }
-    this.unlockProOps();
+    this.unlockConvertOps();
 
     this.baselineSpans = this.store.getSessionSpans(this.session);
     this.baselineText = spansToText(this.baselineSpans);
@@ -4724,7 +4724,7 @@ export class SessionView extends ItemView {
     this.suppressEvents = false;
     if (this.translationViewActive || this.outputMode === "split-h") {
       this.renderTranslationBlocks();
-      if (caretInRemainder != null) this.setCaretInProPending(caretInRemainder);
+      if (caretInRemainder != null) this.setCaretInPendingDraft(caretInRemainder);
     }
     this.updateToolbar();
     this.updateViewToggleBtn();
@@ -4804,12 +4804,12 @@ export class SessionView extends ItemView {
     const range = sel.getRangeAt(0);
     if (!this.translationEditEl?.contains(range.commonAncestorContainer)) return;
     // 초고 영역 경계를 넘는 한 글자 삭제는 우리가 처리한다 (아래 주석 참조).
-    if (this.handleProPendingBoundaryDelete(e, range)) return;
+    if (this.handlePendingDraftBoundaryDelete(e, range)) return;
     if (sel.isCollapsed) return;
 
     const hit = this.translationBlocks.filter((b) => range.intersectsNode(b.el));
     const pendingHit =
-      !!this.proPendingEl && range.intersectsNode(this.proPendingEl);
+      !!this.pendingDraftEl && range.intersectsNode(this.pendingDraftEl);
     if (
       hit.length === 0 ||
       (hit.length === 1 &&
@@ -4853,14 +4853,14 @@ export class SessionView extends ItemView {
     // 원문 명령이 거절되면 번역·초고도 그대로 둔다. 승인 전에는 변경을 모으기만 한다.
     const translationOps: TranslationOperation[] = [];
     const partialTexts = new Map<TranslationBlock, string>();
-    let nextDraft = this.proPendingDraft;
+    let nextDraft = this.pendingDraft;
     let sourceCommand: import("../session/edit-command").SessionEditCommand | undefined;
     // 초고 영역 — 선택에 걸친 부분을 초고에서 잘라낸다.
-    if (pendingHit && this.proPendingEl) {
-      const draft = this.proPendingEl.textContent ?? this.proPendingDraft;
-      const { start, end } = this.selectionOffsetsWithin(range, this.proPendingEl);
+    if (pendingHit && this.pendingDraftEl) {
+      const draft = this.pendingDraftEl.textContent ?? this.pendingDraft;
+      const { start, end } = this.selectionOffsetsWithin(range, this.pendingDraftEl);
       nextDraft = draft.slice(0, start) + draft.slice(end);
-      translationOps.push({ type: "draft", expectedDraft: this.proSavedDraft, draft: nextDraft });
+      translationOps.push({ type: "draft", expectedDraft: this.savedDraft, draft: nextDraft });
     }
 
     // 문단 분류: 전부 선택 = 구조 삭제 / 부분 선택(양끝) = 한국어 수정본으로.
@@ -4941,8 +4941,8 @@ export class SessionView extends ItemView {
       new Notice("원문이나 번역이 변경되어 삭제를 취소했습니다. 작성 중인 내용은 유지합니다.");
       return;
     }
-    this.proPendingDraft = nextDraft;
-    if (pendingHit) this.proSavedDraft = nextDraft;
+    this.pendingDraft = nextDraft;
+    if (pendingHit) this.savedDraft = nextDraft;
     // Rebuild must not recommit stale DOM after the accepted structural transaction.
     for (const b of hit) {
       const partial = partialTexts.get(b);
@@ -4967,7 +4967,7 @@ export class SessionView extends ItemView {
     this.suppressEvents = false;
     if (this.translationViewActive || this.outputMode === "split-h") {
       this.renderTranslationBlocks();
-      this.setCaretAfterProDelete(caretOffset, caretInBlock);
+      this.setCaretAfterPendingDraftDelete(caretOffset, caretInBlock);
     }
     this.updateToolbar();
     this.updateViewToggleBtn();
@@ -4980,7 +4980,7 @@ export class SessionView extends ItemView {
    * 부분 삭제인데도 문단 머리로 보내면 "끝을 지웠더니 커서가 위로 튀어 올라 붙는다"가
    * 된다 — 잘라낸 자리는 문단 머리가 아니라 지운 지점이다.
    */
-  private setCaretAfterProDelete(
+  private setCaretAfterPendingDraftDelete(
     rawOffset: number,
     caretInBlock: { hash: string; offset: number } | null
   ): void {
@@ -4995,7 +4995,7 @@ export class SessionView extends ItemView {
       this.translationBlocks.find(
         (b) => b.offset + b.source.length > rawOffset
       ) ?? null;
-    const el = target?.el ?? this.proPendingEl;
+    const el = target?.el ?? this.pendingDraftEl;
     if (el) this.setCaretWithin(el, 0);
   }
 
@@ -5026,8 +5026,8 @@ export class SessionView extends ItemView {
   }
 
   /** 재렌더된 초고 영역 안으로 커서 복원 (이어 쓰던 흐름 유지). */
-  private setCaretInProPending(offset: number): void {
-    const pending = this.proPendingEl;
+  private setCaretInPendingDraft(offset: number): void {
+    const pending = this.pendingDraftEl;
     if (!pending) return;
     const sel = window.getSelection();
     if (!sel) return;

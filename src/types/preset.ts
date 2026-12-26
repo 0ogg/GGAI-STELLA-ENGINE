@@ -45,7 +45,7 @@ export interface MediaPromptLibrary {
   phoneVision?: MediaPromptItem[];
   /** 작가노트 전용 프레이밍 프롬프트 — 작가노트를 {{MAIN}} 자리에 감싼다. */
   authorNote?: MediaPromptItem[];
-  /** 양방향 번역 — 한국어 입력을 영어판 문체를 이어받은 영어 문단으로 변환. */
+  /** 저장 이름 — 옛 이름을 호환 때문에 유지. 뜻은 양방향 번역의 변환 프롬프트(한국어 입력 → 영어판 문체의 영어 문단). */
   proConvert?: MediaPromptItem[];
   /** 양방향 번역 — 문단 쌍에서 번역 용어(고유명사 표기/말투) 자동 수집. */
   translationGlossary?: MediaPromptItem[];
@@ -213,8 +213,8 @@ export interface StellaPreset {
  * 양방향 번역의 한→영 변환·용어집 수집 설정.
  * 번역 패널에서 '양방향 번역'을 켰을 때 노출·편집된다.
  */
-export interface ProActiveSettings {
-  /** 집필 변환 모델 프로필. 미지정 시 기본 생성 프로필. */
+export interface BidirectionalConvertSettings {
+  /** 변환 모델 프로필. 미지정 시 기본 생성 프로필. */
   modelProfileId?: string;
   /** proConvert 버킷 프롬프트 id. 미지정 시 기본 프롬프트. */
   promptId?: string;
@@ -249,8 +249,8 @@ export interface ActiveSettings {
   lorebookPlus?: LorebookPlusActiveSettings;
   /** 빠른 답장(QR) — 이 세션에서 켜 둔 세트. */
   quickReply?: QuickReplyActiveSettings;
-  /** 양방향 번역의 한→영 변환·용어집 수집 설정. */
-  pro?: ProActiveSettings;
+  /** 저장 이름 — 옛 이름을 호환 때문에 유지. 뜻은 양방향 번역의 변환 설정. */
+  pro?: BidirectionalConvertSettings;
   /** NAI 형식으로 보내기 — 텍스트 컴플리션 전송 시 역할 토큰으로 감싼다. */
   naiFormat?: boolean;
   /** 이어쓰기 이음새 보정 (챗 모델) — 마지막 문장 반복을 유도한 뒤 응답에서 제거. */

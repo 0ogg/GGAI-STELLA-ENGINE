@@ -31,7 +31,7 @@ export interface TranslationDocument {
  * Read-only linked translation projection shared by novel and chat.
  * Tokenization owns context-sensitive/legacy keys. Callers slicing messages must seed
  * tokenizeParagraphs with the preceding source paragraph. Repeated keys stay distinct.
- * Variants, undo/redo, pending reflections and PRO drafts are never rewritten or consumed.
+ * Variants, undo/redo, pending reflections and pending drafts are never rewritten or consumed.
  * This snapshot is not a persistence document or permission to apply a future edit.
  */
 export function projectTranslationDocument(

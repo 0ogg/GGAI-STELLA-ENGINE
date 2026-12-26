@@ -110,7 +110,7 @@ export function createChecks(app: any, engine: any, PluginBase: any, checkpoint:
         await engine.store.saveSession(novel, session, { kinds: ["settings"] });
         check((await c.translate((await c.translations()).version, { operations: [{ type: "display", mode: "translation" }] })).ok, "번역 표시 실패");
         await engine.openStellaSession(novel); await pause();
-        const leaf = leafFor(novel), pending = leaf.view.contentEl.querySelector(".ggai-tr-propending");
+        const leaf = leafFor(novel), pending = leaf.view.contentEl.querySelector(".ggai-tr-pending");
         check(pending, "양방향 초고 입력칸 없음");
         const draft = "저녁이 되어 여행자는 지도를 접고 방을 나섰다. 양방향 원고 반영 검증.";
         pending.textContent = draft;

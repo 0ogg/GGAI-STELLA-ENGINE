@@ -1,5 +1,5 @@
 /**
- * ProGlossaryService — 양방향 번역의 번역 용어집 자동 수집.
+ * TranslationGlossaryService — 양방향 번역의 번역 용어집 자동 수집.
  *
  * 원천 데이터 = 저자가 승인한 문단 짝(authored: 내 한국어 ↔ 영어판). 미스캔 짝이
  * 주기만큼 쌓이면 모델에게 보내 "영↔한 표기 대응, 말투 특징" 항목을 JSON 으로 받아
@@ -7,7 +7,7 @@
  * 목록/파싱/중복 제거는 util/lorebook-auto-gen 재사용).
  *
  * 용어집 로어북은 생성 시 시나리오의 translationLorebookIds 에도 등록되므로, 번역과
- * 집필 변환(둘 다 번역 로어북 공유)에 별도 배선 없이 자동 합류한다 (스펙 §8).
+ * 변환(둘 다 번역 로어북 공유)에 별도 배선 없이 자동 합류한다 (양방향 번역 스펙.md §5).
  * 실패는 scanAt 을 남기지 않아 다음 기회에 같은 짝을 다시 시도한다.
  */
 
@@ -28,7 +28,7 @@ import {
   mergeLorebookIds,
 } from "../util/media-lorebook";
 import { isBidirectionalActive } from "../util/extension-gates";
-import { collectUnscannedAuthoredPairs } from "../util/pro-convert";
+import { collectUnscannedAuthoredPairs } from "../util/bidirectional-convert";
 import { uuidv4 } from "../util/uuid";
 
 /** 스캔 주기 기본값 — 미스캔 authored 짝 수. */
@@ -44,20 +44,20 @@ export interface GlossaryScanResult {
   errors: string[];
 }
 
-export class ProGlossaryService {
+export class TranslationGlossaryService {
   constructor(private plugin: StellaEnginePlugin) {}
 
   /** 세션별 실행 중 가드 — 자동/수동 동시 실행 방지. */
   private busy = new Set<string>();
 
   /**
-   * 자동 트리거 — 집필 변환 성공 직후 호출된다. 켜져 있고 미스캔 짝이 주기 이상일
+   * 자동 트리거 — 변환 성공 직후 호출된다. 켜져 있고 미스캔 짝이 주기 이상일
    * 때만 실행 (상한에 걸려 남은 분이 있으면 주기 미달이어도 이어서 처리).
    */
   async scanIfNeeded(sessionFile: string): Promise<GlossaryScanResult> {
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    const pro = settings.pro ?? {};
-    if (pro.glossaryEnabled === false) return skip();
+    const convertSettings = settings.pro ?? {};
+    if (convertSettings.glossaryEnabled === false) return skip();
     // 양방향 번역을 지금 쓰는 세션에서만 자동 수집.
     if (!isBidirectionalActive(this.plugin, settings)) return skip();
     const session = await this.plugin.store.getSession(sessionFile);
@@ -69,7 +69,7 @@ export class ProGlossaryService {
       session.meta.glossaryScanAt ?? 0,
       GLOSSARY_MAX_PAIRS
     );
-    const interval = Math.max(1, pro.glossaryInterval ?? DEFAULT_GLOSSARY_INTERVAL);
+    const interval = Math.max(1, convertSettings.glossaryInterval ?? DEFAULT_GLOSSARY_INTERVAL);
     if (scan.pairs.length < interval && scan.remaining === 0) return skip();
     return this.scan(sessionFile);
   }
@@ -87,15 +87,15 @@ export class ProGlossaryService {
     if (!session) return fail("세션을 불러올 수 없습니다.");
 
     const settings = await this.plugin.resolveActiveSettings(sessionFile);
-    const pro = settings.pro ?? {};
+    const convertSettings = settings.pro ?? {};
     const promptItem = resolveMediaPrompt(
       "translationGlossary",
-      pro.glossaryPromptId,
+      convertSettings.glossaryPromptId,
       this.plugin.data.mediaPrompts
     );
     if (!promptItem) return fail("용어집 프롬프트가 선택되어 있지 않습니다.");
     const profile =
-      this.plugin.ai.getProfileById(pro.glossaryModelProfileId) ??
+      this.plugin.ai.getProfileById(convertSettings.glossaryModelProfileId) ??
       this.plugin.ai.getDefaultGenerationProfile();
     if (!profile) return fail("용어집 수집에 사용할 모델 프로필이 없습니다.");
 

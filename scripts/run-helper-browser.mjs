@@ -16,7 +16,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 try {
   await build({ entryPoints: ["tests/helper-browser.ts"], bundle: true, platform: "browser", format: "iife", target: "es2020", minify: true, outfile: path.join(dir, "test.js") });
   const script = await readFile(path.join(dir, "test.js"), "utf8");
-  const imageStyles = [...(await readFile("styles.css", "utf8")).matchAll(/\.(?:ggai-chat-message-images|ggai-session-images|ggai-tr-paragraph \.ggai-rendered-asset-tag|ggai-inline-illustration|ggai-speaker-label|ggai-note-block|ggai-ai-start-marker|ggai-tr-edit|ggai-tr-sep|ggai-tr-propending)[^{]*\{[^}]*\}/g)]
+  const imageStyles = [...(await readFile("styles.css", "utf8")).matchAll(/\.(?:ggai-chat-message-images|ggai-session-images|ggai-tr-paragraph \.ggai-rendered-asset-tag|ggai-inline-illustration|ggai-speaker-label|ggai-note-block|ggai-ai-start-marker|ggai-tr-edit|ggai-tr-sep|ggai-tr-pending)[^{]*\{[^}]*\}/g)]
     .map(match => match[0]).join("\n");
   // Exercise the real view methods, substituting only Obsidian/service boundaries.
   const source = await readFile("src/views/chat-session-view.ts", "utf8");
@@ -39,7 +39,7 @@ try {
     return new class { ${imageMethod} };
   };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
   const translationNames = new Set(["renderTranslationBlocks", "rebuildTranslationPanel", "syncTranslationBlocks", "translationPlanMatches", "baselineParagraphPlan",
-    "renderProPendingRegion", "setProPendingContent", "syncProPendingFiller", "proPendingParts", "captureTranslationCaret", "restoreTranslationCaret", "caretOffsetWithin", "setCaretWithin", "flushTranslationEdits", "scheduleTranslationCommit", "translationAssetTags", "appendTranslationText"]);
+    "renderPendingDraftRegion", "setPendingDraftContent", "syncPendingDraftFiller", "pendingDraftParts", "captureTranslationCaret", "restoreTranslationCaret", "caretOffsetWithin", "setCaretWithin", "flushTranslationEdits", "scheduleTranslationCommit", "translationAssetTags", "appendTranslationText"]);
   const translationMethods = novelClass.members.filter(m => m.name && translationNames.has(m.name.getText(novelAst))).map(m => m.getText(novelAst)).join("\n");
   probe += ts.transpileModule(`window.createTranslationProbe = (deps) => {
     const {projectTranslationDocument, openTranslationEdit, buildTranslationEditCommand, acceptTranslationEdits, translationStamp,

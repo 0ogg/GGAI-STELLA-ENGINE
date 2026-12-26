@@ -39,8 +39,8 @@ import { createExtensionRegexApplier } from "../util/session-regex";
 import {
   collectStylePairs,
   formatStylePairs,
-  PRO_STYLE_PAIRS_DEFAULT,
-} from "../util/pro-convert";
+  STYLE_PAIRS_DEFAULT,
+} from "../util/bidirectional-convert";
 import type { MediaPromptItem } from "../types/preset";
 import type { SessionTranslations, TranslationUndoItem } from "../types/media";
 
@@ -212,7 +212,7 @@ export class TranslationService {
       profile,
       books,
       retry: translation.retryOnFormatError === true,
-      stylePairsMax: settings.pro?.stylePairs ?? PRO_STYLE_PAIRS_DEFAULT,
+      stylePairsMax: settings.pro?.stylePairs ?? STYLE_PAIRS_DEFAULT,
       contextSets: translation.contextSets ?? TRANSLATION_CONTEXT_SETS_DEFAULT,
     };
   }

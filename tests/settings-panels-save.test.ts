@@ -25,7 +25,7 @@ const fakes: Record<string, any> = {
   "setting-controls": { renderEnableToggle: record, renderNumberRow: record, renderOptionGrid: record, renderTextRow: record,
     renderTextAreaRow: record, renderSliderRow: record, renderCollapsibleShell: () => ({ body: el(), setCollapsed() {} }) },
   "media-prompt-panel": { renderMediaModelPicker: record, renderMediaPromptPicker: record, renderMediaLorebookPicker: record },
-  "summary-manager-modal": {}, "remote-star": {}, "preset-section": {}, "model-actions": {}, "pro-glossary-service": {}, "pro-service": {},
+  "summary-manager-modal": {}, "remote-star": {}, "preset-section": {}, "model-actions": {}, "translation-glossary-service": {}, "bidirectional-service": {},
 };
 function el(): any {
   return { createDiv: () => el(), createEl: () => el(), createSpan: () => el(), addEventListener() {}, empty() {}, setText() {} };

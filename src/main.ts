@@ -25,7 +25,7 @@ import {
   type ProactiveScheduleEntry,
 } from "./services/proactive-service";
 import { PhoneService } from "./services/phone-service";
-import { ProService } from "./services/pro-service";
+import { BidirectionalService } from "./services/bidirectional-service";
 import { VariablesService } from "./services/variables-service";
 import { registerPhoneExtension } from "./extensions/phone-extension";
 import { registerLorebookGenExtension } from "./extensions/lorebook-gen-extension";
@@ -358,7 +358,7 @@ export default class StellaEnginePlugin extends Plugin {
   /** 로어북 자동 생성 실행기 — 생성 완료 훅/수동 스캔이 호출. */
   lorebookGen!: LorebookGenService;
   /** 양방향 번역의 한→영 변환 실행기 — 소설·챗 뷰가 호출. */
-  pro!: ProService;
+  bidirectional!: BidirectionalService;
   /** 게임형 카드 변수 — 세션 값(가지별 되짚기) + 전역 값의 단일 진입점. */
   variables!: VariablesService;
   /** 확장 탭 설정 패널 레지스트리. 내장/외부 패널 모두 `registerSettingsPanel()` 로 등록. */
@@ -537,7 +537,7 @@ export default class StellaEnginePlugin extends Plugin {
     this.phone.startScheduler();
     this.lorebookPlus = new LorebookPlusService(this);
     this.lorebookGen = new LorebookGenService(this);
-    this.pro = new ProService(this);
+    this.bidirectional = new BidirectionalService(this);
     this.variables = new VariablesService(this);
     this.settingsPanels = new SettingsPanelRegistry(() =>
       this.store.trigger("settings-panels-changed")

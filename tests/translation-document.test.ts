@@ -95,7 +95,7 @@ vm.runInNewContext(ts.transpileModule(`export class Probe {
 const probe: any = new scope.exports.Probe();
 let writes = 0, restores = 0;
 const small = "one\ntwo", smallTokens = tokenizeParagraphs(small), smallData = fixture(small);
-Object.assign(probe, { translations: smallData, proPendingEl: null, displayMacroCtx: {},
+Object.assign(probe, { translations: smallData, pendingDraftEl: null, displayMacroCtx: {},
   getParagraphTokens: () => smallTokens, bidirectionalWriting: () => false, translationPlanMatches: () => true,
   captureTranslationCaret: () => ({ saved: true }), restoreTranslationCaret: () => restores++,
   translationAssetTags: () => [],

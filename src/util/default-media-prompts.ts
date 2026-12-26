@@ -22,7 +22,7 @@ export type MediaPromptBucket =
   | "phoneCast"
   | "phoneVision"
   | "authorNote"
-  | "proConvert"
+  | "proConvert" // 저장 이름 — 옛 이름을 호환 때문에 유지. 뜻은 양방향 번역의 변환 프롬프트
   | "translationGlossary"
   | "sessionTitle"
   | "impersonate";
@@ -52,7 +52,7 @@ export const DEFAULT_MEDIA_PROMPTS: Record<MediaPromptBucket, MediaPromptItem[]>
         "# 참고 자료 (번역 대상 아님 — 용어·문맥 참고용)\n" +
         "{{lorebook}}\n\n" +
         "([원문]/[번역] 쌍은 번역할 텍스트 바로 앞 문단이 이미 어떻게 번역됐는지 보여 준다. 용어·이름 표기, 말투, 인물 간 존댓말/반말 수준을 잇는 데만 참고하고 번역·출력하지 않는다.)\n\n" +
-        "# 저자 문체 예시 (집필 세션에서만 채워진다 — \"ko\" 는 저자 본인이 쓴 글, \"en\" 은 원고. 저자 언어로 쓸 때 \"ko\" 의 목소리를 따른다)\n" +
+        "# 저자 문체 예시 (양방향 번역에서만 채워진다 — \"ko\" 는 저자 본인이 쓴 글, \"en\" 은 원고. 저자 언어로 쓸 때 \"ko\" 의 목소리를 따른다)\n" +
         "{{pairs}}\n\n" +
         "# 지침\n" +
         "You are a professional literary translator specializing in Korean.\n" +

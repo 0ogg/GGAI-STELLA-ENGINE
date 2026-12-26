@@ -5,7 +5,7 @@ import ts from "typescript";
 import { applySessionEdit } from "../src/session/edit-command";
 import * as sessionText from "../src/util/session-text";
 import * as paragraphs from "../src/util/translate-paragraphs";
-import * as conversion from "../src/util/pro-convert";
+import * as conversion from "../src/util/bidirectional-convert";
 import * as translationCommands from "../src/session/translation-command";
 
 const events: string[] = [];
@@ -13,14 +13,14 @@ const deps: Record<string, unknown> = {
   obsidian: { Notice: class {} },
   "../util/session-text": sessionText,
   "../util/translate-paragraphs": paragraphs,
-  "../util/pro-convert": conversion,
+  "../util/bidirectional-convert": conversion,
   "../session/translation-command": translationCommands,
   "../util/uuid": { uuidv4: () => "converted" },
   "../util/default-media-prompts": { resolveMediaPrompt: () => ({}) },
-  "./pro-glossary-service": { ProGlossaryService: class { scanIfNeeded() { events.push("glossary"); } } },
+  "./translation-glossary-service": { TranslationGlossaryService: class { scanIfNeeded() { events.push("glossary"); } } },
 };
 const exportsObject: any = {};
-vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/services/pro-service.ts", "utf8"), {
+vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/services/bidirectional-service.ts", "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText, { exports: exportsObject, console, require: (name: string) => deps[name] ?? {} });
 
@@ -64,7 +64,7 @@ async function main() {
         },
       },
     };
-    const service = new exportsObject.ProService(plugin);
+    const service = new exportsObject.BidirectionalService(plugin);
     service.convertWriteSegments = async () => {
       events.push("convert");
       if (mode === "changed-text") root.patches[0].spans[0].text = "Other";
@@ -109,6 +109,6 @@ async function main() {
     }
     assert.equal(events.includes("glossary"), mode === "normal" || mode === "extended-draft");
   }
-  console.log("session-pro-command: splice ownership, pairing, draft preservation and save failures passed");
+  console.log("bidirectional-convert-command: splice ownership, pairing, draft preservation and save failures passed");
 }
 void main().catch(error => { console.error(error); process.exitCode = 1; });
