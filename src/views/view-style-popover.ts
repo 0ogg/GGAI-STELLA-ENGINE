@@ -61,6 +61,8 @@ const CHAT_ROWS: RowSpec[] = [
   },
 ];
 
+export const DISPLAY_ROWS = [...NOVEL_ROWS, ...CHAT_ROWS.slice(COMMON_ROWS.length)];
+
 export class ViewStylePopover {
   private el: HTMLElement | null = null;
   private style: SessionViewStyle;
@@ -173,7 +175,7 @@ export class ViewStylePopover {
       this.onChange(this.style);
     });
     slider.addEventListener("change", () =>
-      void this.plugin.saveViewStyle(this.style)
+      void this.plugin.saveViewStyle({ [spec.key]: this.style[spec.key] })
     );
     // reset() 이 값만 바꾼 뒤 라벨 갱신을 요청하는 커스텀 이벤트.
     slider.addEventListener("refresh", sync);

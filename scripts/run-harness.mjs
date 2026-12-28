@@ -81,6 +81,7 @@ const testEntries = testNames.map((n) => path.join(root, "tests", `${n}.test.ts`
 
 try {
   execFileSync(process.execPath, [architectureEntry], { cwd: root, stdio: "inherit" });
+  execFileSync(process.execPath, [path.join(root, "tests", "migration-controls.mjs")], { cwd: root, stdio: "inherit" });
 
   execFileSync(
     process.execPath,

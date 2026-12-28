@@ -39,6 +39,15 @@ for (const [id, make] of Object.entries(inner)) {
   }
 }
 
+for (const id of ["stella:quick-reply", "stella:proactive"]) {
+  assert.equal(readExtensionSwitch(undefined, id), true);
+  const off = writeExtensionSwitch({ "stella:notification": false }, id, false);
+  assert.equal(readExtensionSwitch(off, id), false);
+  assert.equal(readExtensionSwitch(off, "stella:notification"), false);
+  assert.equal(readExtensionSwitch(off, "stella:helper-runtime"), readExtensionSwitch(undefined, "stella:helper-runtime"));
+  assert.equal(readExtensionSwitch(writeExtensionSwitch(off, id, true), id), true);
+}
+
 // ─── 새 설치 — 안쪽 기본이 꺼짐이던 확장은 꺼진 채, 나머지는 켜진 채로 시작한다 ──
 {
   const data: ExtensionSwitchData = {};

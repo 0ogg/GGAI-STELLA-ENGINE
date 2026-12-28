@@ -140,6 +140,7 @@ export async function testTranslationEditor() {
   const chat: any = (window as any).createChatTranslationProbe({ ...deps, tokenizeParagraphs });
   const bubble = document.createElement("div"); document.body.append(bubble);
   let reflections = 0;
+  const savesBeforeChatEdit = saves;
   Object.assign(chat, { sessionFile: "s", session: view.session, translations: doc,
     store: { ...view.store, getSessionText: () => source, saveSessionTranslations: async () => { saves++; } },
     bidirectional: () => true, scheduleBidiReflect: () => reflections++ });
@@ -147,7 +148,8 @@ export async function testTranslationEditor() {
   const editBlock = chat.trEdit.blocks[1];
   editBlock.el.textContent = "챗에서도 같은 편집";
   await chat.commitTranslationBubbleEdit();
-  assert(getActiveTranslation(doc, editBlock.hash)?.text === "챗에서도 같은 편집" && reflections === 1, "actual chat edit uses same linked model and pending command");
+  assert(getActiveTranslation(doc, editBlock.hash)?.text === "챗에서도 같은 편집" && saves === savesBeforeChatEdit + 1, "chat edit persists the linked translation immediately");
+  assert(reflections === 0, "chat edits must not schedule automatic AI conversion");
   const sameKey = doc.pendingReflections?.[editBlock.hash];
   assert(sameKey?.ko === "챗에서도 같은 편집", "chat pending text matches novel command semantics");
   editBlock.el.textContent = "남겨둘 챗 입력";

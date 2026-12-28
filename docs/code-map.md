@@ -49,6 +49,10 @@
 | 임포트·엔티티 작업 | [import 진입점](../src/import/index.ts), [형식 판정](../src/import/detect.ts), store의 기존 import/저장 경로; UI 동작은 [entity-actions](../src/views/entity-actions.ts) | [임포트 회귀 규칙](regressions/임포트.md), 포맷별 테스트 |
 | Quick Reply·Helper | [qr-runner](../src/services/qr-runner.ts), [helper-runtime](../src/services/helper-runtime.ts), [helper-frame](../src/util/helper-frame.ts) | [QR 회귀 규칙](regressions/빠른-답장-QR.md), [Helper 브라우저](../tests/helper-browser.ts) |
 
+## 설정과 자동 실행 검증
+
+[화면 설정](../src/views/view-style-popover.ts)과 [설정 탭](../src/settings/settings-tab.ts)은 같은 보기 항목을 쓰고 저장은 플러그인이 맡는다. [선채팅](../src/services/proactive-service.ts)과 [빠른 답장 줄](../src/views/session-quick-reply-bar.ts)의 꺼짐, 소설·챗의 변환 시점은 [통합 검사](../tests/migration-controls.mjs)로 확인한다.
+
 ## 화면 어댑터를 확인할 때
 
 - [session-view.ts](../src/views/session-view.ts): 소설 호스트, 원문/번역 표시와 미디어 배치. 편집 모델·저장 정책을 새로 정의할 장소가 아니다.

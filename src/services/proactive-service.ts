@@ -86,6 +86,11 @@ export class ProactiveService {
 
   constructor(private plugin: StellaEnginePlugin) {}
 
+  private switchVersion = 0;
+  private get enabled(): boolean {
+    return this.plugin.isExtensionEnabled("stella:proactive");
+  }
+
   // ─────────────────────────── 스케줄러 ───────────────────────────
 
   /** 다음 발화까지의 간격 — 전역 빈도 성향 범위 안에서 지터. */
@@ -153,6 +158,12 @@ export class ProactiveService {
    */
   startScheduler(): void {
     const plugin = this.plugin;
+    plugin.registerEvent(plugin.store.on("extensions-changed", (id: string) => {
+      if (id !== "stella:proactive") return;
+      this.switchVersion++;
+      if (this.enabled) void this.sweepSchedules().catch(err =>
+        console.warn("[GGAI Stella] 선채팅 예약 확인 실패", err));
+    }));
     plugin.registerEvent(
       plugin.store.on(
         "session-changed",
@@ -202,6 +213,7 @@ export class ProactiveService {
    *    각자의 복귀 독촉도 재예약된 시각에 그대로 판정된다.
    */
   private async startupCatchUp(): Promise<void> {
+    if (!this.enabled) return;
     const map = this.plugin.data.proactiveSchedule;
     if (!map) return;
     const now = Date.now();
@@ -223,6 +235,7 @@ export class ProactiveService {
     file: string,
     detail?: SessionChangeDetail
   ): Promise<void> {
+    if (!this.enabled) return;
     const session = await this.plugin.store.getSession(file);
     if (!session) return;
     const enabled =
@@ -242,6 +255,7 @@ export class ProactiveService {
 
   /** 틱 — 기한 지난 예약 중 가장 오래된 것 하나만 발화 (1회 1세션). */
   private async tick(): Promise<void> {
+    if (!this.enabled) return;
     const map = this.plugin.data.proactiveSchedule;
     if (!map) return;
     const now = Date.now();
@@ -272,6 +286,7 @@ export class ProactiveService {
    * 예약이 과거 시각에 남으면 1분 틱마다 같은 선채팅을 끝없이 다시 요청한다.
    */
   private async fireScheduled(file: string): Promise<void> {
+    if (!this.enabled) return;
     let reschedule = true;
     try {
       reschedule = await this.fireScheduledOnce(file);
@@ -331,6 +346,7 @@ export class ProactiveService {
    * 켜져 있는데 예약 없음 → 시드, 꺼짐/사라진 세션의 예약 → 정리.
    */
   private async sweepSchedules(): Promise<void> {
+    if (!this.enabled) return;
     const plugin = this.plugin;
     const known = new Set<string>();
     for (const sc of await plugin.store.getScenarios()) {
@@ -360,14 +376,15 @@ export class ProactiveService {
     sessionFile: string,
     opts: { returnNudge?: boolean } = {}
   ): Promise<ProactiveResult> {
+    if (!this.enabled) return { ok: false, cancelled: true, error: "선채팅이 꺼져 있습니다." };
     if (this.inFlight.has(sessionFile)) {
       return { ok: false, error: "이미 선채팅을 생성하는 중입니다." };
     }
     // 세션창이 스트리밍 중이면 그 생성이 본문 소유권을 쥐고 있다 — 여기서 노드를
     // 붙이면 두 쓰기가 겹친다. 예약 발화는 다음 틱에 다시 오고, 수동 커맨드는
     // 호출자가 이 사유를 그대로 안내한다.
-    if (isSessionGenerating(this.plugin.app.workspace, sessionFile)) {
-      return { ok: false, error: "세션창이 생성 중입니다. 끝난 뒤 다시 시도해 주세요." };
+    if (this.isSessionBusy(sessionFile)) {
+      return { ok: false, error: "생성 또는 편집 중입니다. 수정본을 반영한 뒤 다시 시도해 주세요." };
     }
     this.inFlight.add(sessionFile);
     try {
@@ -463,6 +480,7 @@ export class ProactiveService {
     sessionFile: string,
     opts: { returnNudge?: boolean }
   ): Promise<ProactiveResult> {
+    const version = this.switchVersion;
     const plugin = this.plugin;
     const session = await plugin.store.getSession(sessionFile);
     if (!session) return { ok: false, error: "세션을 불러올 수 없습니다." };
@@ -530,6 +548,7 @@ export class ProactiveService {
         `duration unless it is natural for the conversation.]`;
     }
 
+    if (!this.enabled || version !== this.switchVersion) return { ok: false, cancelled: true, error: "선채팅이 중단됐습니다." };
     const res = await plugin.ai.chat({
       profileId: plan.profile.id,
       messages: [...plan.payload.messages, { role: "user", content: instruction }],
@@ -553,8 +572,12 @@ export class ProactiveService {
     // 생성이 진행 중이면 리프 노드의 텍스트가 아직 자라는 중이라, 여기서 그 밑에
     // 노드를 붙이고 저장하면 반쯤 쓰인 답 위에 선채팅이 얹힌다 — 이번 발화는 버리고
     // 다음 예약에 맡긴다(예약은 호출자가 다시 잡는다).
-    if (isSessionGenerating(plugin.app.workspace, sessionFile)) {
+    if (this.isSessionBusy(sessionFile)) {
       return { ok: false, error: "생성이 시작돼 이번 선채팅은 건너뜁니다." };
+    }
+
+    if (!this.enabled || version !== this.switchVersion || session.meta.activeLeafId !== parentId) {
+      return { ok: false, cancelled: true, error: "선채팅 설정이나 대화가 바뀌었습니다." };
     }
 
     // 일반 ai 노드로 저장 — 챗 뷰의 이어쓰기와 같은 형태 (구분자 + ai span).

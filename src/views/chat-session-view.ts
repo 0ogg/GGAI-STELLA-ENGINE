@@ -119,10 +119,10 @@ import {
   lastParagraphSource,
   tokenizeParagraphs,
 } from "../util/translate-paragraphs";
+import { showReflectionFailure } from "./reflection-failure";
 import type { SpliceOp } from "../services/bidirectional-service";
 import {
   collectChatReflectionOps,
-  CONVERT_IDLE_MS,
 } from "../util/bidirectional-convert";
 import { uuidv4 } from "../util/uuid";
 import { clampSessionViewStyle, type SessionViewStyle } from "../util/view-style";
@@ -211,8 +211,6 @@ export class ChatSessionView extends ItemView {
 
   /** 양방향 번역 — 입력 변환이 진행 중인 동안 재전송 방지. */
   private bidiSending = false;
-  /** 양방향 번역 — 말풍선 수정 반영 디바운스 타이머 / 진행 중 실행. */
-  private bidiReflectTimer: number | null = null;
   private bidiReflecting: Promise<boolean> | null = null;
   private readonly guard = new EditGuard();
   /** 말풍선 편집 중 미뤄진 재렌더 — 편집이 끝나면(blur) 반영. */
@@ -415,7 +413,7 @@ export class ChatSessionView extends ItemView {
       this.pendingEditBubble != null ||
       this.editCommitTimer != null ||
       this.trEdit != null ||
-      this.bidiReflectTimer != null ||
+      (this.bidirectional() && !!this.translations?.pendingReflections && this.collectBidiOps().length > 0) ||
       this.pendingImages.length > 0
     );
   }
@@ -461,13 +459,11 @@ export class ChatSessionView extends ItemView {
         throw error;
       }
     }
-    // 양방향 번역 — 대기 중인 말풍선 수정을 원문에 반영한다(디바운스를 앞당김).
-    // 미리보기·전송본이 수정 전 원문으로 나가지 않게 하는 단일 진실 소스 규약.
-    if (this.bidiReflectTimer != null) {
-      window.clearTimeout(this.bidiReflectTimer);
-      this.bidiReflectTimer = null;
+    // 일반 편집 확정은 저장만 한다. 명시적 미리보기만 여기서 변환한다.
+    if (opts?.convert === true && this.bidirectional() &&
+        (!(await this.runBidiReflect()) || this.collectBidiOps().length > 0)) {
+      throw new Error("수정본을 원문에 반영하지 못했습니다.");
     }
-    if (opts?.convert !== false && this.bidirectional()) await this.runBidiReflect();
     if (this.sessionFile) await this.store.retrySessionWrites(this.sessionFile);
     // 수정칸을 닫았으면 표시본으로 되돌려 그린다 (호출자가 재렌더하지 않는
     // 경로 — 백그라운드 쓰기 직전 flush 등 — 에서도 화면이 편집칸으로 남지 않게).
@@ -494,6 +490,10 @@ export class ChatSessionView extends ItemView {
   private helperBubbleSources = new WeakMap<Element, string>();
 
   async onOpen(): Promise<void> {
+    this.registerEvent(this.store.on("view-style-changed", () => {
+      this.viewStyle = this.plugin.getViewStyle();
+      this.applyViewStyle();
+    }));
     this.closed = false;
     this.registerEvent(
       this.store.on(
@@ -532,6 +532,7 @@ export class ChatSessionView extends ItemView {
     // 확장 켜기/끄기 → 번역/삽화 버튼 노출을 즉시 반영.
     this.registerEvent(
       this.store.on("extensions-changed", (id: string) => {
+        if (id === "stella:quick-reply") void this.qrBar?.refresh();
         // 꺼진 확장의 버튼은 줄에서 빠지고, 켜면 원래 자리로 돌아온다.
         this.bottomBar?.render();
         this.updateToolbar();
@@ -2090,7 +2091,7 @@ export class ChatSessionView extends ItemView {
     });
     out.push(authorNoteBarButton(this.plugin, () => this.sessionFile));
     // 선채팅 — 탭: 이 세션 온오프 / 꾹: 실시간 채팅(시간 인지) 온오프. 챗 전용.
-    out.push({
+    if (this.plugin.isExtensionEnabled("stella:proactive")) out.push({
       id: BAR_PROACTIVE,
       icon: "bell",
       label: "선채팅",
@@ -2192,6 +2193,7 @@ export class ChatSessionView extends ItemView {
 
   /** 탭 — 이 세션의 선채팅(캐릭터 선발화) on/off. */
   private async toggleProactive(): Promise<void> {
+    if (!this.plugin.isExtensionEnabled("stella:proactive")) return;
     if (!this.session) return;
     const next = this.session.meta.proactive?.enabled !== true;
     this.store.patchSessionControls(this.session, { proactive: {
@@ -2209,6 +2211,7 @@ export class ChatSessionView extends ItemView {
 
   /** 꾹 — 실시간 채팅 on/off (선채팅에 현재 시간·경과 반영). */
   private async toggleProactiveRealtime(): Promise<void> {
+    if (!this.plugin.isExtensionEnabled("stella:proactive")) return;
     if (!this.session) return;
     const next = this.session.meta.proactive?.realtime !== true;
     this.store.patchSessionControls(this.session, { proactive: {
@@ -2932,7 +2935,7 @@ export class ChatSessionView extends ItemView {
    */
   private async regenerateLastAssistant(): Promise<void> {
     if (!this.session || this.isGenerating()) return;
-    await this.flushPendingEdits();
+    if (!(await this.prepareChatGeneration())) return;
     const msgs = buildChatMessages(this.session);
     const last = msgs[msgs.length - 1];
     if (!last || last.role !== "assistant") return;
@@ -3367,7 +3370,6 @@ export class ChatSessionView extends ItemView {
     await this.store.saveSessionTranslations(this.sessionFile, this.translations, {
       origin: this.storeOrigin,
     });
-    if (this.bidirectional()) this.scheduleBidiReflect();
   }
 
   // ── 양방향 번역 — 말풍선 수정 → 원문 메시지 반영 ──────────────────
@@ -3380,12 +3382,14 @@ export class ChatSessionView extends ItemView {
     return isBidirectionalActive(this.plugin, this.session?.meta);
   }
 
-  private scheduleBidiReflect(): void {
-    if (this.bidiReflectTimer != null) window.clearTimeout(this.bidiReflectTimer);
-    this.bidiReflectTimer = window.setTimeout(() => {
-      this.bidiReflectTimer = null;
-      void this.runBidiReflect();
-    }, CONVERT_IDLE_MS);
+  private async prepareChatGeneration(): Promise<boolean> {
+    const session = this.session;
+    const file = this.sessionFile;
+    await this.flushPendingEdits();
+    if (!session || !file || this.session !== session || this.sessionFile !== file) return false;
+    if (this.bidirectional() && !(await this.runBidiReflect())) return false;
+    return this.session === session && this.sessionFile === file &&
+      (!this.bidirectional() || this.collectBidiOps().length === 0);
   }
 
   /**
@@ -3396,7 +3400,7 @@ export class ChatSessionView extends ItemView {
   private async runBidiReflect(): Promise<boolean> {
     if (!this.bidirectional() || !this.session || !this.sessionFile) return true;
     if (this.bidiReflecting) return await this.bidiReflecting;
-    if (this.generation) return true; // 생성 중엔 본문 소유권이 생성 플로우에 있다
+    if (this.generation) return false; // 생성 중엔 본문 소유권이 생성 플로우에 있다
     const ops = this.collectBidiOps();
     if (ops.length === 0) return true;
     const run = this.performBidiReflect(ops);
@@ -3413,13 +3417,7 @@ export class ChatSessionView extends ItemView {
       origin: this.storeOrigin,
     });
     if (!r.ok) {
-      if (!r.cancelled) {
-        new Notice(
-          "양방향 반영 실패: " +
-            (r.errors[0] ?? "알 수 없는 오류") +
-            " — 수정은 그대로 남아 있습니다."
-        );
-      }
+      showReflectionFailure(ops, r.errors[0], "전송 또는 재생성");
       return false;
     }
     // 서비스가 세션/번역을 이미 저장했다(origin=이 뷰라 이벤트로 안 돌아온다).
@@ -3584,7 +3582,7 @@ export class ChatSessionView extends ItemView {
   private async triggerGeneration(speaker?: string): Promise<void> {
     if (!this.session || !this.sessionFile || this.isGenerating()) return;
     this.cancelAutoChain();
-    await this.flushPendingEdits();
+    if (!(await this.prepareChatGeneration())) return;
     if (!this.session || !this.sessionFile) return;
     const pinned = this.resolveSpeakerArg(speaker);
     if (this.isGroupChat() && !pinned && !this.pinnedSpeakerId) {
@@ -3765,13 +3763,7 @@ export class ChatSessionView extends ItemView {
       return;
     }
     this.cancelAutoChain();
-    // 전송 버튼 = "필요한 걸 전부 하고 보내기". flush 가 말풍선 수정 커밋 + 대기
-    // 반영(원장 변환)까지 지금 이 자리에서 처리한다 — 누를 때마다 새로 시도하므로
-    // 직전 실패가 전송을 계속 막는 "락"은 없다. 방금 이 시도가 실패했을 때만 멈춘다
-    // (알림은 반영 실행부가 1회 띄웠다 — 중복 토스트 금지, 수정·입력은 그대로 남는다).
-    await this.flushPendingEdits();
-    if (this.session !== session) return;
-    if (this.bidirectional() && this.collectBidiOps().length > 0) return;
+    if (!(await this.prepareChatGeneration()) || this.session !== session) return;
     if (!this.session || !this.sessionFile) return;
 
     const text = this.inputEl?.value.trim() ?? this.inputDraft.trim();

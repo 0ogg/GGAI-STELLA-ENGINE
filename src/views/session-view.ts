@@ -14,6 +14,7 @@ import {
 } from "../constants";
 import type StellaEnginePlugin from "../main";
 import { AIService, type GenerationProfileLite } from "../services/ai-service";
+import { showReflectionFailure } from "./reflection-failure";
 import type { SpliceOp } from "../services/bidirectional-service";
 import { StellaStore, type SessionChangeDetail } from "../state/store";
 import { projectTranslationDocument } from "../session/translation-document";
@@ -643,12 +644,12 @@ export class SessionView extends ItemView {
    */
   async flushPendingEdits(opts?: { convert?: boolean }): Promise<void> {
     await this.commitPending({ force: true });
-    // 양방향 번역 — 대기 초고/문단을 영어판에 반영 (꺼져 있으면 no-op). 미리보기 =
-    // 전송본 불변식에 초고도 포함되어야 하므로 여기서 함께 flush 한다. 실패해도
-    // 여기서는 막지 않는다(호출자 다수) — 생성 시작 차단은 handleContinue 몫.
+    // 이동·닫기 등 일반 확정은 저장만 한다.
     this.flushTranslationEdits();
     if (this.sessionFile) await this.store.retrySessionWrites(this.sessionFile);
-    if (opts?.convert !== false && this.bidirectionalWriting()) await this.runPendingConvert();
+    if (opts?.convert === true && this.bidirectionalWriting() && !(await this.runPendingConvert())) {
+      throw new Error("수정본을 원문에 반영하지 못했습니다.");
+    }
   }
 
   /**
@@ -750,6 +751,10 @@ export class SessionView extends ItemView {
   private closed = false;
 
   async onOpen(): Promise<void> {
+    this.registerEvent(this.store.on("view-style-changed", () => {
+      this.viewStyle = this.plugin.getViewStyle();
+      this.applyViewStyle();
+    }));
     this.closed = false;
     document.addEventListener("selectionchange", this.selectionChangeHandler);
     document.addEventListener("visibilitychange", this.visibilityHandler);
@@ -835,7 +840,8 @@ export class SessionView extends ItemView {
       this.store.on(SESSION_BAR_CHANGED, () => this.bottomBar?.render())
     );
     this.registerEvent(
-      this.store.on("extensions-changed", () => {
+      this.store.on("extensions-changed", (id: string) => {
+        if (id === "stella:quick-reply") void this.qrBar?.refresh();
         // 꺼진 확장의 버튼은 줄에서 빠지고, 켜면 원래 자리로 돌아온다.
         this.bottomBar?.render();
         void this.refreshIllustrations();
@@ -2960,7 +2966,7 @@ export class SessionView extends ItemView {
 
       const cur = this.session.nodes[this.session.meta.activeLeafId];
       if (!cur || !isAINode(cur) || cur.parent == null) {
-        new Notice("Regenerate is available only on AI generation nodes.");
+        new Notice("AI가 생성한 글에서만 다시 생성할 수 있습니다.");
         return;
       }
       await this.runGeneration(cur.parent, "ai-regen", work);
@@ -4647,16 +4653,7 @@ export class SessionView extends ItemView {
       });
       if (!r.ok) {
         this.unlockConvertOps();
-        // 취소도 알린다 — 이 경로는 우리가 취소 신호를 준 적이 없으므로 사실상
-        // Core 의 요청 시간 초과다. 조용히 넘기면 이어쓰기까지 함께 멈춘 이유가
-        // 화면에도 로그에도 남지 않는다.
-        new Notice(
-          r.cancelled
-            ? "양방향 변환이 중단됐습니다(요청 시간 초과/취소) — 초고는 대기 상태로 남아 있습니다."
-            : "양방향 변환 실패: " +
-              (r.errors[0] ?? "알 수 없는 오류") +
-              " — 초고는 대기 상태로 남아 있습니다."
-        );
+        showReflectionFailure(ops, r.errors[0], "이어쓰기");
         return false;
       }
       return true;

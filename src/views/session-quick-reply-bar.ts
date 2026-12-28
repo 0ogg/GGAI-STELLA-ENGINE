@@ -66,6 +66,10 @@ export class SessionQuickReplyBar {
 
   /** 세트 목록 + 활성 설정을 읽어 다시 그린다. */
   async refresh(): Promise<void> {
+    if (!this.plugin.isExtensionEnabled("stella:quick-reply")) {
+      this.render();
+      return;
+    }
     this.sets = await this.plugin.store
       .getQuickReplySets()
       .catch((): QuickReplyListItem[] => []);
@@ -95,7 +99,9 @@ export class SessionQuickReplyBar {
     this.root.empty();
     this.toggleEl = null;
     this.stripEl = null;
-    if (!this.host.sessionFile()) return;
+    const enabled = this.plugin.isExtensionEnabled("stella:quick-reply");
+    this.root.toggle(enabled);
+    if (!enabled || !this.host.sessionFile()) return;
 
     const head = this.root.createDiv({ cls: "ggai-qr-bar-head" });
     const toggle = head.createEl("button", { cls: "ggai-qr-bar-toggle" });
@@ -270,6 +276,7 @@ export class SessionQuickReplyBar {
   }
 
   private async toggleSet(id: string): Promise<void> {
+    if (!this.plugin.isExtensionEnabled("stella:quick-reply")) return;
     const next = this.activeIds.includes(id)
       ? this.activeIds.filter((x) => x !== id)
       : [...this.activeIds, id];
@@ -297,7 +304,7 @@ export class SessionQuickReplyBar {
    * (`AI 응답 뒤` 버튼이 전송까지 하면 응답 → 자동 실행 → 응답 … 으로 무한히 돈다).
    */
   async runAuto(trigger: AutoExecuteFlagKey): Promise<void> {
-    if (this.autoBusy) return;
+    if (this.autoBusy || !this.plugin.isExtensionEnabled("stella:quick-reply")) return;
     if (!this.host.sessionFile()) return;
     // 바가 아직 안 열렸어도 자동 실행은 돌아야 한다 — 목록을 직접 읽는다.
     if (this.sets.length === 0) {
@@ -335,6 +342,7 @@ export class SessionQuickReplyBar {
     qr: StellaQuickReply,
     opts?: { chainWith?: StellaQuickReply[]; auto?: boolean }
   ): Promise<void> {
+    if (!this.plugin.isExtensionEnabled("stella:quick-reply")) return;
     let text = qr.message;
     // isChained — 상위 버튼 내용 뒤에 이어붙인다(ST 규칙). 하위 메뉴가 여러 단이면
     // 이어붙이기가 켜진 단계들이 위에서부터 차례로 쌓인다. 한쪽이 커맨드면 파이프로

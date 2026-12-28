@@ -1,3 +1,5 @@
+import { DISPLAY_ROWS } from "../views/view-style-popover";
+import { SESSION_VIEW_STYLE_LIMITS } from "../util/view-style";
 import {
   AbstractInputSuggest,
   App,
@@ -275,7 +277,9 @@ export class StellaSettingTab extends PluginSettingTab {
         new FolderSuggest(this.app, text.inputEl);
       });
 
-    // ── 선채팅 (세션별 켜기는 채팅 세션 하단 막대의 종 버튼) ──
+  }
+
+  private renderProactiveSettings(el: HTMLElement): void {
     new Setting(el)
       .setName("선채팅 빈도")
       .setDesc(
@@ -378,7 +382,7 @@ export class StellaSettingTab extends PluginSettingTab {
     const rows: ExtensionRow[] = this.plugin.builtinExtensions.map((ext) => {
       const enabled = this.plugin.isExtensionEnabled(ext.id);
       const panel = panels.find((p) => p.id === ext.id);
-      const hasSettings = enabled && (!!panel || ext.id === "stella:notification");
+      const hasSettings = enabled && (!!panel || ext.id === "stella:notification" || ext.id === "stella:proactive");
       const open = hasSettings && this.openExtensions.has(ext.id);
       return {
         id: ext.id,
@@ -401,6 +405,7 @@ export class StellaSettingTab extends PluginSettingTab {
           const box = el.createDiv({ cls: "ggai-settings-ext-body" });
           box.dataset.panelId = ext.id;
           if (ext.id === "stella:notification") this.renderNotificationSettings(box);
+          if (ext.id === "stella:proactive") this.renderProactiveSettings(box);
           if (panel) this.mountPanel(box, ext.id, this.sessionFile);
         },
       };
@@ -751,6 +756,24 @@ export class StellaSettingTab extends PluginSettingTab {
   // ─── 화면 ────────────────────────────────────────────────
 
   private renderDisplayTab(el: HTMLElement): void {
+    new Setting(el).setName("본문").setHeading();
+    const style = this.plugin.getViewStyle();
+    for (const { key, label, format } of DISPLAY_ROWS) {
+      const { min, max, step } = SESSION_VIEW_STYLE_LIMITS[key];
+      const name = key === "maxWidth" ? "소설 본문 폭" : key === "chatAvatarSize" ? "챗 아이콘 크기" : label;
+      const setting = new Setting(el).setName(name).setDesc(format(style[key]));
+      setting.addSlider(slider => slider.setLimits(min, max, step).setValue(style[key])
+        .onChange(async value => {
+          setting.setDesc(format(value));
+          await withSaveNotice(this.plugin.saveViewStyle({ [key]: value }).then(() => undefined));
+        }));
+    }
+    new Setting(el).setName("사이드바").setHeading();
+    new Setting(el).setName("카드 모양").addDropdown(drop => drop
+      .addOption("compact", "목록형").addOption("cover", "표지형")
+      .setValue(this.plugin.data.sidebarCardLayout ?? "compact")
+      .onChange(value => withSaveNotice(this.plugin.saveSidebarLayout(value === "cover" ? "cover" : "compact"))));
+    new Setting(el).setName("모바일").setHeading();
     new Setting(el)
       .setName("하단 막대 아래 여백")
       .setDesc(

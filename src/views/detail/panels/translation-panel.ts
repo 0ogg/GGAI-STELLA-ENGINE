@@ -105,7 +105,7 @@ export function createTranslationSettingsPanel(): SettingsPanel {
       renderEnableToggle({
         parent: body,
         label: "양방향 번역",
-        desc: "번역 화면에서 내 언어로 쓰고 고치면, 이어쓰기할 때 원문 언어로 바꿔 반영합니다",
+        desc: "번역 화면에서 내 언어로 쓰고 고치면, 소설은 이어쓰기, 챗은 전송·재생성 때 반영합니다. 전송본 미리보기도 AI를 호출합니다",
         setting: "translation.bidirectional",
         checked: settings.translation?.bidirectional === true,
         // 켜고 끌 때 아래 변환/용어집 섹션이 나타나고 사라진다(값이 바뀌면 패널이 다시 그려진다).

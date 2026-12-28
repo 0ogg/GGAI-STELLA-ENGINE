@@ -89,6 +89,7 @@ async function main() {
   let active = fixture(), busy = false, saveFails = false, id = 0;
   let events: string[] = [];
   const plugin: any = {
+    isExtensionEnabled: () => true,
     app: { workspace: {} },
     flushSessionEdits: async () => { events.push("flush"); },
     resolveActiveUserProfile: async () => ({ profile: { name: "User" } }),
@@ -108,7 +109,7 @@ async function main() {
     "../util/chat-messages": { CHAT_MESSAGE_SEPARATOR: "\n\n" },
     "../util/uuid": { uuidv4: () => "added-" + (++id) },
     "../util/session-regex": { applyRawRegexToGeneration: async (_p: unknown, _f: string, text: string) => { events.push("regex"); return text.replace("RAW", "saved"); } },
-    "../views/session-host": { isSessionGenerating: () => false },
+    "../views/session-host": { isSessionGenerating: () => false, isSessionBeingEdited: () => false },
     "../session/generation-postprocess": postprocess,
     "../util/idle-duration": { formatIdleEn: () => "" },
     "./ai-service": { isCancelledError: (err: any) => err?.code === "cancelled" },
@@ -173,7 +174,9 @@ async function main() {
       patches: [{ op: "delete", from, to: flat.length }, { op: "append", spans: [{ author: "ai", text: S + "새 답" }] }] };
     const runs: any[] = [];
     const host: any = {
-      session: chat, isGenerating: () => false, flushPendingEdits: async () => {}, cancelAutoChain: () => {},
+      session: chat, sessionFile: "chat", bidirectional: () => false,
+      prepareChatGeneration: hostMethod("src/views/chat-session-view.ts", "prepareChatGeneration"),
+      isGenerating: () => false, flushPendingEdits: async () => {}, cancelAutoChain: () => {},
       chooseSpeaker: () => undefined,
       store: { getSessionText: (s: StellaSession, leaf?: string) => sessionText.spansToText(sessionText.buildSpans(s, leaf)) },
       runGeneration: async (parent: string, kind: string, opts: any) => { runs.push({ parent, kind, opts }); },
@@ -217,6 +220,8 @@ async function main() {
       session: s, sessionFile: "session.json", generation: null, inputDraft: "입력", inputEl: { value: "입력" }, pendingImages: [],
       translations: { displayMode: "translation", pendingReflections },
       bidirectional: hostMethod("src/views/chat-session-view.ts", "bidirectional"),
+      prepareChatGeneration: hostMethod("src/views/chat-session-view.ts", "prepareChatGeneration"),
+      runBidiReflect: hostMethod("src/views/chat-session-view.ts", "runBidiReflect"),
       collectBidiOps: () => active ? [] : [{}],
       store: { ownsSessionWork: () => true, getSessionText: () => "원문",
         appendSessionMessage: (session: StellaSession, c: AppendSessionMessage) => appendSessionMessage(session, c) },
@@ -261,6 +266,7 @@ async function main() {
         },
       },
       plugin: { extensions: { runUserText: () => { calls.push("user-hook"); } } },
+      prepareChatGeneration: hostMethod("src/views/chat-session-view.ts", "prepareChatGeneration"),
       commitPending: async () => {}, flushPendingEdits: async () => {}, bidirectional: () => false,
       cancelAutoChain: () => {}, savePendingImages: async () => [attachment],
       autosizeInput: () => {}, clearPendingImages: () => { host.pendingImages = []; },

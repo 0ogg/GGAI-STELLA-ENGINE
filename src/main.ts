@@ -669,14 +669,14 @@ export default class StellaEnginePlugin extends Plugin {
     this.addCommand({
       id: "proactive-chat-once",
       name: "지금 선채팅 받기",
-      callback: async () => {
+      checkCallback: (checking) => {
+        if (!this.isExtensionEnabled("stella:proactive")) return false;
         const sessionFile = this.getActiveOrLastSessionFile();
-        if (!sessionFile) {
-          new Notice("최근 세션이 없습니다.");
-          return;
-        }
-        const result = await this.proactive.send(sessionFile);
-        if (!result.ok && !result.cancelled) new Notice(`선채팅 실패: ${result.error}`);
+        if (!sessionFile) return false;
+        if (!checking) void this.proactive.send(sessionFile).then(result => {
+          if (!result.ok && !result.cancelled) new Notice("선채팅 실패: " + result.error);
+        });
+        return true;
       },
     });
 
@@ -1048,6 +1048,11 @@ export default class StellaEnginePlugin extends Plugin {
     this.store.trigger("session-unread-changed", sessionFile);
   }
 
+  async saveSidebarLayout(layout: "compact" | "cover"): Promise<void> {
+    await this.savePluginData({ sidebarCardLayout: layout });
+    this.store.trigger("sidebar-layout-changed");
+  }
+
   /** 세션창 본문 보기 스타일 조회 (기본값 병합 + 범위 clamp). */
   getViewStyle(): SessionViewStyle {
     return clampSessionViewStyle(this.data.viewStyle);
@@ -1057,6 +1062,7 @@ export default class StellaEnginePlugin extends Plugin {
   async saveViewStyle(patch: Partial<SessionViewStyle>): Promise<SessionViewStyle> {
     const next = clampSessionViewStyle({ ...this.data.viewStyle, ...patch });
     await this.savePluginData({ viewStyle: next });
+    this.store.trigger("view-style-changed");
     return next;
   }
 
@@ -1254,6 +1260,18 @@ export default class StellaEnginePlugin extends Plugin {
       name: "자동 요약",
       icon: "file-text",
       desc: "길어진 이야기를 요약해 AI가 앞 내용을 잊지 않게 합니다.",
+    },
+    {
+      id: "stella:quick-reply",
+      name: "빠른 답장",
+      icon: "zap",
+      desc: "세션에 빠른 답장 버튼을 표시하고 자동 실행을 허용합니다. 꺼도 카드가 쓰는 명령어는 작동합니다.",
+    },
+    {
+      id: "stella:proactive",
+      name: "선채팅",
+      icon: "bell-ring",
+      desc: "선채팅을 켜 둔 챗에서 캐릭터가 먼저 말을 겁니다. 꺼도 챗별 선택은 남습니다.",
     },
     {
       id: "stella:notification",
@@ -1900,6 +1918,7 @@ export default class StellaEnginePlugin extends Plugin {
         id,
         name,
         checkCallback: (checking: boolean) => {
+          if ((id === "session-toggle-proactive" || id === "session-toggle-realtime") && !this.isExtensionEnabled("stella:proactive")) return false;
           const sessionFile = this.getActiveOrLastSessionFile();
           if (!sessionFile) return false;
           if (!checking) run(sessionFile);

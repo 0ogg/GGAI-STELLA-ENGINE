@@ -140,7 +140,7 @@ export function buildSessionMenu(
       .onClick(() => void toggleFavorite(plugin, s))
   );
   // 선채팅(P1) — 챗 세션 전용. 세션창의 종 버튼과 같은 설정을 대시보드/사이드바에서도.
-  if (s.session.meta.mode === "chat") {
+  if (s.session.meta.mode === "chat" && plugin.isExtensionEnabled("stella:proactive")) {
     const pa = s.session.meta.proactive;
     menu.addItem((mi) =>
       mi
@@ -158,7 +158,7 @@ export function buildSessionMenu(
     );
   }
   // 스텔라튜브 방송 (v2) — 이 세션의 장면을 생중계 + 실시간 채팅.
-  {
+  if (plugin.isExtensionEnabled("stella:phone")) {
     const live = plugin.phone.isSessionLive(s.sessionFile);
     menu.addItem((mi) =>
       mi
@@ -202,6 +202,7 @@ export async function toggleProactiveSetting(
   s: SessionListItem,
   key: "enabled" | "realtime"
 ): Promise<void> {
+  if (!plugin.isExtensionEnabled("stella:proactive")) return;
   try {
     const session = await plugin.store.getSession(s.sessionFile);
     if (!session) throw new Error("세션을 불러올 수 없습니다.");
@@ -229,6 +230,7 @@ async function toggleStream(
   plugin: StellaEnginePlugin,
   s: SessionListItem
 ): Promise<void> {
+  if (!plugin.isExtensionEnabled("stella:phone")) return;
   const result = await plugin.phone.toggleStream(s.sessionFile);
   if (!result.ok) {
     new Notice(`방송 실패: ${result.error}`);

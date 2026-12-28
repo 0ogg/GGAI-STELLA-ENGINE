@@ -115,6 +115,12 @@ export class SidebarView extends ItemView {
   async onOpen(): Promise<void> {
     this.activeTab = this.plugin.data.lastSidebarTab ?? "scenario";
     this.cardLayout = this.plugin.data.sidebarCardLayout ?? "compact";
+    this.registerEvent(this.store.on("sidebar-layout-changed", () => {
+      this.cardLayout = this.plugin.data.sidebarCardLayout ?? "compact";
+      const select = this.containerEl.querySelector<HTMLSelectElement>(".ggai-layout-select");
+      if (select) select.value = this.cardLayout;
+      this.renderListContents();
+    }));
     await this.refreshItems();
     await this.refreshUsers();
     await this.refreshLorebooks();
@@ -385,17 +391,15 @@ export class SidebarView extends ItemView {
     const controls = header.createEl("div", { cls: "ggai-list-controls" });
     const layout = controls.createEl("select", { cls: "ggai-layout-select" });
     const layoutOptions: Array<{ value: SidebarCardLayout; label: string }> = [
-      { value: "compact", label: "Compact" },
-      { value: "cover", label: "Cover" },
+      { value: "compact", label: "목록형" },
+      { value: "cover", label: "표지형" },
     ];
     for (const opt of layoutOptions) {
       const el = layout.createEl("option", { text: opt.label, value: opt.value });
       if (opt.value === this.cardLayout) el.selected = true;
     }
     layout.addEventListener("change", () => {
-      this.cardLayout = layout.value as SidebarCardLayout;
-      void this.plugin.savePluginData({ sidebarCardLayout: this.cardLayout });
-      this.renderListContents();
+      void this.plugin.saveSidebarLayout(layout.value as SidebarCardLayout);
     });
 
     const sort = controls.createEl("select", { cls: "ggai-sort" });
