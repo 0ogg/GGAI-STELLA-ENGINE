@@ -8,10 +8,19 @@
  *  - active variant 의 프롬프트를 caption 으로 (hover 시) 보여준다.
  */
 
-import { Menu, setIcon } from "obsidian";
+import { Menu, setIcon, type ItemView } from "obsidian";
+import type StellaEnginePlugin from "../main";
+import { isIllustrationActive } from "../util/extension-gates";
 import type { IllustrationVariant } from "../types/media";
 import { openImageLightbox } from "./image-lightbox";
 import { PressMenuController } from "../util/press-menu";
+
+/** 열려 있는 창의 생성 버튼만 숨긴다. 기존 삽화·선택·스크롤은 유지한다. */
+export function bindIllustrationControls(view: ItemView, plugin: StellaEnginePlugin): void {
+  const sync = () => view.contentEl.toggleClass("ggai-illustration-off", !isIllustrationActive(plugin));
+  sync();
+  view.registerEvent(plugin.store.on("extensions-changed", sync));
+}
 
 export interface IllustrationCarouselConfig {
   /** variant → vault 리소스 URL (없으면 null). */

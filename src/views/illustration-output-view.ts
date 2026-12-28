@@ -1,3 +1,4 @@
+import { bindIllustrationControls } from "./illustration-carousel";
 import { ItemView, Notice, TFile, WorkspaceLeaf } from "obsidian";
 import { VIEW_TYPE_ILLUSTRATION_OUTPUT } from "../constants";
 import type StellaEnginePlugin from "../main";
@@ -60,6 +61,7 @@ export class IllustrationOutputView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    bindIllustrationControls(this, this.plugin);
     const root = this.containerEl.children[1] as HTMLElement;
     root.empty();
     root.addClass("ggai-illus-output");

@@ -5,7 +5,11 @@
 import assert from "node:assert/strict";
 import { parseSillyTavernWorldInfo } from "../src/import/parse-sillytavern";
 import { entryToSillyTavern } from "../src/export/to-sillytavern-worldinfo";
-import { lorebooksToCharacterBook } from "../src/export/to-character-card";
+import { parseNovelAIScenario } from "../src/import/parse-novelai-scenario";
+import { parseSillyTavernChat } from "../src/import/parse-sillytavern-chat";
+import { embedCharacterCardInPng } from "../src/export/png-card";
+import { extractCharacterCardJsonFromPng, readPngTextChunks } from "../src/import/png-chunk";
+import { buildCharacterCardExport, lorebooksToCharacterBook } from "../src/export/to-character-card";
 import { parseCharacterCard } from "../src/import/parse-charactercard";
 import { parseSillyTavernPromptPreset } from "../src/import/parse-sillytavern-prompt";
 import { matchLorebookEntries, parseStRegexKey } from "../src/util/lorebook-match";
@@ -68,6 +72,40 @@ assert.deepEqual([ce.position, ce.depth, ce.probability, ce.selectiveLogic, ce.g
   ["before_author_note", 6, 40, 3, "g", 9, 2, 1, 4, true, 7, true, "3"]);
 const exported = lorebooksToCharacterBook([card.lorebook!], "카드")!;
 assert.equal((exported.entries[0].extensions as any).position, 2, "card export keeps ST position number");
+
+// PNG를 다시 내보내도 과거 카드가 먼저 읽히거나 미지 필드가 사라지지 않는다.
+const onePixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l7sAAAAASUVORK5CYII=", "base64");
+const old = embedCharacterCardInPng(onePixel, { ccv3: "{}", chara: "{}" });
+const character = parseCharacterCard({ spec: "chara_card_v3", spec_version: "3.0",
+  data: { name: "한글 🌙", description: "본문", first_mes: "안녕", extensions: { foreign: { value: 7 } } } });
+const cards = buildCharacterCardExport(character.scenario, [card.lorebook!], true);
+const png = embedCharacterCardInPng(old, { ccv3: JSON.stringify(cards.v3), chara: JSON.stringify(cards.v2) });
+assert.deepEqual(readPngTextChunks(png).map(x => x.keyword).sort(), ["ccv3", "chara"]);
+const decoded = extractCharacterCardJsonFromPng(png)!;
+assert.equal(decoded.chunk, "ccv3");
+for (const data of [decoded.data, cards.v2, buildCharacterCardExport(character.scenario, [card.lorebook!], false).v3]) {
+  const roundTrip = parseCharacterCard(data);
+  assert.equal(roundTrip.scenario.data.name, "한글 🌙");
+  assert.equal(roundTrip.scenario.data.first_mes, "안녕");
+  assert.deepEqual(roundTrip.scenario.data.extensions?.foreign, { value: 7 });
+  assert.equal(roundTrip.lorebook!.entries[0].uid, ce.uid);
+}
+
+const chatImport = parseSillyTavernChat([
+  { user_name: "나", character_name: "상대" },
+  { is_user: true, mes: "질문" },
+  { mes: "둘", swipes: ["하나", "둘"], swipe_id: 1, extra: { original_text_for_translation: "two" } },
+  { is_system: true, mes: "숨긴 답변" },
+].map(row => JSON.stringify(row)).join("\r\n"));
+assert.equal(chatImport.messages.length, 3);
+assert.equal(chatImport.messages[1].activeIndex, 1);
+assert.deepEqual(chatImport.messages[1].swipes, [{ source: "하나" }, { source: "two", translation: "둘" }]);
+assert.equal(chatImport.messages[2].hidden, true);
+const nai = parseNovelAIScenario({ title: "새벽", prompt: "첫 장", context: [{ text: "기억" }, { text: "작가 노트" }], settings: { custom: 7 } });
+assert.equal(nai.scenario.data.first_mes, "첫 장");
+assert.equal(nai.scenario.data.scenario, "기억");
+assert.equal(nai.scenario.data.extensions.novelai.settings.custom, 7);
+assert.equal(nai.scenario.data.extensions.novelai.context[1].text, "작가 노트");
 
 // 5) 작가 노트 위/아래 로어북은 노트 앞뒤에, 아울렛은 {{outlet::이름}} 자리에 들어간다.
 const placed: StellaLorebook = { ...book, entries: [

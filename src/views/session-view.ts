@@ -1,3 +1,4 @@
+import { bindIllustrationControls } from "./illustration-carousel";
 import { isSessionGenerating } from "./session-host";
 import { adoptTranslationBoundaryText } from "./translation-boundary";
 import { NovelEditor, type NovelMark, type NovelWidget } from "./novel-editor";
@@ -751,6 +752,7 @@ export class SessionView extends ItemView {
   private closed = false;
 
   async onOpen(): Promise<void> {
+    bindIllustrationControls(this, this.plugin);
     this.registerEvent(this.store.on("view-style-changed", () => {
       this.viewStyle = this.plugin.getViewStyle();
       this.applyViewStyle();

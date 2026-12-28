@@ -836,6 +836,7 @@ export class BranchSection {
     const illusBtn = actions.createEl("button", {
       cls: "ggai-btn ggai-icon-btn",
     });
+    illusBtn.addClass("ggai-branch-illustrate");
     setIcon(illusBtn, "image");
     illusBtn.title = "이 노드에 삽화 생성";
     illusBtn.addEventListener("click", (e) => {

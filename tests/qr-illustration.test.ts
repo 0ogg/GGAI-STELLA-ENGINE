@@ -1,3 +1,4 @@
+import { isIllustrationActive } from "../src/util/extension-gates";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
@@ -53,6 +54,7 @@ async function main() {
   let imageReady: (() => void) | undefined;
   const output = 'offscreen: none ; onscreen: A ; sceneInfo: sfw, two-panel comic page.\n\ntop panel: speech bubble containing "안녕".\nfree-standing manga sound effect text "톡" near the hand.\n\nbottom panel: waving.\n| girl, original character, brown hair';
   const deps: Record<string, unknown> = {
+    "../util/extension-gates": { isIllustrationActive },
     "../util/default-media-prompts": { resolveMediaPrompt: () => ({ prompt: "DEFAULT {{main}} {{lorebook}}" }) },
     "../util/media-prompt-body": { composeMediaPrompt },
     "../util/media-lorebook": {

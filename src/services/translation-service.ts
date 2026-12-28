@@ -13,6 +13,7 @@
  * 원문 세션 노드는 절대 수정하지 않는다. 에러는 throw 대신 결과 객체로 반환한다.
  */
 
+import { isTranslationActive } from "../util/extension-gates";
 import type StellaEnginePlugin from "../main";
 import { translationStamp } from "../session/translation-command";
 import { isCancelledError } from "./ai-service";
@@ -610,6 +611,7 @@ export class TranslationService {
     sessionFile: string,
     opts?: TranslateOptions
   ): Promise<TranslateResult> {
+    if (!isTranslationActive(this.plugin)) return fail("설정 › 확장 기능에서 번역을 켜세요.");
     const setup = await this.resolveTranslationSetup(sessionFile);
     if (!setup.ok) return fail(setup.error);
     const { text, prompt, profile, books, retry } = setup;
@@ -665,6 +667,7 @@ export class TranslationService {
     await runChunksPooled(
       chunks,
       async (chunk) => {
+        if (!isTranslationActive(this.plugin)) { cancelledRun = true; return; }
         try {
           const { results, sourceById, reason, cancelled } = await this.translateChunk(
             sessionFile,

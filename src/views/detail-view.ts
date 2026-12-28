@@ -1,3 +1,4 @@
+import { bindIllustrationControls } from "./illustration-carousel";
 import { ItemView, WorkspaceLeaf, setIcon } from "obsidian";
 import { VIEW_TYPE_DETAIL } from "../constants";
 import type StellaEnginePlugin from "../main";
@@ -92,6 +93,7 @@ export class DetailView extends ItemView {
   };
 
   async onOpen(): Promise<void> {
+    bindIllustrationControls(this, this.plugin);
     const root = this.containerEl.children[1];
     root.empty();
     root.addClass("ggai-detail");

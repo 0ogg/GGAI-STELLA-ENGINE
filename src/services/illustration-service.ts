@@ -12,6 +12,7 @@
  * 원문 세션 노드는 절대 수정하지 않는다. 에러는 throw 대신 결과 객체로 반환한다.
  */
 
+import { isIllustrationActive } from "../util/extension-gates";
 import type StellaEnginePlugin from "../main";
 import { resolveMediaPrompt } from "../util/default-media-prompts";
 import { composeMediaPrompt } from "../util/media-prompt-body";
@@ -45,6 +46,7 @@ export class IllustrationService {
     nodeId?: string,
     opts?: { signal?: AbortSignal; origin?: string; instruction?: string }
   ): Promise<IllustrateResult> {
+    if (!isIllustrationActive(this.plugin)) return fail("설정 › 확장 기능에서 삽화를 켜세요.");
     if (!this.plugin.ai.isAvailable()) {
       return fail("GGAI Core 가 설치/활성화되어 있지 않습니다.");
     }
@@ -150,6 +152,7 @@ export class IllustrationService {
     input: { prompt: string; negativePrompt?: string },
     opts?: { signal?: AbortSignal; origin?: string }
   ): Promise<IllustrateResult> {
+    if (!isIllustrationActive(this.plugin)) return fail("설정 › 확장 기능에서 삽화를 켜세요.");
     if (!this.plugin.ai.isAvailable()) {
       return fail("GGAI Core 가 설치/활성화되어 있지 않습니다.");
     }
@@ -257,6 +260,7 @@ export class IllustrationService {
       origin?: string;
     }
   ): Promise<IllustrateResult> {
+    if (!isIllustrationActive(this.plugin)) return fail("설정 › 확장 기능에서 삽화를 켜세요.");
     // 프롬프트의 `|` 뒤 덩어리는 캐릭터별 프롬프트로 나눠 보낸다 (NAI 멀티 캐릭터).
     // variant 에는 나누기 전 원본을 그대로 남긴다 — 재생성 UI 에서 다시 편집할 수 있게.
     const split = splitImagePrompt(input.prompt);

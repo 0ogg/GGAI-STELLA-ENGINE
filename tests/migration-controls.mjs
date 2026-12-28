@@ -6,6 +6,8 @@ import vm from "node:vm";
 // 실제 View와 서비스를 불러오고 Obsidian의 창과 디스크만 대체한다.
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), contents: `
+    export { IllustrationService } from "./src/services/illustration-service";
+    export { TranslationService } from "./src/services/translation-service";
     export { ChatSessionView } from "./src/views/chat-session-view";
     export { SessionView } from "./src/views/session-view";
     export { SessionQuickReplyBar } from "./src/views/session-quick-reply-bar";
@@ -47,6 +49,18 @@ await bar.refresh();
 assert.equal(root.visible, false);
 await bar.runAuto("executeBeforeGeneration");
 await bar.execute({}, { message: "/trigger" });
+// 꺼진 확장은 다른 창에서 이미 열어 둔 요청도 AI와 저장소 접근 전에 거절한다.
+const illustrations = new module.exports.IllustrationService(plugin);
+const translation = new module.exports.TranslationService(plugin);
+for (const result of [
+  await illustrations.generateForNode("s"),
+  await illustrations.regenWithPrompt("s", "n", { prompt: "scene" }),
+  await illustrations.renderToVariant("s", "n", { prompt: "scene" }),
+  await translation.translateParagraphs("s"),
+]) {
+  assert.equal(result.ok, false);
+  assert.match(result.errors[0], /확장 기능/);
+}
 const service = new ProactiveService(plugin);
 await service.tick();
 await service.startupCatchUp();

@@ -51,6 +51,8 @@
 
 ## 설정과 자동 실행 검증
 
+[삽화 버튼 표시](../src/views/illustration-carousel.ts)의 `bindIllustrationControls`를 소설·챗·분기·출력 창이 공유한다. 실행 차단은 [삽화 서비스](../src/services/illustration-service.ts)와 [번역 서비스](../src/services/translation-service.ts)가 소유한다. [재구성 검증표](migration-checks.md)를 참고한다.
+
 [화면 설정](../src/views/view-style-popover.ts)과 [설정 탭](../src/settings/settings-tab.ts)은 같은 보기 항목을 쓰고 저장은 플러그인이 맡는다. [선채팅](../src/services/proactive-service.ts)과 [빠른 답장 줄](../src/views/session-quick-reply-bar.ts)의 꺼짐, 소설·챗의 변환 시점은 [통합 검사](../tests/migration-controls.mjs)로 확인한다.
 
 ## 화면 어댑터를 확인할 때

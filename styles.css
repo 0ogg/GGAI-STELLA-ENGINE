@@ -668,6 +668,10 @@
 .ggai-illus-carousel:hover .ggai-illus-counter {
   opacity: 1;
 }
+.ggai-illustration-off .ggai-illus-regen,
+.ggai-illustration-off .ggai-branch-illustrate {
+  display: none;
+}
 .ggai-illus-regen {
   position: absolute;
   top: 6px;

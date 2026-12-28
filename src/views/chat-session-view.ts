@@ -1,3 +1,4 @@
+import { bindIllustrationControls } from "./illustration-carousel";
 import { isSessionGenerating } from "./session-host";
 import { nodeImageAttachments } from "../session/media-contributions";
 import { createSessionImageWidget } from "./session-image-widget";
@@ -490,6 +491,7 @@ export class ChatSessionView extends ItemView {
   private helperBubbleSources = new WeakMap<Element, string>();
 
   async onOpen(): Promise<void> {
+    bindIllustrationControls(this, this.plugin);
     this.registerEvent(this.store.on("view-style-changed", () => {
       this.viewStyle = this.plugin.getViewStyle();
       this.applyViewStyle();
