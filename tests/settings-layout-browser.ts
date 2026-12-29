@@ -18,8 +18,11 @@ export async function testSettingsLayout() {
   });
   try {
     let opens = 0;
-    const disabled = new Set(["b"]);
-    const panels = [{ id: "a", title: "번역" }, { id: "b", title: "삽화" }];
+    const disabled = new Set(["b", "d"]);
+    const panels = [
+      { id: "a", title: "번역" }, { id: "b", title: "삽화" },
+      { id: "c", title: "자동 요약" }, { id: "d", title: "변수" },
+    ];
     const plugin = {
       builtinExtensions: panels.map(({ id, title }) => ({ id, name: title })),
       settingsPanels: { list: () => panels.filter(p => !disabled.has(p.id)) },
@@ -33,9 +36,11 @@ export async function testSettingsLayout() {
     for (const view of [novel, chat]) {
       view.plugin = plugin;
       const specs = view.topBarSpecs();
-      const gear = specs.filter((s: any) => s.id === "settings");
-      assert(gear.length === 1 && gear[0] === specs.at(-1), "one settings button at the end");
-      gear[0].onClick();
+      const expected = view === novel
+        ? "lobby,settings,gallery,tr-undo,tr-batch,view-toggle"
+        : "lobby,settings,gallery,view-toggle";
+      assert(specs.map((s: { id: string }) => s.id).join(",") === expected, "settings follows exit and translation stays last");
+      specs[1].onClick();
     }
     assert(opens === 2, "both views open Stella settings");
 
@@ -53,6 +58,12 @@ export async function testSettingsLayout() {
     });
     settings.renderExtensionsTab(body);
     const { index, back, root: split, drawn } = settings.extensionList;
+    const checkOrder = (...ids: string[]) => {
+      const elements = ids.map(id => id === "|" ? settings.extensionList.otherHeading : drawn.get(id).el);
+      assert(index.children.length === elements.length && elements.every((el, i) => index.children[i] === el),
+        "extension order " + ids.join(" "));
+    };
+    checkOrder("a", "c", "b", "d", "|");
     const visible = (el: HTMLElement) => el.offsetWidth > 0 && getComputedStyle(el).visibility === "visible";
     const a = drawn.get("a");
     assert(visible(a.detail) && visible(index) && !visible(back), "wide list and detail");
@@ -61,6 +72,7 @@ export async function testSettingsLayout() {
     field.focus();
     panels.push({ id: "other", title: "외부 패널" });
     settings.syncExtensionRows();
+    checkOrder("a", "c", "b", "d", "|", "other");
     assert(shadow.activeElement === field, "new registration preserves editing focus");
     root.style.width = "320px";
     assert(visible(index) && !visible(a.detail), "narrow list");
@@ -75,8 +87,11 @@ export async function testSettingsLayout() {
       await new Promise(resolve => setTimeout(resolve, 0));
     };
     await toggleB();
+    checkOrder("a", "b", "c", "d", "|", "other");
     assert(visible(drawn.get("b").detail) && !visible(a.detail), "enable opens detail");
+    back.click();
     await toggleB();
+    checkOrder("a", "c", "b", "d", "|", "other");
     assert(!drawn.get("b").detail && drawn.get("b").button.disabled, "disable drops detail");
     a.button.click();
     assert(a.detail.scrollTop === 80 && field.isConnected && field.value === "편집 중", "restore scroll and input");

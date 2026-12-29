@@ -379,6 +379,8 @@ export class StellaSettingTab extends PluginSettingTab {
       const hasSettings = enabled && (!!panel || ext.id === "stella:notification" || ext.id === "stella:proactive");
       return { ...ext, enabled, panel, hasSettings };
     });
+    // 내장 확장만 켠 것부터 표시한다. 같은 상태끼리는 등록 순서를 유지한다.
+    rows.sort((a, b) => Number(b.enabled) - Number(a.enabled));
     for (const panel of panels) {
       if (!builtins.some((ext) => ext.id === panel.id)) {
         rows.push({ id: panel.id, name: panel.title, icon: "puzzle", panel, hasSettings: true });
