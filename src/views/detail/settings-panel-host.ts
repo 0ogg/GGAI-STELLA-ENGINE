@@ -11,7 +11,7 @@ import { renderRemoteStar } from "./remote-star";
 
 /**
  * SettingsPanelHost — 등록된 확장 설정 패널 하나를 그리는 호스트.
- * 설정 창의 확장 기능 탭이 펼친 확장마다 하나씩 만든다 (설정 스펙.md).
+ * 설정 창의 확장 기능 탭에서 처음 선택한 패널마다 하나씩 만든다 (설정 스펙.md).
  *
  * 요약 설정 같은 개별 UI 를 직접 그리지 않는다 — 새 확장 설정을 추가하려면 여기를 고치지 말고
  * `SettingsPanel` 을 하나 만들어 `plugin.registerSettingsPanel()` 로 등록한다

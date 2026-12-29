@@ -8,6 +8,7 @@ import {
   PluginSettingTab,
   Setting,
   TFolder,
+  ToggleComponent,
   setIcon,
   type EventRef,
 } from "obsidian";
@@ -57,7 +58,7 @@ export type StellaSettingsTabId =
   | "display"
   | "security";
 
-/** 설정 창을 열 때 갈 곳 — 탭, 그리고 확장 기능 탭이면 펼쳐 둘 확장 설정. */
+/** 설정 창을 열 때 갈 탭과 확장 상세. */
 export interface StellaSettingsTarget {
   tab?: StellaSettingsTabId;
   panelId?: string;
@@ -72,12 +73,22 @@ const TABS: ReadonlyArray<{ id: StellaSettingsTabId; label: string }> = [
   { id: "security", label: "보안" },
 ];
 
-/** 확장 기능 탭의 줄 하나(펼친 설정 포함). key·panel 이 그대로면 화면을 건드리지 않는다. */
+/** 외부 패널에는 스텔라의 켜기 스위치가 없다. */
 interface ExtensionRow {
   id: string;
-  key: string;
+  name: string;
+  icon: string;
+  desc?: string;
+  enabled?: boolean;
   panel?: SettingsPanel;
-  render(el: HTMLElement): void;
+  hasSettings: boolean;
+}
+
+interface DrawnExtension {
+  row: ExtensionRow;
+  el: HTMLElement;
+  button: HTMLButtonElement;
+  detail?: HTMLElement;
 }
 
 /**
@@ -90,13 +101,18 @@ interface ExtensionRow {
  */
 export class StellaSettingTab extends PluginSettingTab {
   private activeTab: StellaSettingsTabId = "general";
-  /** 확장 기능 탭에서 설정을 펼쳐 둔 확장 id. */
-  private openExtensions = new Set<string>();
+  private selectedExtension: string | null = null;
+  private showExtensionDetail = false;
   private panelHosts = new Map<string, SettingsPanelHost>();
-  /** 확장 기능 탭이 떠 있을 때의 목록과 줄마다 그려 둔 요소. */
+  /** 한 탭 안에서 열어 본 상세만 보존한다. 탭 종료·세션 전환·등록 해제 때 함께 놓는다. */
   private extensionList: {
-    el: HTMLElement;
-    drawn: Map<string, { key: string; panel?: SettingsPanel; els: Element[] }>;
+    root: HTMLElement;
+    index: HTMLElement;
+    otherHeading: HTMLElement;
+    details: HTMLElement;
+    back: HTMLButtonElement;
+    empty: HTMLElement;
+    drawn: Map<string, DrawnExtension>;
   } | null = null;
   /** 기본 탭이 떠 있을 때의 묶음. */
   private basicPane: BasicPane | null = null;
@@ -108,7 +124,6 @@ export class StellaSettingTab extends PluginSettingTab {
   /** 리모컨 탭의 목록을 다시 그리는 함수(탭이 떠 있을 때만). */
   private refreshRemoteLists: (() => void) | null = null;
   private remoteDragging = false;
-  private scrollToPanel: string | null = null;
 
   constructor(app: App, private plugin: StellaEnginePlugin) {
     super(app, plugin);
@@ -120,8 +135,8 @@ export class StellaSettingTab extends PluginSettingTab {
     if (target.tab) this.activeTab = target.tab;
     if (target.panelId) {
       this.activeTab = "extensions";
-      this.openExtensions.add(target.panelId);
-      this.scrollToPanel = target.panelId;
+      this.selectedExtension = target.panelId;
+      this.showExtensionDetail = true;
     }
     if (this.bodyEl?.isConnected) this.display();
   }
@@ -132,9 +147,13 @@ export class StellaSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("ggai-settings");
-    containerEl.createEl("h2", { text: "GGAI Stella Engine" });
-    this.renderTabBar(containerEl);
-    const body = containerEl.createDiv({ cls: "ggai-settings-tab-body" });
+    const shell = containerEl.createDiv({ cls: "ggai-settings-shell" });
+    shell.toggleClass("has-extensions", this.activeTab === "extensions");
+    const title = shell.createEl("h2", { cls: "ggai-settings-title" });
+    setIcon(title.createSpan(), "sparkles");
+    title.createSpan({ text: "스텔라 설정" });
+    this.renderTabBar(shell);
+    const body = shell.createDiv({ cls: "ggai-settings-tab-body" });
     this.bodyEl = body;
     if (this.activeTab === "basic") this.renderBasicTab(body);
     else if (this.activeTab === "extensions") this.renderExtensionsTab(body);
@@ -231,13 +250,15 @@ export class StellaSettingTab extends PluginSettingTab {
   private renderTabBar(containerEl: HTMLElement): void {
     const bar = containerEl.createDiv({ cls: "ggai-settings-tabbar" });
     for (const t of TABS) {
-      const btn = bar.createEl("button", { cls: "ggai-settings-tab", text: t.label });
+      const btn = bar.createEl("button", { cls: "clickable-icon ggai-settings-tab", text: t.label });
       btn.toggleClass("is-active", this.activeTab === t.id);
+      btn.setAttr("aria-pressed", String(this.activeTab === t.id));
       btn.addEventListener("click", () => {
         if (this.activeTab === t.id) return;
         this.activeTab = t.id;
         this.display();
         this.containerEl.scrollTop = 0;
+        this.containerEl.querySelector<HTMLElement>(".ggai-settings-tab.is-active")?.focus({ preventScroll: true });
       });
     }
   }
@@ -320,148 +341,156 @@ export class StellaSettingTab extends PluginSettingTab {
 
   // ─── 확장 기능 ─────────────────────────────────────────────
 
-  /**
-   * 확장을 켜고 끄고, 켜진 확장의 설정을 그 자리에서 펼친다. 끄면 그 기능의 자동 동작·설정·
-   * 세션 화면의 관련 버튼이 모두 사라진다. 언제든 다시 켤 수 있다.
-   */
   private renderExtensionsTab(el: HTMLElement): void {
-    el.createEl("p", {
-      cls: "setting-item-description",
-      text: "끄면 그 기능의 버튼과 설정이 함께 사라집니다. 화살표로 설정을 펼치고, 별로 리모컨에 올립니다.",
+    const root = el.createDiv({ cls: "ggai-settings-extensions" });
+    const index = root.createDiv({ cls: "ggai-settings-index" });
+    const otherHeading = index.createDiv({ cls: "ggai-settings-others", text: "그 밖의 설정" });
+    const details = root.createDiv({ cls: "ggai-settings-details" });
+    const back = details.createEl("button", { cls: "clickable-icon ggai-settings-back" });
+    setIcon(back, "arrow-left");
+    back.createSpan({ text: "확장 목록" });
+    back.addEventListener("click", () => {
+      this.showExtensionDetail = false;
+      root.removeClass("is-detail");
+      this.extensionList?.drawn.get(this.selectedExtension ?? "")?.button.focus();
     });
-    this.extensionList = { el, drawn: new Map() };
+    const empty = details.createDiv({
+      cls: "setting-item-description ggai-settings-empty",
+      text: "확장을 켜고 이름을 누르면 여기에서 설정을 고칠 수 있습니다.",
+    });
+    this.extensionList = { root, index, otherHeading, details, back, empty, drawn: new Map() };
     this.syncExtensionRows();
-
-    if (this.scrollToPanel) {
-      const target = Array.from(el.querySelectorAll<HTMLElement>(".ggai-settings-ext-body")).find(
-        (box) => box.dataset.panelId === this.scrollToPanel
-      );
-      this.scrollToPanel = null;
-      // 펼친 설정의 머리(확장 이름 줄)가 보이게 한다. 폰은 창 머리가 위를 덮으므로 가운데로 맞춘다.
-      const row = target?.previousElementSibling ?? target;
-      window.requestAnimationFrame(() => row?.scrollIntoView({ block: "center" }));
+    const current = this.extensionList.drawn.get(this.selectedExtension ?? "");
+    if (current && this.showExtensionDetail) {
+      index.scrollTop = current.el.getBoundingClientRect().top - index.getBoundingClientRect().top - index.clientHeight / 2;
     }
   }
 
-  /**
-   * 확장 목록을 지금 상태에 맞춘다 — 켜짐·펼침·패널이 달라진 줄만 그 자리에서 바꾼다.
-   * 통째로 다시 그리면 펼친 설정이 비동기로 채워지기 전에 높이가 줄어 화면이 위로 튀고,
-   * 다른 확장에 쓰던 값도 사라진다.
-   */
+  /** 등록된 패널이 바뀌어도 다른 확장의 입력칸·스크롤은 그대로 둔다. */
   private syncExtensionRows(): void {
     const list = this.extensionList;
     if (!list) return;
-    const rows = this.extensionRows();
-    const wanted = new Set(rows.map((row) => row.id));
-    for (const [id, drawn] of list.drawn) {
-      if (wanted.has(id)) continue;
-      drawn.els.forEach((el) => el.remove());
-      list.drawn.delete(id);
-      this.panelHosts.delete(id);
-    }
-    let last: Element | null = list.el.querySelector(":scope > p");
-    for (const row of rows) {
-      const before = list.drawn.get(row.id);
-      if (!before || before.key !== row.key || before.panel !== row.panel) {
-        this.panelHosts.delete(row.id);
-        const holder = createDiv();
-        row.render(holder);
-        const els = Array.from(holder.children);
-        before?.els.forEach((el) => el.remove());
-        if (last) last.after(...els);
-        else list.el.prepend(...els);
-        list.drawn.set(row.id, { key: row.key, panel: row.panel, els });
-      }
-      last = list.drawn.get(row.id)?.els.slice(-1)[0] ?? last;
-    }
-  }
-
-  private extensionRows(): ExtensionRow[] {
+    const indexTop = list.index.scrollTop;
     const panels = this.plugin.settingsPanels.list();
-    const builtinIds = new Set(this.plugin.builtinExtensions.map((ext) => ext.id));
-    const rows: ExtensionRow[] = this.plugin.builtinExtensions.map((ext) => {
+    const builtins = this.plugin.builtinExtensions;
+    const rows: ExtensionRow[] = builtins.map((ext) => {
       const enabled = this.plugin.isExtensionEnabled(ext.id);
       const panel = panels.find((p) => p.id === ext.id);
       const hasSettings = enabled && (!!panel || ext.id === "stella:notification" || ext.id === "stella:proactive");
-      const open = hasSettings && this.openExtensions.has(ext.id);
-      return {
-        id: ext.id,
-        key: `${enabled}|${open}`,
-        panel,
-        render: (el) => {
-          const setting = new Setting(el).setName(ext.name).setDesc(ext.desc);
-          setting.settingEl.addClass("ggai-settings-ext");
-          setting.settingEl.toggleClass("is-off", !enabled);
-          setIcon(setting.settingEl.createSpan({ cls: "ggai-settings-ext-icon", prepend: true }), ext.icon);
-          if (enabled && panel) this.renderShortcutStar(setting, ext.id, ext.name);
-          if (hasSettings) this.renderOpenButton(setting, ext.id, open);
-          setting.addToggle((toggle) =>
-            toggle.setValue(enabled).onChange(async (value) => {
-              await withSaveNotice(this.plugin.setExtensionEnabled(ext.id, value));
-              this.syncExtensionRows();
-            })
-          );
-          if (!open) return;
-          const box = el.createDiv({ cls: "ggai-settings-ext-body" });
-          box.dataset.panelId = ext.id;
-          if (ext.id === "stella:notification") this.renderNotificationSettings(box);
-          if (ext.id === "stella:proactive") this.renderProactiveSettings(box);
-          if (panel) this.mountPanel(box, ext.id, this.sessionFile);
-        },
-      };
+      return { ...ext, enabled, panel, hasSettings };
     });
+    for (const panel of panels) {
+      if (!builtins.some((ext) => ext.id === panel.id)) {
+        rows.push({ id: panel.id, name: panel.title, icon: "puzzle", panel, hasSettings: true });
+      }
+    }
 
-    // 목록에 없는 확장(다른 플러그인 등)이 꽂은 설정.
-    const others = panels.filter((panel) => !builtinIds.has(panel.id));
-    if (others.length > 0) {
-      rows.push({
-        id: "others-heading",
-        key: "",
-        render: (el) => void new Setting(el).setName("그 밖의 설정").setHeading(),
-      });
+    const wanted = new Set(rows.map((r) => r.id));
+    for (const [id, drawn] of list.drawn) {
+      if (wanted.has(id)) continue;
+      drawn.el.remove();
+      drawn.detail?.remove();
+      list.drawn.delete(id);
+      this.panelHosts.delete(id);
     }
-    for (const panel of others) {
-      const open = this.openExtensions.has(panel.id);
-      rows.push({
-        id: panel.id,
-        key: String(open),
-        panel,
-        render: (el) => {
-          const setting = new Setting(el).setName(panel.title);
-          setting.settingEl.addClass("ggai-settings-ext");
-          this.renderShortcutStar(setting, panel.id, panel.title);
-          this.renderOpenButton(setting, panel.id, open);
-          if (!open) return;
-          const box = el.createDiv({ cls: "ggai-settings-ext-body" });
-          box.dataset.panelId = panel.id;
-          this.mountPanel(box, panel.id, this.sessionFile);
-        },
-      });
+    list.otherHeading.toggleClass("is-hidden", rows.length === builtins.length);
+    let last: HTMLElement | null = null;
+    for (const [position, row] of rows.entries()) {
+      if (position === builtins.length) last = list.otherHeading;
+      let drawn = list.drawn.get(row.id);
+      if (!drawn || drawn.row.enabled !== row.enabled || drawn.row.panel !== row.panel) {
+        drawn?.detail?.remove();
+        drawn?.el.remove();
+        this.panelHosts.delete(row.id);
+        drawn = this.renderExtensionRow(row);
+        list.drawn.set(row.id, drawn);
+      }
+      const next: Element | null = last ? last.nextElementSibling : list.index.firstElementChild;
+      if (drawn.el !== next) list.index.insertBefore(drawn.el, next);
+      last = drawn.el;
     }
-    return rows;
+    list.index.scrollTop = indexTop;
+    if (!list.drawn.get(this.selectedExtension ?? "")?.row.hasSettings) {
+      this.selectedExtension = rows.find((r) => r.hasSettings)?.id ?? null;
+      this.showExtensionDetail = false;
+    }
+    this.syncExtensionSelection();
   }
 
-  private renderOpenButton(setting: Setting, id: string, open: boolean): void {
-    setting.addExtraButton((btn) =>
-      btn
-        .setIcon(open ? "chevron-up" : "chevron-down")
-        .setTooltip(open ? "설정 접기" : "설정 펼치기")
-        .onClick(() => {
-          if (open) this.openExtensions.delete(id);
-          else this.openExtensions.add(id);
-          this.syncExtensionRows();
-        })
-    );
+  private renderExtensionRow(row: ExtensionRow): DrawnExtension {
+    const el = createDiv({ cls: "ggai-settings-ext" });
+    const button = el.createEl("button", { cls: "clickable-icon ggai-settings-ext-name" });
+    setIcon(button, row.icon);
+    button.createSpan({ text: row.name });
+    button.disabled = !row.hasSettings;
+    if (row.desc) el.setAttr("title", row.desc);
+    button.addEventListener("click", () => this.selectExtension(row.id));
+
+    if (row.enabled !== undefined) {
+      const toggle = new ToggleComponent(el).setValue(row.enabled);
+      toggle.toggleEl.setAttr("aria-label", row.name);
+      if (row.desc) toggle.toggleEl.setAttr("aria-description", row.desc);
+      toggle.onChange(async (value) => {
+        if (toggle.disabled) return;
+        const list = this.extensionList;
+        const selected = this.selectedExtension;
+        toggle.setDisabled(true);
+        try {
+          await withSaveNotice(this.plugin.setExtensionEnabled(row.id, value));
+        } catch {
+          toggle.setValue(this.plugin.isExtensionEnabled(row.id));
+          return;
+        } finally {
+          toggle.setDisabled(false);
+        }
+        if (!list || list !== this.extensionList) return;
+        this.syncExtensionRows();
+        if (value && (selected === this.selectedExtension || this.selectedExtension === row.id)) {
+          this.selectExtension(row.id);
+        }
+      });
+    }
+    // 설정이 없는 기능도 켜기 전에 무엇이 실행되는지 확인할 수 있어야 한다.
+    if (!row.hasSettings && row.desc) {
+      const hint = el.createDiv({ cls: "setting-item-description ggai-settings-ext-hint", text: row.desc });
+      hint.toggleClass("is-warning", row.id === "stella:helper-runtime");
+    }
+    return { row, el, button };
   }
 
-  /** 확장 줄의 별 — 그 확장의 설정을 여는 바로가기를 리모컨에 올린다(줄 하나하나의 별은 펼친 설정 안에 있다). */
-  private renderShortcutStar(setting: Setting, panelId: string, name: string): void {
-    renderRemoteStar(
-      setting.controlEl,
-      this.plugin,
-      panelRemoteItemId(panelId),
-      `${name} 설정 바로가기`
-    );
+  private selectExtension(id: string): void {
+    const list = this.extensionList;
+    if (!list?.drawn.get(id)?.row.hasSettings) return;
+    this.selectedExtension = id;
+    this.showExtensionDetail = true;
+    this.syncExtensionSelection();
+    if (list.back.getClientRects().length) list.back.focus({ preventScroll: true });
+  }
+
+  private syncExtensionSelection(): void {
+    const list = this.extensionList;
+    if (!list) return;
+    list.root.toggleClass("is-detail", this.showExtensionDetail);
+    list.empty.toggleClass("is-hidden", !!this.selectedExtension);
+    for (const [id, drawn] of list.drawn) {
+      const active = this.selectedExtension === id;
+      drawn.el.toggleClass("is-active", active);
+      drawn.button.setAttr("aria-pressed", String(active));
+      if (active && !drawn.detail) {
+        const { row } = drawn;
+        const box = list.details.createDiv({ cls: "ggai-settings-ext-body" });
+        drawn.detail = box;
+        box.dataset.panelId = id;
+        const head = box.createDiv({ cls: "ggai-settings-ext-head" });
+        head.createEl("strong", { text: row.name });
+        if (row.panel) renderRemoteStar(head, this.plugin, panelRemoteItemId(id), row.name + " 설정 바로가기");
+        if (row.desc) head.createDiv({ cls: "setting-item-description", text: row.desc });
+        if (id === "stella:notification") this.renderNotificationSettings(box);
+        if (id === "stella:proactive") this.renderProactiveSettings(box);
+        if (row.panel) this.mountPanel(box, id, this.sessionFile);
+      }
+      drawn.detail?.toggleClass("is-active", active);
+    }
   }
 
   private mountPanel(box: HTMLElement, panelId: string, sessionFile: string | null): void {

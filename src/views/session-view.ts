@@ -3491,6 +3491,12 @@ export class SessionView extends ItemView {
         cls: "ggai-translation-toggle",
         onClick: () => void this.handleViewToggle(),
       },
+      {
+        id: "settings",
+        icon: "settings",
+        label: "스텔라 설정 열기",
+        onClick: () => this.plugin.openStellaSettings(),
+      },
     ];
   }
 

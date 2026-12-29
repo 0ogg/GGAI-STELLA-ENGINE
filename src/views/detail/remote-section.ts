@@ -304,6 +304,10 @@ export class RemoteSection {
   }
 
   private renderFooter(): void {
+    this.root.createDiv({
+      cls: "ggai-remote-hint",
+      text: "세션을 연 뒤 이름을 꾹 누르거나 우클릭하면 고정하거나 풀 수 있습니다.",
+    });
     const foot = this.root.createDiv({ cls: "ggai-remote-foot" });
     const editBtn = foot.createEl("button", { cls: "ggai-btn" });
     setIcon(editBtn.createSpan({ cls: "ggai-remote-foot-icon" }), "star");

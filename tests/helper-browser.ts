@@ -1,6 +1,7 @@
 import { HelperRuntime } from "../src/services/helper-runtime";
 import { testNovelEditor } from "./novel-editor-browser";
 import { testChatRenderer } from "./chat-render-browser";
+import { testSettingsLayout } from "./settings-layout-browser";
 import { testTranslationEditor } from "./translation-editor-browser";
 import { testSdkView } from "./session-sdk-browser";
 import { measureSessionPerformance } from "./session-performance-browser";
@@ -48,6 +49,7 @@ async function main() {
   imageProbe.sessionFile = "other"; await removeImage!();
   assert(deleted.length === 1, "stale menu cannot delete in another session");
   await testChatRenderer();
+  await testSettingsLayout();
   await testTranslationEditor();
   await testSdkView();
   await measureSessionPerformance();

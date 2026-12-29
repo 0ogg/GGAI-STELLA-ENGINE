@@ -277,34 +277,17 @@ export class DetailView extends ItemView {
 
   private renderShell(root: HTMLElement): void {
     const tabs = root.createDiv({ cls: "ggai-detail-tabs" });
-    this.tabHeaderEls.basic = tabs.createDiv({
-      cls: "ggai-detail-tab",
-      text: "기본",
-    });
-    this.tabHeaderEls.scenario = tabs.createDiv({
-      cls: "ggai-detail-tab",
-      text: "시나리오",
-    });
-    this.tabHeaderEls.branch = tabs.createDiv({
-      cls: "ggai-detail-tab",
-      text: "분기",
-    });
-    this.tabHeaderEls.expand = tabs.createDiv({
-      cls: "ggai-detail-tab",
-      text: "리모컨",
-    });
-    this.tabHeaderEls.basic.addEventListener("click", () =>
-      void this.setTab("basic")
-    );
-    this.tabHeaderEls.scenario.addEventListener("click", () =>
-      void this.setTab("scenario")
-    );
-    this.tabHeaderEls.branch.addEventListener("click", () =>
-      void this.setTab("branch")
-    );
-    this.tabHeaderEls.expand.addEventListener("click", () =>
-      void this.setTab("expand")
-    );
+    const labels: Record<DetailTab, string> = {
+      basic: "기본", scenario: "시나리오", branch: "분기", expand: "리모컨",
+    };
+    for (const tab of Object.keys(labels) as DetailTab[]) {
+      const button = tabs.createEl("button", {
+        cls: "clickable-icon ggai-detail-tab",
+        text: labels[tab],
+      });
+      button.addEventListener("click", () => void this.setTab(tab));
+      this.tabHeaderEls[tab] = button;
+    }
 
     this.tabContentEl = root.createDiv({ cls: "ggai-detail-content" });
 
@@ -317,6 +300,7 @@ export class DetailView extends ItemView {
     for (const tab of ["basic", "scenario", "branch", "expand"] as DetailTab[]) {
       const el = this.tabHeaderEls[tab];
       el.toggleClass("is-active", this.activeTab === tab);
+      el.setAttr("aria-pressed", String(this.activeTab === tab));
       el.toggleClass(
         "is-disabled",
         // 리모컨은 세션이 없어도 쓴다 — 그때는 공통값을 고친다.
@@ -327,6 +311,7 @@ export class DetailView extends ItemView {
 
   private renderTabContent(): void {
     this.tabContentEl.empty();
+    this.tabContentEl.dataset.tab = this.activeTab;
     this.basicPane = null;
     this.scenarioSection = null;
     this.branchSection = null;

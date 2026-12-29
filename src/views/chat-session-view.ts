@@ -1379,6 +1379,12 @@ export class ChatSessionView extends ItemView {
         cls: "ggai-translation-toggle",
         onClick: () => void this.setTranslationView(!this.translationViewActive),
       },
+      {
+        id: "settings",
+        icon: "settings",
+        label: "스텔라 설정 열기",
+        onClick: () => this.plugin.openStellaSettings(),
+      },
     ];
   }
 

@@ -16,7 +16,8 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 try {
   await build({ entryPoints: ["tests/helper-browser.ts"], bundle: true, platform: "browser", format: "iife", target: "es2020", minify: true, outfile: path.join(dir, "test.js") });
   const script = await readFile(path.join(dir, "test.js"), "utf8");
-  const imageStyles = [...(await readFile("styles.css", "utf8")).matchAll(/\.(?:ggai-chat-message-images|ggai-session-images|ggai-tr-paragraph \.ggai-rendered-asset-tag|ggai-inline-illustration|ggai-speaker-label|ggai-note-block|ggai-ai-start-marker|ggai-tr-edit|ggai-tr-sep|ggai-tr-pending)[^{]*\{[^}]*\}/g)]
+  const css = await readFile("styles.css", "utf8");
+  const imageStyles = [...css.matchAll(/\.(?:ggai-chat-message-images|ggai-session-images|ggai-tr-paragraph \.ggai-rendered-asset-tag|ggai-inline-illustration|ggai-speaker-label|ggai-note-block|ggai-ai-start-marker|ggai-tr-edit|ggai-tr-sep|ggai-tr-pending)[^{]*\{[^}]*\}/g)]
     .map(match => match[0]).join("\n");
   // Exercise the real view methods, substituting only Obsidian/service boundaries.
   const source = await readFile("src/views/chat-session-view.ts", "utf8");
@@ -32,6 +33,18 @@ try {
   const novelSource = await readFile("src/views/session-view.ts", "utf8");
   const novelAst = ts.createSourceFile("novel.ts", novelSource, ts.ScriptTarget.Latest, true);
   const novelClass = novelAst.statements.find(ts.isClassDeclaration);
+  const settingsAst = ts.createSourceFile("settings.ts", await readFile("src/settings/settings-tab.ts", "utf8"), ts.ScriptTarget.Latest, true);
+  const extensionNames = new Set(["renderExtensionsTab", "syncExtensionRows", "renderExtensionRow", "selectExtension", "syncExtensionSelection"]);
+  const extensionMethods = settingsAst.statements.find(ts.isClassDeclaration).members
+    .filter(m => m.name && extensionNames.has(m.name.getText(settingsAst))).map(m => m.getText(settingsAst)).join("\n");
+  const topBar = (view, ast) => view.members.find(m => m.name?.getText(ast) === "topBarSpecs").getText(ast);
+  probe += ts.transpileModule(`window.createSettingsProbe = (deps) => {
+    const {createDiv, setIcon, ToggleComponent, withSaveNotice, panelRemoteItemId, renderRemoteStar} = deps;
+    const settings = new class { ${extensionMethods} };
+    const novel = new class { ${topBar(novelClass, novelAst)} };
+    const chat = new class { ${topBar(klass, parsed)} };
+    return { settings, novel, chat, css: ${JSON.stringify(css)} };
+  };`, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
   const imageMethod = novelClass.members.find(m => m.name?.getText(novelAst) === "renderSessionImages").getText(novelAst);
   probe += ts.transpileModule(`window.createSessionImagesProbe = (deps) => {
     const {pathToLeaf, buildChatMessages, nodeImageAttachments, inlineAnchorOffset,
@@ -114,7 +127,7 @@ try {
   const measured = await call("Runtime.evaluate", { expression: "JSON.stringify(window.sessionPerformance)", returnByValue: true });
   console.log("SESSION_PERFORMANCE " + measured.result?.result?.value);
   await call("Browser.close");
-  console.log("Browser: linked translation editor 3k paragraphs, DOM/caret/IME/conflict preservation, empty-draft Hangul composition and actual chat edit parity; chat 1k rows, novel 30k paragraphs, Helper isolation passed");
+  console.log("Browser: settings navigation, session settings buttons, linked translation editor 3k paragraphs, DOM/caret/IME/conflict preservation, empty-draft Hangul composition and actual chat edit parity; chat 1k rows, novel 30k paragraphs, Helper isolation passed");
 } finally {
   connection?.close();
   processHandle?.kill();

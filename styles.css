@@ -2124,7 +2124,7 @@ input.ggai-vs-slider[type="range"] {
   border: 1px solid var(--background-modifier-border);
   border-radius: 999px;
   padding: 3px 9px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-s);
 }
 .ggai-collapse-all-btn:hover {
   color: var(--text-normal);
@@ -5032,6 +5032,35 @@ body.is-mobile.ggai-stella-panel-active .ggai-session-body-wrap {
 .ggai-detail-content {
   padding: 0 0 32px;
 }
+/* 우측 패널 전용. 스텔라 폰의 같은 이름 탭에는 적용하지 않는다. */
+.ggai-detail > .ggai-detail-tabs {
+  flex: none;
+  flex-wrap: wrap;
+  padding: var(--ggai-detail-tabs-padding, 7px);
+  gap: var(--ggai-detail-tabs-gap, 2px);
+}
+.ggai-detail .ggai-detail-tab {
+  flex: 1 1 auto;
+  min-height: var(--ggai-detail-tab-height, 34px);
+  padding: var(--ggai-detail-tab-padding, 4px);
+  border: 0;
+  border-radius: var(--ggai-detail-tab-radius, var(--radius-m));
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+.ggai-detail [aria-pressed="true"].ggai-detail-tab {
+  color: var(--text-normal);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+}
+.ggai-detail-content[data-tab="basic"],
+.ggai-detail-content[data-tab="expand"] {
+  padding: 0 var(--ggai-detail-padding, 12px) 32px;
+  background: var(--background-secondary);
+}
+.ggai-detail-content[data-tab="expand"] {
+  padding-bottom: 0;
+}
 .ggai-prompts-section > .ggai-section-header,
 .ggai-session-lorebooks > .ggai-section-title {
   padding-bottom: 7px;
@@ -5175,6 +5204,12 @@ body.is-mobile .ggai-session-toolbar {
 }
 .ggai-section-head + * {
   padding: var(--ggai-section-body-padding, 0 2px 14px);
+}
+:is(.ggai-detail,.ggai-settings) .ggai-section-icon {
+  width: var(--ggai-section-icon-size, 18px);
+  background: transparent;
+  color: var(--text-muted);
+  --icon-size: var(--ggai-section-icon-size, 17px);
 }
 /* 구획 안의 줄(이름 + 알약 등)은 상자 없이 둔다. */
 .ggai-detail-content .ggai-media-block,
@@ -10519,37 +10554,223 @@ body.is-mobile .ggai-phone-homebar {
   height: 20px;
 }
 
-/* ── 플러그인 설정창 탭 바 (일반 / 확장 기능 / 리모컨 / 화면 / 보안) ── */
+/* 스텔라 설정 — 옵시디언 창 전체가 아닌 설정 내용 칸의 폭으로 나눈다. */
+.ggai-settings {
+  container: stella-settings / inline-size;
+}
+.ggai-settings-shell.has-extensions {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 260px;
+}
+.ggai-settings-shell .ggai-settings-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 10px;
+  padding: 0;
+  font-size: var(--font-ui-large);
+  font-weight: var(--font-bold);
+  color: var(--text-normal);
+}
+.ggai-settings-title > span:first-child {
+  display: inline-flex;
+  color: var(--text-accent);
+}
 .ggai-settings-tabbar {
   display: flex;
-  gap: 4px;
-  margin: 4px 0 16px;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--ggai-settings-tab-gap, 4px);
+  margin-bottom: 14px;
   border-bottom: 1px solid var(--background-modifier-border);
-  /* 폰에서 탭이 넘치면 옆으로 민다. */
-  overflow-x: auto;
-  scrollbar-width: none;
 }
-.ggai-settings-tab {
-  flex: 0 0 auto;
-  white-space: nowrap;
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  padding: 8px var(--ggai-settings-tab-padding, 8px);
-  cursor: pointer;
+.ggai-settings-tab.clickable-icon {
+  padding: 0 var(--ggai-settings-tab-padding, 10px);
+  min-height: var(--ggai-settings-tab-height, 40px);
   color: var(--text-muted);
-  font-size: var(--font-ui-medium);
-  border-bottom: 2px solid transparent;
+  font-size: var(--font-ui-small);
   border-radius: 0;
-}
-.ggai-settings-tab:hover {
-  color: var(--text-normal);
-  background: transparent;
+  border-bottom: 2px solid transparent;
 }
 .ggai-settings-tab.is-active {
-  color: var(--text-normal);
+  color: var(--text-accent);
   font-weight: var(--font-semibold);
   border-bottom-color: var(--interactive-accent);
+}
+.has-extensions .ggai-settings-tabbar {
+  margin-bottom: 0;
+}
+.has-extensions .ggai-settings-tab-body {
+  min-height: 0;
+  flex: 1;
+}
+.ggai-settings-extensions {
+  display: grid;
+  height: 100%;
+  grid-template-columns: clamp(168px, 32%, 242px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.ggai-settings-index, .ggai-settings-ext-body {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.ggai-settings-index {
+  padding: 10px 6px 12px;
+  background: var(--background-secondary);
+  border-inline-end: 1px solid var(--background-modifier-border);
+}
+.ggai-settings-ext {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 var(--ggai-settings-ext-control-gap, 4px);
+  padding: 2px 6px;
+  border-radius: var(--ggai-settings-ext-radius, var(--radius-m));
+}
+.ggai-settings-ext.is-active {
+  background: color-mix(in srgb, var(--interactive-accent) 13%, transparent);
+}
+.ggai-settings-others {
+  padding: 14px 6px 6px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+.ggai-settings-ext-name.clickable-icon {
+  justify-content: flex-start;
+  height: auto;
+  min-height: var(--ggai-settings-ext-height, 38px);
+  padding: var(--ggai-settings-ext-padding, 6px 2px);
+  gap: var(--ggai-settings-ext-gap, 7px);
+  color: var(--text-normal);
+  text-align: start;
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+  line-height: 1.4;
+}
+.ggai-settings-ext-name .svg-icon {
+  flex: none;
+  border-radius: var(--ggai-settings-ext-icon-radius, 0);
+  width: var(--ggai-settings-ext-icon-size, 16px);
+  height: var(--ggai-settings-ext-icon-size, 16px);
+}
+.ggai-settings-ext-name[aria-pressed="true"] {
+  color: var(--text-accent);
+  font-weight: var(--font-bold);
+}
+.ggai-settings-ext-name:disabled {
+  opacity: 1;
+  color: var(--text-muted);
+}
+.ggai-settings-ext-hint {
+  grid-column: 1 / -1;
+  padding: 0 2px 8px;
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) {
+  @container stella-settings (width > 500px) {
+    .ggai-settings-ext-hint:not(.is-warning) {
+      display: none;
+    }
+  }
+}
+.ggai-settings-details {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.ggai-settings-back.clickable-icon, .ggai-settings-empty.is-hidden, .ggai-settings-others.is-hidden {
+  display: none;
+}
+.ggai-settings-ext-body {
+  flex: 1;
+  container-type: inline-size;
+  border-radius: var(--ggai-settings-ext-body-radius, 0);
+  padding: var(--ggai-settings-ext-body-padding, 0 4px 18px 18px);
+}
+.ggai-settings-ext-body:not(.is-active) {
+  display: none;
+}
+.ggai-settings-empty {
+  padding: 18px;
+}
+.ggai-settings-ext-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  row-gap: 4px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  overflow-wrap: anywhere;
+}
+.ggai-settings-ext-head strong {
+  font-size: var(--font-ui-large);
+}
+.ggai-settings-ext-head .setting-item-description {
+  grid-column: 1 / -1;
+}
+@container stella-settings (max-width: 500px) {
+  .ggai-settings-tabbar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding-bottom: 8px;
+  }
+  .ggai-settings-tab.clickable-icon {
+    min-height: var(--ggai-settings-tab-height, 36px);
+    border: none;
+    border-radius: var(--ggai-settings-tab-radius, var(--radius-s));
+    padding-inline: var(--ggai-settings-tab-padding, 3px);
+  }
+  .ggai-settings-tab.is-active {
+    background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  }
+  .ggai-settings-extensions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ggai-settings-index, .ggai-settings-details {
+    grid-area: 1 / 1;
+  }
+  .ggai-settings-index {
+    background: transparent;
+    padding: 6px 0;
+    border: none;
+  }
+  .ggai-settings-ext {
+    border-bottom: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+  }
+  .ggai-settings-ext-name.clickable-icon {
+    min-height: var(--ggai-settings-ext-height, 44px);
+    font-size: var(--font-ui-medium);
+  }
+  /* 목록의 스크롤 위치와 각 상세의 입력칸을 그대로 둔다. */
+  .ggai-settings-extensions.is-detail .ggai-settings-index,
+  .ggai-settings-extensions:not(.is-detail) .ggai-settings-details {
+    visibility: hidden;
+  }
+  .ggai-settings-back.clickable-icon {
+    display: inline-flex;
+    align-self: flex-start;
+    flex: none;
+    min-height: var(--ggai-settings-back-height, 40px);
+    gap: var(--ggai-settings-back-gap, 6px);
+    color: var(--text-accent);
+    font-size: var(--font-ui-small);
+  }
+  .ggai-settings-ext-body {
+    padding: var(--ggai-settings-ext-body-padding, 0 2px 18px);
+  }
+  .ggai-settings-ext-head {
+    padding-top: 2px;
+  }
 }
 
 /* ─── 양방향 번역 — 대기 문단(pending) 모델 ─── */
@@ -11332,13 +11553,21 @@ button.ggai-bar-editor-chip {
 
 /* ─── 설정 리모컨 (우측 패널 리모컨 탭) — 설정 스펙.md ───
    자리·크기만 정한다. 알약·슬라이더·스위치는 각자의 기존 규칙을 그대로 쓴다. */
+.ggai-remote {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
 .ggai-remote-list {
   display: flex;
   flex-direction: column;
-  gap: var(--ggai-remote-gap, 10px);
+  padding-top: 4px;
 }
 .ggai-remote-item {
   min-height: var(--ggai-remote-row-height, 30px);
+  padding-block: var(--ggai-remote-gap, 10px);
+  border-bottom: 1px solid var(--background-modifier-border);
+  overflow-wrap: anywhere;
 }
 /* 알약 항목: 이름표 뒤에 알약이 같은 줄로 이어지고, 넘치면 다음 줄로 넘어간다. */
 .ggai-remote-item.is-pills {
@@ -11399,13 +11628,11 @@ button.ggai-bar-editor-chip {
   align-items: center;
   gap: 3px;
   font-size: var(--font-ui-small);
-  color: var(--text-muted);
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-}
-.ggai-remote-tag {
-  font-weight: var(--font-medium, 500);
 }
 .ggai-remote-body .ggai-setting-desc {
   display: none;
@@ -11428,17 +11655,34 @@ button.ggai-bar-editor-chip {
   margin-right: 3px;
   color: var(--text-accent);
 }
+.ggai-remote-hint {
+  padding: 12px 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.5;
+}
+.ggai-remote:not(:has(.is-pinnable)) .ggai-remote-hint {
+  display: none;
+}
 .ggai-remote-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   display: flex;
-  gap: 8px;
-  margin-top: 18px;
+  flex-wrap: wrap;
+  gap: var(--ggai-remote-foot-gap, 6px);
+  margin-top: auto;
+  padding-block: 10px;
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
 }
 .ggai-remote-foot .ggai-btn {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--ggai-remote-foot-gap, 6px);
+  border-radius: var(--ggai-remote-foot-radius, var(--radius-s));
   min-height: var(--ggai-remote-foot-height, 32px);
 }
 .ggai-remote-foot-icon {
@@ -11446,17 +11690,7 @@ button.ggai-bar-editor-chip {
   --icon-size: 14px;
 }
 
-/* ─── 설정 창: 확장 기능 탭 · 리모컨 탭 ─── */
-.ggai-settings-ext-body {
-  margin: 0 0 12px;
-  padding: var(--ggai-settings-ext-body-padding, 2px 14px);
-  border-radius: var(--ggai-settings-ext-body-radius, 14px);
-  background: var(--background-secondary);
-}
-/* 폰의 설정 창은 바탕이 회색이라 상자를 흰 쪽으로 뒤집는다. */
-.is-phone .ggai-settings-ext-body {
-  background: var(--background-primary);
-}
+/* 설정 창의 확장 상세와 리모컨 편집 */
 /* 확장 설정의 줄 — 상자 없이 구분선으로만 나눈다. */
 .ggai-expand-pane > .ggai-media-body {
   gap: 0;
@@ -11468,34 +11702,10 @@ button.ggai-bar-editor-chip {
 .ggai-expand-pane > .ggai-media-body > :last-child {
   border-bottom: 0;
 }
-/* 확장 목록의 줄 — 아이콘 칸 + 굵은 이름 + 설명 */
-.ggai-settings-ext-icon {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--ggai-settings-ext-icon-size, 34px);
-  height: var(--ggai-settings-ext-icon-size, 34px);
-  border-radius: var(--ggai-settings-ext-icon-radius, 10px);
-  background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
-  color: var(--interactive-accent);
-  --icon-size: 18px;
-}
-.is-off > .ggai-settings-ext-icon {
-  background: var(--background-modifier-hover);
-  color: var(--text-muted);
-}
-/* 스위치·화살표·별은 제 폭만 쓰고 나머지는 이름·설명이 쓴다. */
-.ggai-settings-ext > .setting-item-control {
-  flex: 0 0 auto;
-  gap: var(--ggai-settings-ext-control-gap, 4px);
-}
-/* 옵시디언은 줄의 첫 칸(원래는 이름 칸) 뒤에 여백을 준다. 아이콘이 첫 칸이 됐으니 그 여백을 뺀다. */
-.ggai-settings-ext > .ggai-settings-ext-icon {
-  margin-inline-end: 0;
-}
-.ggai-settings-ext.is-off .setting-item-name {
-  color: var(--text-muted);
+/* 상세 안의 긴 이름과 입력칸은 남아 있는 폭에 맞춘다. */
+.ggai-settings-ext-body .ggai-media-block {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* 스텔라 설정 창의 줄 — 이름은 굵게, 설명은 읽기 편한 크기로 */
 .ggai-settings .setting-item-name {
@@ -11503,6 +11713,8 @@ button.ggai-bar-editor-chip {
 }
 .ggai-settings .setting-item-description {
   font-size: var(--ggai-setting-desc-size, max(var(--font-ui-smaller), calc(var(--font-ui-small) * 0.9)));
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 .ggai-remote-edit-list {
   position: relative;
